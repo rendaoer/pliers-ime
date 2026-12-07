@@ -1,35 +1,11 @@
 # pliers（钳子）
 
-一个从零手写的 Wayland 中文输入法。敲 `nihao` + 空格 → 「你好」；组词时输入框旁边
-弹出候选框，`←`/`→` 挪选中的那个、`↑`/`↓` 整页翻，也可以直接按数字 `1`–`9`；空格上屏。
-中文模式下打英文单词也有补全：`hel` + 空格 → `help`（`kuber` → `kubernetes`）。
-
-没有 GUI 框架：候选框是自己往 `wl_shm` 画像素，直接用 `wayland-client` 跟合成器说协议。
-候选框要用 `zwp_input_popup_surface_v2`，而那个 surface 必须在**创建它的那条连接**上画，
-所以没有套 imekit 之类的封装。
-
-候选框长这样（mock 合成器截图，`nihao` → 你好）：
+一个从零手写的 Wayland 中文输入法：全拼 / 双拼 / 五笔，整句候选，中文模式下还能补全英文单词。
+敲 `nihao` + 空格 → 「你好」；`hel` + 空格 → `help`。
 
 ![候选框：你好、拟好、你、尼、逆……](docs/assets/popup.png)
 
-## 特性
-
-* **全拼 / 双拼 / 五笔**：全拼和双拼都有音节切分、整句候选、词频排序和用户调频；
-  双拼支持自然码 / 小鹤 / 微软；五笔、郑码、仓颉这类码表方案走独立的 `wubi.db`
-* **候选框不会空着**：一个候选都查不到时把原文贴出来（`wm` → `[wm]`），终端里也看得见
-  自己敲了啥；单个字母会覆盖该字母开头的全部音节（`s` 不会漏掉「是」）
-* **英文候选**：两万五千个词的词表是自己的 SQLite 库，打一半就补全（`hel` → help/hello）。
-  打 `shou` 这种还挂在拼音上的串永远只出中文，不会冒出 `should`
-* **托盘图标**：像 Steam 一样注册 `StatusNotifierItem`，Noctalia / waybar / KDE 的 tray
-  自动发现；单色「中」/「英」，左键切中英文，右键是配置菜单（方案、双拼键位、切换键、
-  候选个数、常用开关，写回 `config.toml`）。菜单可选分组或平铺；不想要就
-  `PLIERS_NO_TRAY=1 pliers`
-* **词库在 SQLite 里**：用 [turso](https://github.com/tursodatabase/turso)（Rust 写的 SQLite）
-  读写，带权重字段；加词、调权重、看数据都能直接用 SQL
-* **命令行不折腾**：`pliers init` 向导一步步选；缺参数就问、给了参数就直接执行；`pliers doctor` 自检（字体/词库/Wayland/工具），`pliers status` 秒回，
-  改配置有上下选的交互模式；词库下载支持镜像、断点续传、sha256 校验，一个源不行自动换下一个
-* **Nix**：自带 flake 和 Home Manager 模块，装包/写配置/自动启动都能声明式搞定
-* **测试**：253 个单测 + 30 个 mock 合成器场景，不需要真合成器、不需要词库
+*候选框（mock 合成器截图，`nihao` → 你好）*
 
 ## 五分钟上手
 
@@ -40,8 +16,27 @@ pliers                                       # 启动输入法，打 nihao + 空
 ```
 
 `pliers init` 是向导：选方案（全拼/双拼）、双拼键位、候选数，写配置，再问你要不要下载词库。
-之后想改设置：`pliers config set`（交互），想让命令补全：`pliers completions fish`。
+之后想改设置：`pliers config set`（交互）；想要命令补全：`pliers completions fish`。
 遇到问题先看 [docs/pitfalls.md](docs/pitfalls.md)。
+
+## 特性
+
+* **输入方案**：全拼、双拼（自然码 / 小鹤 / 微软）、五笔 / 郑码 / 仓颉（码表方案）。
+  全拼和双拼有音节切分、整句候选、词频排序和用户调频 → [排序原理](docs/ranking.md)
+* **候选框不会空着**：查不到就把原文贴出来（`wm` → `[wm]`）；单个字母覆盖该字母开头的全部音节
+* **英文补全**：两万五千词的词表，打一半就补全（`hel` → help/hello）；
+  还挂在拼音上的串（`shou`）永远只出中文
+* **托盘图标**：`StatusNotifierItem`，Noctalia / waybar / KDE 自动发现；左键切中英文，
+  右键是配置菜单 → [托盘](docs/usage.md#托盘图标自动)
+* **词库在 SQLite 里**：[turso](https://github.com/tursodatabase/turso) 读写，加词、调权重直接用 SQL
+  → [词库](docs/dictionary.md)
+* **命令行**：`init` 向导、`doctor` 自检、缺参数就交互选择、给了参数就直接执行；
+  词库下载支持镜像、断点续传、sha256 校验；有 bash/zsh/fish 补全
+* **Nix**：自带 flake 和 Home Manager 模块 → [Nix](docs/nix.md)
+* **测试**：253 个单测 + 30 个 mock 合成器场景，不需要真合成器、不需要词库
+
+**怎么画的**：没有 GUI 框架，候选框是自己往 `wl_shm` 画像素，直接用 `wayland-client` 跟合成器说协议。
+候选框用的 `zwp_input_popup_surface_v2` 必须在**创建它的那条连接**上画，所以没套 imekit 之类的封装。
 
 ## 安装
 
@@ -178,19 +173,13 @@ pliers toggle
 ## 配置与托盘
 
 配置默认是全拼，不用写任何文件；要一份带注释的模板就 `pliers --init-config`。
-改完不用重启：跑着的实例每 0.7 秒看一眼文件 mtime，自动重读。
+改完不用重启：跑着的实例每 0.7 秒看一眼文件 mtime，自动重读。每一项见 [docs/config.md](docs/config.md)。
 
-托盘图标是**自动**的：输入法启动时注册一个 `org.kde.StatusNotifierItem`，桌面带的
-`StatusNotifierWatcher`（Noctalia 的 tray 就是）会自己发现它 —— 跟 Steam 出现在状态栏
-是同一条路。图标显示当前「中」/「英」，左键点一下切中英文；没在跑/读不到状态时显示「?」。
-右键菜单里改的会写回 `~/.config/pliers/config.toml`；菜单样式在 `[tray] menu`
-（`grouped` 分组 / `flat` 平铺，默认分组）。不想开：`PLIERS_NO_TRAY=1 pliers`。
+托盘图标是自动的（输入法启动时注册 `org.kde.StatusNotifierItem`），显示当前「中」/「英」，
+左键切中英文，右键菜单改的会写回 `config.toml`；不想开：`PLIERS_NO_TRAY=1 pliers`。
+更想要 bar 里的一行文字，可以用 `contrib/noctalia` 的文字版插件，二选一。
 
-如果更想要 bar 里的一行文字（而不是 tray 里的小图标），`contrib/noctalia` 里还有一个
-文字版插件，二选一即可。
-
-**同一个 seat 上只能有一个输入法**：起第二个实例时旧实例会打印「有另一个输入法接管了
-这个 seat」然后退出，所以别同时跑两个。
+**同一个 seat 上只能有一个输入法**：起第二个实例时旧实例会退出，所以别同时跑两个。
 
 ## 按键速查
 

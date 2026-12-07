@@ -31,6 +31,18 @@
 * **Nix**：自带 flake 和 Home Manager 模块，装包/写配置/自动启动都能声明式搞定
 * **测试**：253 个单测 + 30 个 mock 合成器场景，不需要真合成器、不需要词库
 
+## 五分钟上手
+
+```bash
+nix run github:rendaoer/pliers-ime -- init   # 或：cargo install pliers-ime && pliers init
+pliers doctor                                # 自检，缺什么会告诉你（词库缺了还会问你装不装）
+pliers                                       # 启动输入法，打 nihao + 空格试试
+```
+
+`pliers init` 是向导：选方案（全拼/双拼）、双拼键位、候选数，写配置，再问你要不要下载词库。
+之后想改设置：`pliers config set`（交互），想让命令补全：`pliers completions fish`。
+遇到问题先看 [docs/pitfalls.md](docs/pitfalls.md)。
+
 ## 安装
 
 ### Nix / NixOS
@@ -218,6 +230,7 @@ nix develop                   # Rust + libxkbcommon + wayland + bindgen
 | --- | --- |
 | [docs/usage.md](docs/usage.md) | 按键全表、大写字母为什么不参与匹配、中英文切换、中文标点、分段上屏 + 记性、`Del` 的语义 |
 | [docs/config.md](docs/config.md) | `config.toml` 每一项（全拼/双拼/码表/engine/english）、`pliers set` vs `pliers config set`、自动重读、交互模式 |
+| [docs/ranking.md](docs/ranking.md) | 选词排序原理：词频 + 调频、整句 Viterbi 的每个常量、怎么跑排序回归测试 |
 | [docs/dictionary.md](docs/dictionary.md) | 词库怎么装、换源、自己从语料构建、表结构与权重、用 SQL 加词、`lookup` 看候选 |
 | [docs/internals.md](docs/internals.md) | crate 划分、Wayland 协议、**为什么拼音查询不能交给 SQL**、整句候选、长按重复、候选框怎么画 |
 | [docs/pitfalls.md](docs/pitfalls.md) | 实测踩出来的坑（Ctrl+A 被吃掉、松手后应用以为键还按着……）+ 已知不足 |

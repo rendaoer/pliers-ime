@@ -302,3 +302,12 @@ woshiyigexuesheng  →  [我是一个学生] [卧室一个学生] [我是一个]
 **组词当中 `Del` 一律被吃掉、绝不转发**（回一句「没有能删的候选」也认）。
 漏给应用的话，在终端里就是屏幕上刷出一串 `^[[3~`（Del 的转义序列）。没在组词时
 `Del` 照旧是应用的键（删它自己的字）。
+
+## 命令行小帮手
+
+* **补全**：`pliers completions bash|zsh|fish` 打印补全脚本，例如
+  `pliers completions fish > ~/.config/fish/completions/pliers.fish`。
+  动词、种类、能 `set` 的配置项都会补。
+* **敲错有提示**：`pliers stauts` → 你是不是想输 `pliers status`；
+  `pliers config set scheme.kidn …` → 你是不是想输 `scheme.kind`。
+* **自检顺手修**：`pliers doctor` 在终端里发现拼音词库没装，会直接问你要不要现在下载。

@@ -91,6 +91,23 @@ pub fn fill_missing(args: Vec<String>) -> Result<Vec<String>> {
     }
 }
 
+/// `pliers doctor` 发现问题后：终端里、拼音词库缺了，就问一句要不要现在装
+pub fn offer_fix() -> Result<()> {
+    if !interactive() {
+        return Ok(());
+    }
+    let config = pliers_engine::Config::load().unwrap_or_default();
+    let is_wubi = matches!(config.scheme, pliers_engine::SchemeConfig::Wubi { .. });
+    if is_wubi || config.active_dict_path().exists() {
+        return Ok(());
+    }
+    println!();
+    if confirm("拼音词库还没装，现在下载吗？（约 27 MB）", true)? {
+        crate::fetch::command(&["pinyin".to_string()])?;
+    }
+    Ok(())
+}
+
 /// 把种类插到动词后面（`fetch --force` → `fetch pinyin --force`）
 fn insert_kind(mut args: Vec<String>, kind: &str) -> Vec<String> {
     args.insert(1, kind.to_string());

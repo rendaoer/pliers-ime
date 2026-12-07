@@ -40,7 +40,8 @@ fn help() -> String {
         ("pliers init", "向导：选方案/键位/候选数 → 写配置 → 装词库"),
         ("pliers --init", "不问，直接写配置 + 装词库（脚本用）"),
         ("pliers --init-config", "只写一份带注释的配置模板"),
-        ("pliers doctor", "自检：字体、词库、Wayland、下载工具"),
+        ("pliers doctor", "自检：字体、词库、Wayland、下载工具（词库缺了会问你装不装）"),
+        ("pliers completions <shell>", "打印补全脚本：bash | zsh | fish"),
         ("pliers status [种类]", "看现状（实例 + 所有字典）"),
         (
             "pliers mode [chinese|english]",
@@ -192,7 +193,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("dict") => return Err(retired("pliers dict", &args[1..])),
         Some("english") => return Err(retired("pliers english", &args[1..])),
         // 自检：不连合成器、不抢 seat，只看看该有的东西在不在
-        Some("doctor") => return doctor(),
+        Some("doctor") => {
+            let result = doctor();
+            // 终端里发现词库没装，顺手问一句要不要现在装
+            if result.is_err() {
+                wizard::offer_fix()?;
+            }
+            return result;
+        }
+        Some("completions") => return completions(args.get(1).map(String::as_str)),
         Some("--version" | "-V" | "version") => {
             println!("pliers {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -897,7 +906,8 @@ fn config_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 return Err("用法：pliers config set <项> <值>（pliers --help 看能改哪些）".into());
             };
             let _ = rest;
-            pliers_engine::config::write_setting(&path, key, value)?;
+            pliers_engine::config::write_setting(&path, key, value)
+                .map_err(|e| with_key_hint(e, key))?;
             println!("写到 {}", path.display());
             println!("  {key} = {value}");
             // 跑着的实例本来也会自己发现（它盯着文件 mtime），这里顺手催一下，反馈快点
@@ -1790,7 +1800,7 @@ mod tests {
 /// 所有顶层动词，给「你是不是想输」用
 const VERBS: &[&str] = &[
     "fetch", "update", "build", "status", "path", "doctor", "mode", "toggle", "config", "set",
-    "reload", "version", "init",
+    "reload", "version", "init", "completions",
 ];
 
 /// 编辑距离（插入/删除/替换/相邻互换各算 1）
@@ -1836,5 +1846,77 @@ mod suggest_tests {
         assert_eq!(suggest_verb("fecth"), Some("fetch"));
         assert_eq!(suggest_verb("docter"), Some("doctor"));
         assert_eq!(suggest_verb("bogus"), None);
+    }
+}
+
+/// 可以 `set` 的配置项（给补全和「你是不是想输」用）
+fn setting_keys() -> Vec<&'static str> {
+    ITEMS.iter().map(|(key, ..)| *key).collect()
+}
+
+/// 配置项写错时，在错误后面补一句「你是不是想输 xxx」
+fn with_key_hint(error: String, key: &str) -> String {
+    let best = setting_keys()
+        .into_iter()
+        .map(|candidate| (edit_distance(key, candidate), candidate))
+        .filter(|(distance, candidate)| *distance <= 3 && *distance < candidate.len())
+        .min_by_key(|(distance, _)| *distance);
+    match best {
+        Some((_, candidate)) => format!("{error}\n你是不是想输 {candidate}"),
+        None => error,
+    }
+}
+
+/// `pliers completions bash|zsh|fish`：打印补全脚本
+fn completions(shell: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
+    let verbs = VERBS.join(" ");
+    let kinds = "pinyin wubi english all";
+    let keys = setting_keys().join(" ");
+    let script = match shell {
+        Some("bash") => format!(
+            "_pliers() {{\n  local cur=${{COMP_WORDS[COMP_CWORD]}} prev=${{COMP_WORDS[COMP_CWORD-1]}}\n  \
+             case $prev in\n    fetch|build|status|path) COMPREPLY=($(compgen -W \"{kinds} --force --mirror --url\" -- \"$cur\")) ;;\n    \
+             set) COMPREPLY=($(compgen -W \"{keys}\" -- \"$cur\")) ;;\n    \
+             config) COMPREPLY=($(compgen -W \"set show edit\" -- \"$cur\")) ;;\n    \
+             completions) COMPREPLY=($(compgen -W \"bash zsh fish\" -- \"$cur\")) ;;\n    \
+             *) COMPREPLY=($(compgen -W \"{verbs}\" -- \"$cur\")) ;;\n  esac\n}}\ncomplete -F _pliers pliers\n"
+        ),
+        Some("zsh") => format!(
+            "#compdef pliers\n_pliers() {{\n  case $words[2] in\n    fetch|build|status|path) _values kind {kinds} ;;\n    \
+             set) _values key {keys} ;;\n    config) _values sub set show edit ;;\n    \
+             completions) _values shell bash zsh fish ;;\n    *) _values verb {verbs} ;;\n  esac\n}}\n_pliers \"$@\"\n"
+        ),
+        Some("fish") => format!(
+            "complete -c pliers -f\ncomplete -c pliers -n __fish_use_subcommand -a \"{verbs}\"\n\
+             complete -c pliers -n \"__fish_seen_subcommand_from fetch build status path\" -a \"{kinds}\"\n\
+             complete -c pliers -n \"__fish_seen_subcommand_from set\" -a \"{keys}\"\n\
+             complete -c pliers -n \"__fish_seen_subcommand_from config\" -a \"set show edit\"\n\
+             complete -c pliers -n \"__fish_seen_subcommand_from completions\" -a \"bash zsh fish\"\n"
+        ),
+        _ => return Err("用法：pliers completions bash|zsh|fish\n  例：pliers completions fish > ~/.config/fish/completions/pliers.fish".into()),
+    };
+    print!("{script}");
+    Ok(())
+}
+
+#[cfg(test)]
+mod hint_tests {
+    use super::*;
+
+    #[test]
+    fn 配置项写错有建议() {
+        let hint = with_key_hint("不认识的配置项".into(), "scheme.kidn");
+        assert!(hint.contains("scheme.kind"), "{hint}");
+        // 差太远就不乱猜
+        assert_eq!(with_key_hint("x".into(), "zzzzzzzzzzzz"), "x");
+    }
+
+    #[test]
+    fn 补全脚本包含所有动词() {
+        for verb in VERBS {
+            assert!(completions(Some("bash")).is_ok());
+            assert!(!verb.is_empty());
+        }
+        assert!(completions(Some("tcsh")).is_err());
     }
 }

@@ -28,6 +28,28 @@ pub use english::Words;
 pub use pinyin::SYLLABLES;
 pub use scheme::{CodeTable, DoublePinyin, FullPinyin, Layout, Scheme};
 
+/// 英文补全和中文候选交错着排：英文第一个打头（这串字母都不像拼音了，
+/// 英文最可能是想要的），之后中文、英文轮流 —— `hel` 排成
+/// help 合理 hello 荷兰 hell …，而不是五个英文一排、中文全挤在后面。
+///
+/// 两边各自的内部顺序不变；一边排空了，另一边接着往下排
+fn mix(english: Vec<Candidate>, chinese: Vec<Candidate>) -> Vec<Candidate> {
+    let mut out = Vec::with_capacity(english.len() + chinese.len());
+    let mut english = english.into_iter();
+    let mut chinese = chinese.into_iter();
+    out.extend(english.next());
+    loop {
+        let c = chinese.next();
+        let e = english.next();
+        if c.is_none() && e.is_none() {
+            break;
+        }
+        out.extend(c);
+        out.extend(e);
+    }
+    out
+}
+
 /// 空格（X11 keysym）
 pub const KEY_SPACE: u32 = 0x20;
 /// 退格
@@ -565,15 +587,15 @@ impl Engine {
             .into_iter()
             .map(|text| Candidate::whole(text, &self.buffer).learned())
             .collect();
-        // 2) 英文补全：只有这串字母**不像拼音**的时候才给（`shou` 不该冒出 `should`），
-        //    而且排在中文候选前面 —— 都不像拼音了，中文那批只是"前半截的猜测"。
-        //    `hello` 的第一个候选就是 `hello`，`hel` 出 help/hello/hell
-        self.english_candidates();
+        // 2) 英文补全：只有这串字母**不像拼音**的时候才给（`shou` 不该冒出 `should`）。
+        //    `hello` 的第一个候选就是 `hello`，`hel` 出 help/hello/hell。
+        //    英文和中文**交错着排**，别让一排英文把中文全挤到后面（见 [`mix`]）
+        let english = self.english_candidates();
         // 3) 方案给的：整词、整句、以及"只匹配前面一段"的候选（带 consumed）
-        for candidate in self
+        let chinese = self
             .scheme
-            .candidates(&self.dict, &self.buffer, self.pool_size)
-        {
+            .candidates(&self.dict, &self.buffer, self.pool_size);
+        for candidate in mix(english, chinese) {
             if !self.pool.iter().any(|old| old.text == candidate.text) {
                 self.pool.push(candidate);
             }
@@ -610,9 +632,9 @@ impl Engine {
     ///
     /// 排序：用户选过的排前面（跟中文共用 `user_word` 那张表），其余按词频 ——
     /// 词表本身就是按词频排的，所以只要稳定地按"用过没有/用过几次"排一遍就够了
-    fn english_candidates(&mut self) {
+    fn english_candidates(&mut self) -> Vec<Candidate> {
         let Some(words) = &self.english else {
-            return;
+            return Vec::new();
         };
         let letters = self.buffer.chars().count();
         let vowel = self
@@ -620,7 +642,7 @@ impl Engine {
             .chars()
             .any(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y'));
         if letters < 2 || self.scheme.looks_pinyin(&self.buffer) || (letters == 2 && !vowel) {
-            return;
+            return Vec::new();
         }
         // 用户按 Del 删过的英文词（黑名单按**词**记，不管当前打的是 `con` 还是 `conf`）
         let hidden = self.dict.hidden(dict::ENGLISH_HIDE_KEY);
@@ -632,7 +654,7 @@ impl Engine {
             .collect();
         hits.truncate(self.english_limit);
         if hits.is_empty() {
-            return;
+            return Vec::new();
         }
         let texts: Vec<String> = hits.iter().map(|(word, _)| word.clone()).collect();
         let boosts = self.dict.boosts(&texts);
@@ -641,10 +663,9 @@ impl Engine {
         }
         // 稳定排序：同样"用过几次"的保持词频顺序
         hits.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
-        self.pool.extend(
-            hits.into_iter()
-                .map(|(word, _)| Candidate::whole(word, &self.buffer).english()),
-        );
+        hits.into_iter()
+            .map(|(word, _)| Candidate::whole(word, &self.buffer).english())
+            .collect()
     }
 
     /// 记下"这一次按下被我们吃掉了"：它的抬起也得吃掉，不然应用会收到一个
@@ -1117,6 +1138,39 @@ impl Engine {
         if let Err(e) = self.dict.note_used(word) {
             eprintln!("pliers: 记用户词频失败：{e}");
         }
+    }
+}
+
+#[cfg(test)]
+mod mix_tests {
+    use super::*;
+
+    fn texts(list: &[Candidate]) -> Vec<&str> {
+        list.iter().map(|c| c.text.as_str()).collect()
+    }
+
+    #[test]
+    fn 中英交错英文打头() {
+        let english = ["help", "hello", "hell"]
+            .map(|w| Candidate::whole(w, "hel").english())
+            .to_vec();
+        let chinese = ["合理", "荷兰", "喝了"]
+            .map(|w| Candidate::whole(w, "hel"))
+            .to_vec();
+        let out = mix(english, chinese);
+        assert_eq!(
+            texts(&out),
+            ["help", "合理", "hello", "荷兰", "hell", "喝了"]
+        );
+    }
+
+    #[test]
+    fn 一边排空另一边接着排() {
+        let english = vec![Candidate::whole("a", "a").english()];
+        let chinese = ["一", "二", "三"].map(|w| Candidate::whole(w, "a")).to_vec();
+        assert_eq!(texts(&mix(english, chinese)), ["a", "一", "二", "三"]);
+        let only = ["一", "二"].map(|w| Candidate::whole(w, "a")).to_vec();
+        assert_eq!(texts(&mix(Vec::new(), only)), ["一", "二"]);
     }
 }
 

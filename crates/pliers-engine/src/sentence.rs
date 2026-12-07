@@ -171,6 +171,20 @@ pub fn candidates_with_tail(
     tails: &[String],
     limit: usize,
 ) -> Vec<String> {
+    scored_candidates_with_tail(dict, scheme, prefix, tails, limit)
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+}
+
+/// 跟 [`candidates_with_tail`] 一样，但把分数一起带出来（容错解码要拿它比较不同方案）。
+pub fn scored_candidates_with_tail(
+    dict: &Dict,
+    scheme: &str,
+    prefix: &[String],
+    tails: &[String],
+    limit: usize,
+) -> Vec<(String, f64)> {
     let count = prefix.len();
     if count == 0 || tails.is_empty() || limit == 0 {
         return Vec::new();
@@ -214,7 +228,6 @@ pub fn candidates_with_tail(
         .unwrap_or(f64::NEG_INFINITY);
     out.into_iter()
         .take_while(|(_, score)| *score >= best - TAIL_MARGIN)
-        .map(|(text, _)| text)
         .collect()
 }
 

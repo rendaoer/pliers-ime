@@ -259,6 +259,9 @@ pub struct Layout {
 /// 校验自定义键位时要放过它们
 pub const UNENCODABLE: &[&str] = &["m", "n", "ng", "hm", "hng", "ê"];
 
+/// 容错解码时，通配的那个音节最多试几种读法（每种要拼一遍整句，别太多）
+const LENIENT_ALTERNATIVES: usize = 4;
+
 /// 零声母音节里"全拼正好两个字母"的那些：除了本方案自己的规则（安 = `aj`），
 /// 也认全拼（安 = `an`）—— 见 [`DoublePinyin::new`] 里的说明
 const ZERO_INITIAL_FULL: &[&str] = &["ai", "an", "ao", "ei", "en", "er", "ou"];
@@ -632,6 +635,85 @@ impl DoublePinyin {
         Some((complete, chars.get(index).copied()))
     }
 
+    /// 容错解码：两键一组解到某一组**解不出音节**时，假设用户漏打了那个音节的第二个键
+    ///（只打了声母），把那个键当成「通配音节」，接着往后解。
+    ///
+    /// 严格解码里，一处漏打会让后面所有两键组整体错位、整串作废 ——
+    /// `n` + `hc` + `ma`（想打 ni hao ma，漏了 i）会变成 `nh` `cm` `a`，什么联想都没了。
+    /// 这里只容忍**一处**：多了排列组合会爆，而且两处以上多半是乱敲。
+    ///
+    /// 返回 `(音节们（通配位置是空串）, 通配的位置和它的首键, 末尾剩的半个键)`
+    fn decode_lenient(&self, input: &str) -> Option<(Vec<String>, (usize, char), Option<char>)> {
+        let chars: Vec<char> = input.chars().collect();
+        let mut syllables: Vec<String> = Vec::new();
+        let mut wild: Option<(usize, char)> = None;
+        let mut index = 0;
+        while index + 1 < chars.len() {
+            let pair: String = chars[index..index + 2].iter().collect();
+            if let Some(syllable) = self.decode_syllable(&pair) {
+                syllables.push(syllable.to_string());
+                index += 2;
+            } else if wild.is_none() && self.by_first.contains_key(&chars[index]) {
+                // 占个位置，后面按首键枚举
+                wild = Some((syllables.len(), chars[index]));
+                syllables.push(String::new());
+                index += 1;
+            } else {
+                return None;
+            }
+        }
+        let tail = chars.get(index).copied();
+        Some((syllables, wild?, tail))
+    }
+
+    /// 容错解码出来的整句候选：把通配音节替换成最常用的几个音节，各拼一遍整句，
+    /// 按整句分数混在一起排。返回 `(文字, 分数)`，分数高的在前
+    fn lenient_sentences(&self, dict: &Dict, input: &str, limit: usize) -> Vec<(String, f64)> {
+        let Some((syllables, (slot, first), tail)) = self.decode_lenient(input) else {
+            return Vec::new();
+        };
+        // 整句至少两个音节（含句尾半截），不然就是孤零零一个键
+        if syllables.len() + usize::from(tail.is_some()) < 2 {
+            return Vec::new();
+        }
+        let tails: Vec<String> = tail
+            .map(|key| self.by_first.get(&key).cloned().unwrap_or_default())
+            .unwrap_or_default();
+
+        // 通配的音节取哪几个：按「这个音节最常用的字有多常用」排，取前几个
+        let mut options: Vec<(i64, &String)> = self
+            .by_first
+            .get(&first)
+            .into_iter()
+            .flatten()
+            .map(|syllable| {
+                let weight = dict
+                    .exact_sentence(self.name(), syllable, 1)
+                    .first()
+                    .map_or(0, |(_, weight)| *weight);
+                (weight, syllable)
+            })
+            .collect();
+        options.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
+
+        let mut out: Vec<(String, f64)> = Vec::new();
+        for (_, syllable) in options.into_iter().take(LENIENT_ALTERNATIVES) {
+            let mut seq = syllables.clone();
+            seq[slot] = syllable.clone();
+            let found = if tail.is_some() {
+                sentence::scored_candidates_with_tail(dict, self.name(), &seq, &tails, limit)
+            } else {
+                sentence::scored_candidates(dict, self.name(), &seq, limit)
+            };
+            out.extend(found);
+        }
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut seen = std::collections::HashSet::new();
+        out.retain(|(text, _)| seen.insert(text.clone()));
+        out.truncate(limit);
+        out
+    }
+
     /// 分段上屏用的前缀码：双拼两键一个音节，所以前缀只切在偶数长度上。
     /// 返回 `(码, 吃了几个字符)`，长的在前
     fn prefix_codes(&self, input: &str) -> Vec<(String, usize)> {
@@ -713,6 +795,14 @@ impl Scheme for DoublePinyin {
                         &tails,
                         limit,
                     );
+                }
+                // 严格解码失败（某一组解不出音节）：多半是漏打了一个键，试着容错
+                None => {
+                    for (text, _) in self.lenient_sentences(dict, input, limit) {
+                        if !built.contains(&text) {
+                            built.push(text);
+                        }
+                    }
                 }
                 _ => {}
             }
@@ -856,6 +946,28 @@ mod tests {
         // 小鹤：hao = h+c
         let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true);
         assert_eq!(flypy.lookup_codes("nihc"), ["ni hao"]);
+    }
+
+    #[test]
+    fn 双拼漏打一个键后面照样联想() {
+        // 想打 na wo xian zai（flypy: na wo xm zd），但 xian 只打了声母 x、漏了 m：
+        // 严格解码里 `xz` 解不出音节，后面整串作废；容错解码把 x 当通配，接着往下解
+        let dict = sample_dict();
+        let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true);
+        assert!(flypy.decode_pairs("nawoxzd").is_none(), "前提：严格解码失败");
+        let out: Vec<String> = flypy
+            .candidates(&dict, "nawoxzd", 9)
+            .into_iter()
+            .map(|candidate| candidate.text)
+            .collect();
+        assert!(out.contains(&"那我现在".to_string()), "{out:?}");
+    }
+
+    #[test]
+    fn 双拼漏打两个键不乱猜() {
+        // 两处都解不出来：容错只容忍一处，不去排列组合
+        let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true);
+        assert!(flypy.decode_lenient("xzxz").is_none());
     }
 
     #[test]

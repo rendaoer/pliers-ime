@@ -33,7 +33,7 @@ pliers                                       # 启动输入法，打 nihao + 空
 * **命令行**：`init` 向导、`doctor` 自检、缺参数就交互选择、给了参数就直接执行；
   词库下载支持镜像、断点续传、sha256 校验；有 bash/zsh/fish 补全
 * **Nix**：自带 flake 和 Home Manager 模块 → [Nix](docs/nix.md)
-* **测试**：253 个单测 + 30 个 mock 合成器场景，不需要真合成器、不需要词库
+* **测试**：257 个单测 + 30 个 mock 合成器场景，不需要真合成器、不需要词库
 
 **怎么画的**：没有 GUI 框架，候选框是自己往 `wl_shm` 画像素，直接用 `wayland-client` 跟合成器说协议。
 候选框用的 `zwp_input_popup_surface_v2` 必须在**创建它的那条连接**上画，所以没套 imekit 之类的封装。
@@ -204,7 +204,7 @@ pliers toggle
 ## 开发与测试
 
 ```bash
-cargo test --workspace        # 253 个单测，不需要合成器、不需要词库
+cargo test --workspace        # 257 个单测，不需要合成器、不需要词库
 ./tools/run_mock_tests.sh     # mock 合成器跑 30 个场景（含在线改配置）
 nix build .#                  # 只编包（同时产出 pliers 和 pliers-dict）
 nix develop                   # Rust + libxkbcommon + wayland + bindgen

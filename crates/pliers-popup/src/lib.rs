@@ -47,7 +47,7 @@ const ITEM_RADIUS: f32 = 7.0;
 const ITEM_INSET: f32 = 4.0;
 /// 词和序号的字号
 const FONT_SIZE: f32 = 19.0;
-const INDEX_SIZE: f32 = 11.0;
+const INDEX_SIZE: f32 = 12.0;
 /// 最多显示几个候选（超出的要翻页，这里先不做）
 const MAX_ITEMS: usize = 9;
 /// 单个候选最多画几个字（防止某个词特别长把框撑爆）
@@ -65,6 +65,13 @@ const DIM: [u8; 4] = [0x9A, 0x9A, 0xA2, 0xFF];
 /// 选中项：橙底 + 深色字
 const SEL_BG: [u8; 4] = [0xFF, 0xA8, 0x4F, 0xFF];
 const SEL_FG: [u8; 4] = [0x1A, 0x14, 0x0C, 0xFF];
+
+/// 选中项上的序号：深棕。暗灰（DIM）压在橙底上几乎看不见，所以单独一个色
+const SEL_DIM: [u8; 4] = [0x5C, 0x3B, 0x14, 0xFF];
+/// 框的描边：比框底亮一档，在深色窗口上也能看出候选框的边界
+const BORDER: [u8; 4] = [0x58, 0x58, 0x62, 0xF0];
+/// 描边粗细（逻辑像素）
+const BORDER_WIDTH: f32 = 1.0;
 
 /// 一帧画好的候选框，`pixels` 就是 `wl_shm` 里要的那块字节
 pub struct Image {
@@ -240,12 +247,22 @@ impl Painter {
         let canvas_width = align(width);
         let canvas_height = align(height);
         let mut canvas = Canvas::new(canvas_width, canvas_height);
+        // 先铺一整块描边色，再在里面缩一圈铺框底：留下来的那圈就是描边
         canvas.round_rect(
             0.0,
             0.0,
             canvas_width as f32,
             canvas_height as f32,
             px(RADIUS),
+            BORDER,
+        );
+        let edge = px(BORDER_WIDTH);
+        canvas.round_rect(
+            edge,
+            edge,
+            canvas_width as f32 - 2.0 * edge,
+            canvas_height as f32 - 2.0 * edge,
+            (px(RADIUS) - edge).max(0.0),
             BG,
         );
         let mut x = px(PAD);
@@ -260,7 +277,12 @@ impl Painter {
                     SEL_BG,
                 );
             }
-            canvas.glyphs(&item.index, x + px(ITEM_PAD), baseline, DIM);
+            canvas.glyphs(
+                &item.index,
+                x + px(ITEM_PAD),
+                baseline,
+                if item.selected { SEL_DIM } else { DIM },
+            );
             let text_x = x
                 + px(ITEM_PAD)
                 + item.index_width
@@ -479,6 +501,28 @@ mod tests {
         let y = first.height / 2;
         assert!(at(&first, x, y)[2] > 200, "选中项该是橙底");
         assert!(at(&second, x, y)[2] < 100, "没选中就是深灰底");
+    }
+
+    #[test]
+    fn 选中项的序号在橙底上看得清() {
+        let painter = Painter::new();
+        if !painter.has_font() {
+            return; // 没字体就没有序号字形可数
+        }
+        let image = painter.render(&preedit(&["你好", "尼好"], 0), 1);
+        // 序号 "1" 在第一项里：框左边留白 + 项左边留白之后的几列
+        let from = (PAD + ITEM_PAD) as i32;
+        let dark = count(&image, from, from + 7, |r, _, _| r < 0x90);
+        assert!(dark > 0, "橙底上该有深色的序号字形");
+    }
+
+    #[test]
+    fn 框有一圈描边() {
+        let image = Painter::new().render(&preedit(&["你好"], 0), 1);
+        // 上边缘中间那一行是描边色（比框底亮），再往里一行才是框底
+        let edge = at(&image, image.width / 2, 0);
+        let inner = at(&image, image.width / 2, 3);
+        assert!(edge[2] > inner[2], "描边该比框底亮：{edge:?} vs {inner:?}");
     }
 
     /// 数一数某个横向区间里满足条件的像素

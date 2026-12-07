@@ -24,7 +24,7 @@ const MAX_WORD_SYLLABLES: usize = 6;
 /// 把正常的"两字词 + 两字词"挤掉。数字是拿真词库试出来的：
 /// ln(是 7969910) + ln(见 589650) = 29.18，ln(时间 332880) = 12.72，
 /// 差额 16.46 —— 所以 18 够用还留了点余量
-const CHAR_BONUS: f64 = 18.0;
+const CHAR_BONUS: f64 = 22.0;
 
 /// 每个位置最多留几条路（k-best 的束宽）。留几条最后就能给几个整句候选
 const BEAM: usize = 3;
@@ -33,6 +33,9 @@ const BEAM: usize = 3;
 /// e^5 ≈ 148：补成 `zai` 能拼出「那我现在」，补成 `zuo` 只能拼出
 /// 「那我先做」—— 后者比前者低十几分，是上千倍的差距，列出来只是噪音
 const TAIL_MARGIN: f64 = 5.0;
+
+/// 整句候选比最好的低多少分就不要了（自然对数单位）：e^4 ≈ 55 倍的频率差距
+const SENTENCE_MARGIN: f64 = 4.0;
 
 /// 一条路：分数 + 已经拼出来的词
 struct Path {
@@ -146,7 +149,13 @@ pub fn scored_candidates(
         return Vec::new();
     }
     let mut paths = build_paths(dict, scheme, syllables);
-    finish(std::mem::take(&mut paths[syllables.len()]), limit)
+    let mut out = finish(std::mem::take(&mut paths[syllables.len()]), limit);
+    // 比第一名低太多的整句，多半是某个词被拆成两个高频单字凑出来的
+    //（天气 → 天+其），列出来只会把有用的候选挤下去
+    if let Some(best) = out.first().map(|(_, score)| *score) {
+        out.retain(|(_, score)| *score >= best - SENTENCE_MARGIN);
+    }
+    out
 }
 
 /// 句尾只打了半截时拼整句：`prefix` 是已经解出来的完整音节，`tails` 是

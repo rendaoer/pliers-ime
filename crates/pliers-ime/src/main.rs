@@ -16,6 +16,7 @@ mod dict;
 mod english;
 mod fetch;
 mod pick;
+mod wizard;
 
 use std::io::{IsTerminal, Write};
 use std::path::Path;
@@ -36,7 +37,8 @@ fn help() -> String {
     out.push('\n');
     for (cmd, what) in [
         ("pliers", "启动输入法（不带动词就是它）"),
-        ("pliers --init", "写配置 + 装词库（新机器第一件事）"),
+        ("pliers init", "向导：选方案/键位/候选数 → 写配置 → 装词库"),
+        ("pliers --init", "不问，直接写配置 + 装词库（脚本用）"),
         ("pliers --init-config", "只写一份带注释的配置模板"),
         ("pliers doctor", "自检：字体、词库、Wayland、下载工具"),
         ("pliers status [种类]", "看现状（实例 + 所有字典）"),
@@ -168,6 +170,8 @@ fn main() {
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    // 缺参数就在终端里问一问（脚本/管道里原样走，带了参数就直接执行）
+    let args = wizard::fill_missing(args)?;
     match args.first().map(String::as_str) {
         // 装一份能用的：写配置 + 装字典（新机器就这一条命令）
         Some("--init") => return dict::init(&args[1..]),
@@ -232,7 +236,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         }
         // 改配置文件（跟 set 区分开：这个会留下来）
         Some("config") => return config_command(&args[1..]),
-        Some(other) => return Err(format!("不认识的参数 {other:?}（pliers --help 看看）").into()),
+        Some(other) => {
+            let guess = suggest_verb(other)
+                .map(|v| format!("，你是不是想输 `pliers {v}`"))
+                .unwrap_or_default();
+            return Err(format!("不认识的参数 {other:?}{guess}（pliers --help 看看）").into());
+        }
         None => {}
     }
 
@@ -1775,5 +1784,57 @@ mod tests {
             .expect("菜单里该有整句候选");
         assert_eq!(sentence.now, "开");
         assert_eq!(sentence.options, "true / false");
+    }
+}
+
+/// 所有顶层动词，给「你是不是想输」用
+const VERBS: &[&str] = &[
+    "fetch", "update", "build", "status", "path", "doctor", "mode", "toggle", "config", "set",
+    "reload", "version", "init",
+];
+
+/// 编辑距离（插入/删除/替换/相邻互换各算 1）
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        d[i][0] = i;
+    }
+    for j in 0..=b.len() {
+        d[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            d[i][j] = (d[i - 1][j] + 1).min(d[i][j - 1] + 1).min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                d[i][j] = d[i][j].min(d[i - 2][j - 2] + 1);
+            }
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// 输错的动词里离哪个最近（最多差 2，且不能比词本身还长的差距）
+fn suggest_verb(typed: &str) -> Option<&'static str> {
+    let typed = typed.trim_start_matches('-');
+    VERBS
+        .iter()
+        .map(|v| (edit_distance(typed, v), *v))
+        .filter(|(d, v)| *d <= 2 && *d < v.len())
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, v)| v)
+}
+
+#[cfg(test)]
+mod suggest_tests {
+    use super::*;
+
+    #[test]
+    fn 敲错的动词有建议() {
+        assert_eq!(suggest_verb("stauts"), Some("status"));
+        assert_eq!(suggest_verb("fecth"), Some("fetch"));
+        assert_eq!(suggest_verb("docter"), Some("doctor"));
+        assert_eq!(suggest_verb("bogus"), None);
     }
 }

@@ -9,6 +9,10 @@
 pliers --init          # 写配置 + 下载词库
 ```
 
+在终端里想一步步选，用向导：`pliers init`（选方案 / 双拼键位 / 候选数 → 写配置 → 问你要不要下载词库）。
+规则很简单：**命令没给够参数就问，给够了就直接执行**，所以 `pliers fetch` 会让你选种类，
+`pliers fetch pinyin` 直接下载；管道和脚本里（stdin/stdout 不是终端）从不弹问答，行为不变。
+
 > 这篇讲的是**拼音词库**（SQLite 里的 word / syllable / meta 那几张表）。
 > 打英文单词时的补全**不在词库里** —— 它是另一个独立的库（`english.db`，
 > 跟词库一起挂在同一个 Release 上，但可以单独更新：`pliers fetch english`），

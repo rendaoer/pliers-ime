@@ -5,7 +5,7 @@
 #
 # 默认做三件事：装包、写配置（如果给了 settings）、起一个 systemd user service。
 # 词库不在 Nix store 里（太大，而且输入法要往里写 WAL），第一次装完手动跑一次
-# `pliers --init` 或 `pliers fetch all`。
+# `pliers init`（或 `pliers --init` / `pliers fetch all`）。
 { self }:
 {
   config,
@@ -120,7 +120,7 @@ in
       '';
       description = ''
         写进 `~/.config/pliers/config.toml` 的配置（TOML 结构）。
-        留空 = 不碰配置文件，适合保留 `pliers --init` / 托盘菜单里改的那份。
+        留空 = 不碰配置文件，适合保留 `pliers init` / 托盘菜单里改的那份。
       '';
     };
 

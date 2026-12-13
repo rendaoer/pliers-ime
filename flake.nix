@@ -62,6 +62,7 @@
             pkgs.pkg-config
             pkgs.wayland-scanner
             pkgs.rustPlatform.bindgenHook
+            pkgs.installShellFiles
           ];
           buildInputs = [
             pkgs.libxkbcommon
@@ -75,13 +76,21 @@
             mkdir -p $out/bin
             install -m755 target/${pkgs.stdenv.hostPlatform.rust.cargoShortTarget}/release/pliers $out/bin/pliers
             install -m755 target/${pkgs.stdenv.hostPlatform.rust.cargoShortTarget}/release/pliers-dict $out/bin/pliers-dict
+            LD_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libxkbcommon pkgs.wayland ]} \
+              installShellCompletion --cmd pliers \
+                --bash <($out/bin/pliers completions bash) \
+                --zsh <($out/bin/pliers completions zsh) \
+                --fish <($out/bin/pliers completions fish)
             runHook postInstall
           '';
 
           meta = {
             description = "一个从零手写的 Wayland 中文输入法（全拼 / 双拼 / 五笔）";
             homepage = "https://github.com/rendaoer/pliers-ime";
-            license = lib.licenses.mit;
+            license = [
+              lib.licenses.mit
+              lib.licenses.asl20
+            ];
             mainProgram = "pliers";
             platforms = lib.platforms.linux;
           };

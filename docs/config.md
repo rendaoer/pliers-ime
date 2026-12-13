@@ -131,6 +131,7 @@ toggle_keys = ["ctrl+space"]   # 中英切换键：ctrl+space / shift（轻按�
 start_mode = "chinese"         # 启动模式：chinese | english
 indicator = true               # 切换时那个「中」/「英」小方块
 chinese_punctuation = true     # 中文模式下 , → ，
+predict = false                # 上屏后联想下一个词（按 user_bigram 推荐，默认关）
 ```
 
 这几项的运行时效果见[使用](usage.md#中英文切换)和[使用](usage.md#中文标点)。

@@ -82,6 +82,15 @@ pub const USER_SCHEMA: &[&str] = &[
         text TEXT NOT NULL,
         PRIMARY KEY (code, text)
     )",
+    // 个人 bigram：「上一个上屏的词 → 这一个」各出现过几次。
+    // 候选排序时，上一个词是 prev 的话，next 命中的候选往前挪（见引擎的 rank_by_context）
+    "CREATE TABLE IF NOT EXISTS user.user_bigram (
+        prev      TEXT NOT NULL,
+        next      TEXT NOT NULL,
+        count     INTEGER NOT NULL DEFAULT 0,
+        last_used INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (prev, next)
+    )",
 ];
 
 /// 建词库的表（幂等）。导入工具用它 —— 它只建词库那几张表
@@ -131,6 +140,9 @@ pub struct Dict {
     syllables: Vec<String>,
     /// 出错只吼一次，别每个按键都刷屏
     complained: std::cell::Cell<bool>,
+    /// 个人 bigram 缓存：prev -> (next -> count)，启动时从 user.user_bigram 读一次，
+    /// 写入/删除同步更新。整句 Viterbi 内层循环查它不走 SQL（零延迟）
+    bigrams: std::cell::RefCell<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
 }
 
 impl Dict {
@@ -172,6 +184,7 @@ impl Dict {
             user_path: user_path.to_path_buf(),
             syllables: Vec::new(),
             complained: std::cell::Cell::new(false),
+            bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
         };
         dict.migrate_legacy_user_tables()?;
         dict.syllables = dict.load_syllables()?;
@@ -182,6 +195,7 @@ impl Dict {
             )
             .into());
         }
+        dict.load_bigrams()?;
         Ok(dict)
     }
 
@@ -253,6 +267,26 @@ impl Dict {
             }
         }
         Ok(out)
+    }
+
+    fn load_bigrams(&self) -> Result<()> {
+        let mut stmt = pollster::block_on(
+            self.conn
+                .prepare("SELECT prev, next, count FROM user.user_bigram"),
+        )?;
+        let mut rows = pollster::block_on(stmt.query(()))?;
+        let mut map = self.bigrams.borrow_mut();
+        while let Some(row) = pollster::block_on(rows.next())? {
+            if let (turso::Value::Text(prev), turso::Value::Text(next)) =
+                (row.get_value(0)?, row.get_value(1)?)
+            {
+                let count = row.get_value(2)?.as_integer().copied().unwrap_or(0);
+                if count > 0 {
+                    map.entry(prev).or_default().insert(next, count);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// 一个**完整**的码对应哪些词，按权重从高到低。
@@ -430,6 +464,66 @@ impl Dict {
             "DELETE FROM user.user_word WHERE text = ?1",
             turso::params![text],
         ))?;
+        Ok(changed > 0)
+    }
+
+    /// 记一笔相邻词：`prev` 之后紧接着上屏了 `next`（次数 +1）
+    pub fn note_bigram(&self, prev: &str, next: &str) -> Result<()> {
+        if prev.is_empty() || next.is_empty() {
+            return Ok(());
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        pollster::block_on(self.conn.execute(
+            "INSERT INTO user.user_bigram (prev, next, count, last_used) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(prev, next) DO UPDATE SET count = count + 1, last_used = ?3",
+            turso::params![prev, next, now],
+        ))?;
+        let mut map = self.bigrams.borrow_mut();
+        *map.entry(prev.to_string())
+            .or_default()
+            .entry(next.to_string())
+            .or_insert(0) += 1;
+        Ok(())
+    }
+
+    /// 上一个词是 `prev` 时，`next` 紧跟在它后面出现过几次（走内存缓存，零延迟）
+    pub fn bigram_count(&self, prev: &str, next: &str) -> i64 {
+        self.bigrams
+            .borrow()
+            .get(prev)
+            .and_then(|nexts| nexts.get(next))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// 上一个词是 `prev` 时，最常紧跟在它后面的词（按次数和最近使用排）
+    pub fn next_words(&self, prev: &str, limit: usize) -> Vec<String> {
+        if prev.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        self.query(
+            "SELECT next, count FROM user.user_bigram WHERE prev = ?1
+             ORDER BY count DESC, last_used DESC LIMIT ?2",
+            &[prev.into(), (limit as i64).into()],
+        )
+        .into_iter()
+        .map(|(text, _)| text)
+        .collect()
+    }
+
+    /// 忘掉一条个人 bigram 搭配（联想列表里按 Del 用）
+    pub fn forget_bigram(&self, prev: &str, next: &str) -> Result<bool> {
+        let changed = pollster::block_on(self.conn.execute(
+            "DELETE FROM user.user_bigram WHERE prev = ?1 AND next = ?2",
+            turso::params![prev, next],
+        ))?;
+        let mut map = self.bigrams.borrow_mut();
+        if let Some(nexts) = map.get_mut(prev) {
+            nexts.remove(next);
+            if nexts.is_empty() {
+                map.remove(prev);
+            }
+        }
         Ok(changed > 0)
     }
 
@@ -902,6 +996,33 @@ mod tests {
             message.contains("pliers-dict"),
             "错误信息里该告诉用户怎么导入：{message}"
         );
+    }
+
+    #[test]
+    fn 个人bigram跨重启持久化并可遗忘() {
+        let dir = temp_dir("bigram");
+        let dict_path = dir.join("pinyin.db");
+        let user_path = dir.join("user.db");
+        make_dict(&dict_path, false);
+
+        {
+            let dict = Dict::open(&dict_path, &user_path).unwrap();
+            dict.note_bigram("你", "好").unwrap();
+            dict.note_bigram("你", "号").unwrap();
+            dict.note_bigram("你", "号").unwrap();
+            assert_eq!(dict.bigram_count("你", "号"), 2);
+            assert_eq!(dict.bigram_count("你", "好"), 1);
+            assert_eq!(dict.next_words("你", 5), ["号", "好"]);
+        }
+
+        let dict = Dict::open(&dict_path, &user_path).unwrap();
+        assert_eq!(dict.bigram_count("你", "号"), 2, "重开后缓存要恢复");
+        assert_eq!(dict.next_words("你", 5), ["号", "好"]);
+
+        assert!(dict.forget_bigram("你", "号").unwrap());
+        assert!(!dict.forget_bigram("你", "号").unwrap());
+        assert_eq!(dict.bigram_count("你", "号"), 0);
+        assert_eq!(dict.next_words("你", 5), ["好"]);
     }
 }
 

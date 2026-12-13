@@ -606,6 +606,7 @@ impl State {
             ),
             format!("indicator={}", config.engine.indicator),
             format!("chinese_punctuation={}", config.engine.chinese_punctuation),
+            format!("predict={}", config.engine.predict),
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("english_limit={}", config.english.limit),
@@ -832,7 +833,9 @@ impl State {
     fn commit_text(&mut self, text: &str) {
         if let Some(im) = &self.im {
             im.set_preedit_string(String::new(), 0, 0);
-            im.commit_string(text.to_string());
+            if !text.is_empty() {
+                im.commit_string(text.to_string());
+            }
             im.commit(self.serial);
         }
         self.sync_popup(&Preedit::default());

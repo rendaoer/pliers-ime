@@ -121,6 +121,7 @@ fn help() -> String {
         ("engine.start_mode", "chinese | english"),
         ("engine.indicator", "true | false"),
         ("engine.chinese_punctuation", "true | false（中文标点）"),
+        ("engine.predict", "true | false（上屏后联想下一个词，默认关）"),
         ("english.enabled", "true | false（英文候选）"),
         ("english.limit", "1-9（一次几个英文候选）"),
         (
@@ -1304,6 +1305,12 @@ const ITEMS: &[(&str, &str, Kind, &str)] = &[
         Kind::Choice(&["grouped", "flat"]),
         "tray_menu",
     ),
+    (
+        "engine.predict",
+        "联想候选",
+        Kind::Choice(&["true", "false"]),
+        "predict",
+    ),
 ];
 
 /// 菜单里除了改配置，还有这两件事
@@ -1497,6 +1504,7 @@ fn fields_from_config(config: &Config) -> Fields {
         ),
         format!("indicator={}", config.engine.indicator),
         format!("chinese_punctuation={}", config.engine.chinese_punctuation),
+        format!("predict={}", config.engine.predict),
         format!("english={}", config.english.enabled),
         format!("english_limit={}", config.english.limit),
         format!("english_path={}", config.english.path),

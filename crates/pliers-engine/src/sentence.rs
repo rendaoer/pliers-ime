@@ -37,6 +37,14 @@ const TAIL_MARGIN: f64 = 5.0;
 /// 整句候选比最好的低多少分就不要了（自然对数单位）：e^4 ≈ 55 倍的频率差距
 const SENTENCE_MARGIN: f64 = 4.0;
 
+/// 个人 bigram 搭配加分基数：count=1 加 3.0（≈ e^3 ≈ 20 倍），
+/// 足够翻动同档次的切法/同音词，同时封顶后仍远低于 CHAR_BONUS（22），不会把长词拆碎
+const BIGRAM_BONUS: f64 = 3.0;
+
+/// 每条边最多看几个同音词（第 1 个永远保留，第 2..=3 个只有命中了个人 bigram 才放行，
+/// 没记录时行为跟之前完全一致）
+const EDGE_WORDS: usize = 3;
+
 /// 一条路：分数 + 已经拼出来的词
 struct Path {
     score: f64,
@@ -49,32 +57,62 @@ impl Path {
     }
 }
 
-/// 从 `start` 往后吃 `len` 个音节，查词并算这条边的分数。
-/// 只看权重最高的那个词：一条边上放多个词会让路数爆炸
-fn edge(
+/// 个人 bigram 加分：查内存缓存（零 SQL），没记录时返回 0.0
+fn bigram_bonus(dict: &Dict, prev: Option<&str>, next: &str) -> f64 {
+    let Some(prev) = prev else { return 0.0 };
+    let count = dict.bigram_count(prev, next).min(crate::dict::USER_BOOST_CAP);
+    if count <= 0 {
+        return 0.0;
+    }
+    BIGRAM_BONUS * (1.0 + (count as f64).ln())
+}
+
+/// 从 `start` 往后吃 `len` 个音节，查词并算这条边的基础分数。
+/// 取前 [`EDGE_WORDS`] 个同音词：第 1 个永远放行，第 2.. 个只在命中个人 bigram 时进入束搜索
+fn edges(
     dict: &Dict,
     scheme: &str,
     syllables: &[String],
     start: usize,
     len: usize,
-) -> Option<(String, f64)> {
+) -> Vec<(String, f64)> {
     let code = syllables[start..start + len].join(" ");
-    let (word, weight) = dict.exact_sentence(scheme, &code, 1).into_iter().next()?;
-    let chars = word.chars().count();
-    let gain = (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
-    Some((word, gain))
+    dict.exact_sentence(scheme, &code, EDGE_WORDS)
+        .into_iter()
+        .map(|(word, weight)| {
+            let chars = word.chars().count();
+            let gain = (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
+            (word, gain)
+        })
+        .collect()
 }
 
 /// 把 `word` 接到 `paths[start]` 的每条路上，落到 `paths[start + len]`。
-fn advance(paths: &mut [Vec<Path>], start: usize, len: usize, word: &str, gain: f64) {
+/// `always` 为 false 时（第 2.. 个同音词）只接命中了个人 bigram 的前驱，避免路数爆炸
+fn advance(
+    dict: &Dict,
+    paths: &mut [Vec<Path>],
+    start: usize,
+    len: usize,
+    word: &str,
+    gain: f64,
+    always: bool,
+) {
     let mut extended = Vec::with_capacity(paths[start].len());
     for path in &paths[start] {
+        let bonus = bigram_bonus(dict, path.words.last().map(String::as_str), word);
+        if !always && bonus == 0.0 {
+            continue;
+        }
         let mut words = path.words.clone();
         words.push(word.to_string());
         extended.push(Path {
-            score: path.score + gain,
+            score: path.score + gain + bonus,
             words,
         });
+    }
+    if extended.is_empty() {
+        return;
     }
     let target = &mut paths[start + len];
     target.extend(extended);
@@ -102,10 +140,12 @@ fn build_paths(dict: &Dict, scheme: &str, syllables: &[String]) -> Vec<Vec<Path>
             continue; // 这个位置前面已经走不通了
         }
         for len in 1..=MAX_WORD_SYLLABLES.min(count - start) {
-            let Some((word, gain)) = edge(dict, scheme, syllables, start, len) else {
-                continue;
-            };
-            advance(&mut paths, start, len, &word, gain);
+            for (rank, (word, gain)) in edges(dict, scheme, syllables, start, len)
+                .into_iter()
+                .enumerate()
+            {
+                advance(dict, &mut paths, start, len, &word, gain, rank == 0);
+            }
         }
     }
     paths
@@ -202,19 +242,26 @@ pub fn scored_candidates_with_tail(
             let mut parts: Vec<&str> = prefix[start..].iter().map(String::as_str).collect();
             parts.push(tail);
             let code = parts.join(" ");
-            let Some((word, weight)) = dict.exact_sentence(scheme, &code, 1).into_iter().next()
-            else {
-                continue;
-            };
-            let chars = word.chars().count();
-            let gain = (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
-            for path in &paths[start] {
-                let mut words = path.words.clone();
-                words.push(word.clone());
-                finals.push(Path {
-                    score: path.score + gain,
-                    words,
-                });
+            for (rank, (word, weight)) in dict
+                .exact_sentence(scheme, &code, EDGE_WORDS)
+                .into_iter()
+                .enumerate()
+            {
+                let chars = word.chars().count();
+                let gain =
+                    (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
+                for path in &paths[start] {
+                    let bonus = bigram_bonus(dict, path.words.last().map(String::as_str), &word);
+                    if rank > 0 && bonus == 0.0 {
+                        continue;
+                    }
+                    let mut words = path.words.clone();
+                    words.push(word.clone());
+                    finals.push(Path {
+                        score: path.score + gain + bonus,
+                        words,
+                    });
+                }
             }
         }
     }
@@ -355,5 +402,26 @@ mod tests {
             5,
         );
         assert_eq!(out.first().map(String::as_str), Some("那在"), "{out:?}");
+    }
+
+    #[test]
+    fn 个人bigram让常见搭配胜出() {
+        let dict = sample_dict();
+        let seq = syllables(&["ni", "hao", "ma"]);
+        assert_eq!(candidates(&dict, "pinyin", &seq, 3)[0], "你好吗");
+        dict.note_bigram("你", "号码").unwrap();
+        dict.note_bigram("你", "号码").unwrap();
+        let out = candidates(&dict, "pinyin", &seq, 3);
+        assert_eq!(out[0], "你号码", "{out:?}");
+    }
+
+    #[test]
+    fn 个人bigram能把同音次选词拉进整句() {
+        let dict = sample_dict();
+        let seq = syllables(&["shi", "hao"]);
+        assert_eq!(candidates(&dict, "pinyin", &seq, 3)[0], "是好");
+        dict.note_bigram("是", "号").unwrap();
+        let out = candidates(&dict, "pinyin", &seq, 3);
+        assert_eq!(out[0], "是号", "{out:?}");
     }
 }

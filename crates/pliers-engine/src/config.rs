@@ -207,6 +207,9 @@ pub struct EngineConfig {
     /// 中文标点：中文模式下把 `,` `.` `?` 这些打成全角 `，` `。` `？`
     #[serde(default = "default_true")]
     pub chinese_punctuation: bool,
+    /// 上屏后联想下一个词（按用户之前打过的相邻词推荐），默认关
+    #[serde(default)]
+    pub predict: bool,
 }
 
 impl Default for EngineConfig {
@@ -216,6 +219,7 @@ impl Default for EngineConfig {
             start_mode: Mode::default(),
             indicator: true,
             chinese_punctuation: true,
+            predict: false,
         }
     }
 }
@@ -450,6 +454,7 @@ impl Config {
             limit: self.dict.max_candidates,
             pool: self.dict.pool_size,
             chinese_punctuation: self.engine.chinese_punctuation,
+            predict: self.engine.predict,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             start_mode: self.engine.start_mode,
             indicator: self.engine.indicator,
@@ -512,6 +517,7 @@ impl Config {
     /// | `engine.start_mode` | `chinese` / `english` |
     /// | `engine.indicator` | `true` / `false` |
     /// | `engine.chinese_punctuation` | `true` / `false`（中文标点） |
+    /// | `engine.predict` | `true` / `false`（上屏后联想下一个词，默认关） |
     /// | `english.enabled` | `true` / `false`（英文候选） |
     /// | `english.limit` | 一次最多几个英文候选 |
     /// | `english.path` | 词表文件（默认 `~/.local/share/pliers/english.txt`） |
@@ -651,6 +657,9 @@ impl Config {
                 self.engine.chinese_punctuation =
                     parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
+            "engine.predict" => {
+                self.engine.predict = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
@@ -677,7 +686,7 @@ impl Config {
                      scheme.sentence / scheme.name / dict.path / dict.user_path / \
                      dict.max_candidates / dict.pool_size / engine.toggle_keys / \
                      engine.start_mode / engine.indicator / \
-                     engine.chinese_punctuation / english.enabled / english.limit /
+                     engine.chinese_punctuation / engine.predict / english.enabled / english.limit /
                      english.path / english.extra / tray.menu）"
                 ));
             }
@@ -764,6 +773,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         "scheme.sentence"
         | "engine.indicator"
         | "engine.chinese_punctuation"
+        | "engine.predict"
         | "english.enabled" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),
             None => toml_edit::value(value),
@@ -1254,5 +1264,29 @@ mod tests {
     fn 模板本身必须是合法配置() {
         let config = Config::parse(EXAMPLE).expect("仓库里那份示例配置要能解析");
         assert!(matches!(config.scheme, SchemeConfig::FullPinyin { .. }));
+    }
+
+    #[test]
+    fn 联想开关默认关且可配可写() {
+        let mut config = Config::default();
+        assert!(!config.engine.predict);
+        assert!(!config.settings().unwrap().predict);
+
+        let parsed = Config::parse("[engine]\npredict = true\n").unwrap();
+        assert!(parsed.engine.predict);
+        assert!(parsed.settings().unwrap().predict);
+
+        config.set("engine.predict", "on").unwrap();
+        assert!(config.engine.predict);
+
+        let dir = std::env::temp_dir().join(format!("pliers-cfg-predict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        write_setting(&path, "engine.predict", "true").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("predict = true"), "{text}");
+        assert!(Config::parse(&text).unwrap().engine.predict);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

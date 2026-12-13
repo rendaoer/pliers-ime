@@ -172,6 +172,8 @@ pub struct Settings {
     pub limit: usize,
     /// 中文模式下把半角标点打成全角（`中文标点`）
     pub chinese_punctuation: bool,
+    /// 上屏后联想下一个词（按用户之前打过的相邻词推荐），默认关
+    pub predict: bool,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -195,6 +197,7 @@ impl Default for Settings {
         Self {
             limit: 9,
             chinese_punctuation: true,
+            predict: false,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             start_mode: Mode::Chinese,
@@ -317,6 +320,8 @@ pub struct Candidate {
     /// 它不是词库里的词、也不是补全：上屏它不该记用户词频，
     /// 按 Del 也不该当成"自己拼的句子"删掉
     pub raw: bool,
+    /// 上屏后按个人 bigram 联想出来的下一个词（`consumed = 0`，按 Del 可忘掉这条搭配）
+    pub predicted: bool,
 }
 
 impl Candidate {
@@ -329,6 +334,7 @@ impl Candidate {
             from_dict: false,
             english: false,
             raw: false,
+            predicted: false,
         }
     }
 
@@ -341,6 +347,20 @@ impl Candidate {
             from_dict: false,
             english: false,
             raw: false,
+            predicted: false,
+        }
+    }
+
+    /// 上屏后按个人 bigram 联想出来的下一个词（`consumed = 0`，按 Del 可忘掉这条搭配）
+    pub fn prediction(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            consumed: 0,
+            learned: false,
+            from_dict: false,
+            english: false,
+            raw: false,
+            predicted: true,
         }
     }
 
@@ -421,6 +441,10 @@ pub struct Engine {
     indicator: bool,
     /// 中文标点：中文模式下把 `,` `.` `?` 这些打成 `，` `。` `？`
     chinese_punctuation: bool,
+    /// 上屏后联想下一个词
+    predict: bool,
+    /// 上一次上屏的词（用来记个人 bigram 并按上文重排候选）
+    prev_word: Option<String>,
     /// 英文候选词表（`[english] enabled = false` 时是 None，那就一个英文候选都不出）
     english: Option<english::Words>,
     /// 一次最多给几个英文候选
@@ -459,6 +483,8 @@ impl Engine {
             toggle: settings.toggle_keys,
             indicator: settings.indicator,
             chinese_punctuation: settings.chinese_punctuation,
+            predict: settings.predict,
+            prev_word: None,
             // 词表在这里一次性读进内存（外部文件，读不了就用二进制里那份兜底）。
             // 英文候选关掉的话连读都不读
             english: settings.english.then(|| {
@@ -490,6 +516,7 @@ impl Engine {
     /// 顺手清掉组词状态 —— 换了方案，旧的拼音串已经没有意义
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
+        self.prev_word = None;
         self.clear_composing();
     }
 
@@ -592,9 +619,19 @@ impl Engine {
         //    英文和中文**交错着排**，别让一排英文把中文全挤到后面（见 [`mix`]）
         let english = self.english_candidates();
         // 3) 方案给的：整词、整句、以及"只匹配前面一段"的候选（带 consumed）
-        let chinese = self
+        let mut chinese = self
             .scheme
             .candidates(&self.dict, &self.buffer, self.pool_size);
+        // 有上文时，把跟在 prev_word 后面的整串候选往前挪（绝不把分段候选顶到整词前面）
+        if let Some(prev) = self.prev_word.as_deref() {
+            let buffer_chars = self.buffer.chars().count();
+            let whole_end = chinese
+                .iter()
+                .take_while(|c| c.consumed >= buffer_chars)
+                .count();
+            chinese[..whole_end]
+                .sort_by_key(|c| std::cmp::Reverse(self.dict.bigram_count(prev, &c.text)));
+        }
         for candidate in mix(english, chinese) {
             if !self.pool.iter().any(|old| old.text == candidate.text) {
                 self.pool.push(candidate);
@@ -681,6 +718,7 @@ impl Engine {
     /// 注意**不动 mode** —— 切到英文之后换个窗口，还是英文
     pub fn reset(&mut self) {
         self.abandon();
+        self.prev_word = None;
         self.consumed.clear();
         self.shift_tap = false;
     }
@@ -689,7 +727,38 @@ impl Engine {
     /// 协议层看到 mode 变了会去清预编辑、弹提示
     fn switch_mode(&mut self) -> Option<String> {
         self.mode = self.mode.toggle();
+        self.prev_word = None;
         self.take_raw()
+    }
+
+    /// 现在是不是挂着"上屏后联想"（预编辑串为空但候选池里有下一词联想）
+    fn predicting(&self) -> bool {
+        self.buffer.is_empty() && !self.pool.is_empty()
+    }
+
+    /// 退掉挂着的联想并清掉上文记忆
+    fn dismiss_prediction(&mut self) {
+        self.clear_composing();
+        self.prev_word = None;
+    }
+
+    /// 是不是修饰键（Shift/Ctrl/Alt/Super 等）：单独按下它不打断上文或联想
+    fn is_modifier(keysym: u32) -> bool {
+        matches!(keysym, 0xffe1..=0xffee | 0xfe03)
+    }
+
+    /// 如果开了联想且库里有搭配记录，把下一个词装进候选池
+    fn load_predictions(&mut self, prev: &str) -> bool {
+        if !self.predict {
+            return false;
+        }
+        let next = self.dict.next_words(prev, self.pool_size);
+        if next.is_empty() {
+            return false;
+        }
+        self.pool = next.into_iter().map(Candidate::prediction).collect();
+        self.cursor = 0;
+        true
     }
 
     /// 放弃这次组词（Esc、切模式、失焦）：连"已经挑了几段"一起忘掉 ——
@@ -788,10 +857,16 @@ impl Engine {
         // 解出来还是 0x61（只有 key_get_utf8() 才给 \x01），光看 keysym 分不出来，
         // 只能靠协议层给的 shortcut 标志
         if key.shortcut {
+            if self.predicting() {
+                self.dismiss_prediction();
+                return Action::CommitAndForward(String::new());
+            }
+            self.prev_word = None;
             return Action::Forward;
         }
 
         let composing = !self.buffer.is_empty();
+        let predicting = self.predicting();
 
         // 能进组词的字符：**小写** a-z（双拼方案可能还收分号）。
         // 大写有自己的去处，见下面那段
@@ -840,14 +915,16 @@ impl Engine {
             let word = if composing {
                 self.take_whole()
             } else {
+                self.clear_composing();
                 String::new()
             };
+            self.prev_word = None;
             return Action::Commit(format!("{word}{punctuation}"));
         }
 
         match key.keysym {
             // 空格：把选中的候选交给应用（nihao → 你好）；没在组词就当普通空格
-            KEY_SPACE if composing => self.commit_candidate(key.keycode),
+            KEY_SPACE if composing || predicting => self.commit_candidate(key.keycode),
 
             // 回车：把还没转换的内容原样提交，不把回车交给应用
             //（否则表单会被顺手提交掉）
@@ -855,19 +932,21 @@ impl Engine {
                 self.eat(key.keycode);
                 let text = std::mem::take(&mut self.buffer);
                 self.abandon();
+                self.prev_word = None;
                 Action::Commit(text) // 账本不动：回车自己的抬起还得吃掉
             }
 
-            // Esc：取消这次组词，这个键谁也不给（否则会顺手退出全屏、关掉弹窗）
-            KEY_ESCAPE if composing => {
+            // Esc：取消这次组词/退掉联想，这个键谁也不给（否则会顺手退出全屏、关掉弹窗）
+            KEY_ESCAPE if composing || predicting => {
                 self.eat(key.keycode);
                 self.abandon();
+                self.prev_word = None;
                 Action::UpdatePreedit(Preedit::default())
             }
 
             // Del：把选中的候选"忘掉" —— 用户自己拼出来的整句能删掉；
             // 词库里真有的词只能清掉"我用过它"的偏好（词条是导入的，不该被删）
-            KEY_DELETE if composing => {
+            KEY_DELETE if composing || predicting => {
                 self.eat(key.keycode);
                 self.forget()
             }
@@ -883,44 +962,64 @@ impl Engine {
             //   ←→ 在候选之间挪（挪出这一页会自动翻页，页是算出来的）
             //   ↑↓ 整页翻（跟 , . / - = / PgUp PgDn 一样）
             // 组词当中方向键一律不去动输入框里的光标
-            KEY_RIGHT | KEY_TAB if composing => {
+            KEY_RIGHT if composing => {
+                self.eat(key.keycode);
+                self.step(1)
+            }
+            KEY_TAB if composing || predicting => {
                 self.eat(key.keycode);
                 self.step(1)
             }
 
-            KEY_LEFT | KEY_ISO_LEFT_TAB if composing => {
+            KEY_LEFT if composing => {
+                self.eat(key.keycode);
+                self.step(-1)
+            }
+            KEY_ISO_LEFT_TAB if composing || predicting => {
                 self.eat(key.keycode);
                 self.step(-1)
             }
 
             // ↑ / , / - / PageUp：上一页；↓ / . / = / PageDown：下一页。
             // 一页一页翻，页内位置保持（光标 ±整页，取模绕圈）
-            KEY_UP | KEY_COMMA | KEY_MINUS | KEY_PAGE_UP if composing => {
+            KEY_UP | KEY_COMMA if composing => {
+                self.eat(key.keycode);
+                self.step(-(self.limit as i32))
+            }
+            KEY_MINUS | KEY_PAGE_UP if composing || predicting => {
                 self.eat(key.keycode);
                 self.step(-(self.limit as i32))
             }
 
-            KEY_DOWN | KEY_PERIOD | KEY_EQUAL | KEY_PAGE_DOWN if composing => {
+            KEY_DOWN | KEY_PERIOD if composing => {
+                self.eat(key.keycode);
+                self.step(self.limit as i32)
+            }
+            KEY_EQUAL | KEY_PAGE_DOWN if composing || predicting => {
                 self.eat(key.keycode);
                 self.step(self.limit as i32)
             }
 
             // 数字 1-9（主键盘和小键盘）：直接选第几个候选上屏
             //（拼音里的数字没法组词，吃掉不亏）
-            keysym @ (KEY_1..=KEY_9 | KEY_KP_1..=KEY_KP_9) if composing => {
+            keysym @ (KEY_1..=KEY_9 | KEY_KP_1..=KEY_KP_9) if composing || predicting => {
                 let index = if keysym >= KEY_KP_1 {
                     (keysym - KEY_KP_1) as usize
                 } else {
                     (keysym - KEY_1) as usize
                 };
-                self.eat(key.keycode);
                 // 数字选的是**这一页**的第几个：超出一页（`limit`）或者这一页没那么多个，
-                // 都当没按过 —— 池子里后面的候选得先翻页才轮得到
+                // 组词中就吞掉；联想状态下按到空位就收掉联想把数字放给应用
                 if index < self.limit && self.pool.get(self.page_start() + index).is_some() {
+                    self.eat(key.keycode);
                     self.cursor = self.page_start() + index;
                     self.commit_candidate(key.keycode)
-                } else {
+                } else if composing {
+                    self.eat(key.keycode);
                     Action::Swallow
+                } else {
+                    self.dismiss_prediction();
+                    Action::CommitAndForward(String::new())
                 }
             }
 
@@ -928,11 +1027,28 @@ impl Engine {
             // `,` `.` `-` `=` 被翻页占了）：先把选中的候选上屏，再把字符交给应用。
             // 顺序反了的话，符号会插在还没上屏的拼音前面 —— nihao, 会变成 ",你好"
             _ if composing && is_printable(key.keysym) => {
-                Action::CommitAndForward(self.take_whole())
+                let text = self.take_whole();
+                self.prev_word = None;
+                Action::CommitAndForward(text)
+            }
+
+            // 联想状态下敲了别的键：修饰键放行，其余键退掉联想并把按键放给应用
+            _ if predicting => {
+                if Self::is_modifier(key.keysym) {
+                    Action::Forward
+                } else {
+                    self.dismiss_prediction();
+                    Action::CommitAndForward(String::new())
+                }
             }
 
             // 其他按键（F1、Home……）都交给应用
-            _ => Action::Forward,
+            _ => {
+                if !Self::is_modifier(key.keysym) {
+                    self.prev_word = None;
+                }
+                Action::Forward
+            }
         }
     }
 
@@ -984,6 +1100,7 @@ impl Engine {
             // 一个候选都没有：原始拼音整串上屏
             let raw = std::mem::take(&mut self.buffer);
             self.clear_composing();
+            self.prev_word = None;
             return Picked::Whole(raw);
         };
 
@@ -994,14 +1111,25 @@ impl Engine {
         // 原文兜底只是一个"显示出来的东西"，不是用户挑的词：
         // 记进词频反而会让下次打同一个错串时它排得更前
         if !candidate.raw {
-            self.record_pick(&eaten, &candidate.text);
+            if !candidate.predicted {
+                self.record_pick(&eaten, &candidate.text);
+            }
             self.note_pick(&candidate.text);
+        } else {
+            self.prev_word = None;
         }
 
         if rest.is_empty() {
             self.clear_composing();
             self.remember_phrase();
-            Picked::Whole(candidate.text)
+            if !candidate.raw && self.load_predictions(&candidate.text) {
+                Picked::Part {
+                    text: candidate.text,
+                    rest: self.preedit(),
+                }
+            } else {
+                Picked::Whole(candidate.text)
+            }
         } else {
             // 剩下的接着组词：候选按剩下的那截重新查
             self.buffer = rest;
@@ -1047,6 +1175,20 @@ impl Engine {
             self.cursor = 0;
             return Action::UpdatePreedit(self.preedit());
         }
+        if candidate.predicted {
+            if let Some(prev) = self.prev_word.clone() {
+                if let Err(e) = self.dict.forget_bigram(&prev, &text) {
+                    eprintln!("pliers: 删相邻词失败：{e}");
+                }
+                self.clear_composing();
+                if !self.load_predictions(&prev) {
+                    self.prev_word = None;
+                }
+            } else {
+                self.clear_composing();
+            }
+            return Action::UpdatePreedit(self.preedit());
+        }
         if !candidate.learned {
             return Action::Notice(format!("「{text}」不是自己拼的，删不了"));
         }
@@ -1086,6 +1228,8 @@ impl Engine {
             Some(candidate) => {
                 if !candidate.raw {
                     self.note_pick(&candidate.text);
+                } else {
+                    self.prev_word = None;
                 }
                 self.abandon();
                 candidate.text
@@ -1132,12 +1276,17 @@ impl Engine {
         (!text.is_empty()).then_some(text)
     }
 
-    /// 用户挑了一个词：记一笔，下次它排得更靠前。
-    /// 这就是"用户使用频率权重"那半边，存在库里的 `user_word` 表
-    fn note_pick(&self, word: &str) {
+    /// 用户挑了一个词：记一笔，下次它排得更靠前；有上文的话再记一笔相邻词
+    fn note_pick(&mut self, word: &str) {
         if let Err(e) = self.dict.note_used(word) {
             eprintln!("pliers: 记用户词频失败：{e}");
         }
+        if let Some(prev) = self.prev_word.as_deref()
+            && let Err(e) = self.dict.note_bigram(prev, word)
+        {
+            eprintln!("pliers: 记相邻词失败：{e}");
+        }
+        self.prev_word = (!word.is_empty()).then(|| word.to_string());
     }
 }
 
@@ -2505,5 +2654,189 @@ mod tests {
             "选过三次的词该压过「你」排第一：{:?}",
             engine.preedit().candidates
         );
+    }
+
+    #[test]
+    fn 记住相邻词后下次按上文优先排() {
+        let mut engine = engine();
+        // 先选一次「好」让它的全局权重高于「号」（好 1.925M > 号 1.5M）
+        type_letters(&mut engine, "hao");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("好".into()));
+        // 回车打断上文
+        assert_eq!(engine.on_key(key(KEY_RETURN)), Action::Forward);
+
+        // 打「你」再选第二项「号」：记下 bigram「你 → 号」
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你".into()));
+        type_letters(&mut engine, "hao");
+        assert_eq!(engine.on_key(key(0x32)), Action::Commit("号".into()));
+
+        // 没有上文时，全局第一名仍是「好」
+        assert_eq!(engine.on_key(key(KEY_RETURN)), Action::Forward);
+        type_letters(&mut engine, "hao");
+        assert_eq!(engine.preedit().candidates[0], "好");
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 刚打完「你」再打 hao，按上文优先出「号」
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你".into()));
+        type_letters(&mut engine, "hao");
+        assert_eq!(engine.preedit().candidates[0], "号");
+    }
+
+    #[test]
+    fn 上文加权不把分段候选顶到整词前面() {
+        let mut engine = engine();
+        // 连续两次选「你」，记下「你 → 你」
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你".into()));
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你".into()));
+
+        // 再打 nihao 时，整词「你好」绝不能被分段候选「你」压到后面
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.preedit().candidates[0], "你好");
+    }
+
+    #[test]
+    fn 联想默认关闭() {
+        let dict = dict::testing::sample_dict();
+        dict.note_bigram("你", "好").unwrap();
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你".into()));
+    }
+
+    #[test]
+    fn 开启联想后上屏立刻出下词() {
+        let dict = dict::testing::sample_dict();
+        dict.note_bigram("你", "好").unwrap();
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(
+            dict,
+            Box::new(scheme),
+            Settings {
+                predict: true,
+                ..Settings::default()
+            },
+        );
+
+        type_letters(&mut engine, "ni");
+        let Action::CommitAndContinue(text, rest) = engine.on_key(key(KEY_SPACE)) else {
+            panic!("开启联想后该带着下一词候选返回 CommitAndContinue");
+        };
+        assert_eq!(text, "你");
+        assert_eq!(rest.text, "");
+        assert_eq!(rest.candidates, ["好"]);
+    }
+
+    #[test]
+    fn 联想时按数字和空格上屏_按回车和退格退掉并转发() {
+        let dict = dict::testing::sample_dict();
+        dict.note_bigram("你", "好").unwrap();
+        dict.note_bigram("你", "号").unwrap();
+        dict.note_bigram("你", "号").unwrap();
+        dict.note_bigram("号", "吗").unwrap();
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(
+            dict,
+            Box::new(scheme),
+            Settings {
+                predict: true,
+                ..Settings::default()
+            },
+        );
+
+        // 1) 上屏「你」后出联想 ["号", "好"]，Shift 修饰键 + Tab/Shift+Tab 不退掉联想
+        type_letters(&mut engine, "ni");
+        let Action::CommitAndContinue(_, rest) = engine.on_key(key(KEY_SPACE)) else {
+            panic!("该弹出联想");
+        };
+        assert_eq!(rest.candidates, ["号", "好"]);
+        let Action::UpdatePreedit(p) = engine.on_key(key(KEY_TAB)) else {
+            panic!("Tab 该挪选中项");
+        };
+        assert_eq!(p.selected, 1);
+        assert_eq!(engine.on_key(key(0xffe1)), Action::Forward);
+        let Action::UpdatePreedit(p) = engine.on_key(key(KEY_ISO_LEFT_TAB)) else {
+            panic!("Shift+Tab 该退回第一项");
+        };
+        assert_eq!(p.selected, 0);
+
+        // 数字 1 选「号」，顺着链出「吗」；再按空格上屏「吗」
+        let Action::CommitAndContinue(text, rest) = engine.on_key(key(0x31)) else {
+            panic!("数字 1 该选联想词并链出下一词");
+        };
+        assert_eq!(text, "号");
+        assert_eq!(rest.candidates, ["吗"]);
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("吗".into()));
+
+        // 2) 回车 / 退格：退掉联想并原样转发（不吐多余文本）
+        type_letters(&mut engine, "ni");
+        assert!(matches!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::CommitAndContinue(..)
+        ));
+        assert_eq!(
+            engine.on_key(key(KEY_RETURN)),
+            Action::CommitAndForward(String::new())
+        );
+        assert!(engine.preedit().candidates.is_empty());
+
+        type_letters(&mut engine, "ni");
+        assert!(matches!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::CommitAndContinue(..)
+        ));
+        assert_eq!(
+            engine.on_key(key(KEY_BACKSPACE)),
+            Action::CommitAndForward(String::new())
+        );
+        assert!(engine.preedit().candidates.is_empty());
+
+        // 3) 中文标点：退掉联想并直接打全角标点
+        type_letters(&mut engine, "ni");
+        assert!(matches!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::CommitAndContinue(..)
+        ));
+        assert_eq!(engine.on_key(key(0x2c)), Action::Commit("，".into()));
+        assert!(engine.preedit().candidates.is_empty());
+
+        // 4) 敲字母：直接进入新一轮组词（并保留上文），Esc 取消
+        type_letters(&mut engine, "ni");
+        assert!(matches!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::CommitAndContinue(..)
+        ));
+        let Action::UpdatePreedit(p) = engine.on_key(key('m' as u32)) else {
+            panic!("敲字母该进入正常组词");
+        };
+        assert_eq!(p.text, "m");
+        assert!(matches!(
+            engine.on_key(key(KEY_ESCAPE)),
+            Action::UpdatePreedit(_)
+        ));
+
+        // 5) Del 删掉联想搭配
+        type_letters(&mut engine, "ni");
+        assert!(matches!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::CommitAndContinue(..)
+        ));
+        let Action::UpdatePreedit(p) = engine.on_key(key(KEY_DELETE)) else {
+            panic!("Del 该删掉当前联想词");
+        };
+        assert_eq!(p.candidates, ["好"]);
+        let Action::UpdatePreedit(p) = engine.on_key(key(KEY_DELETE)) else {
+            panic!("再按 Del 删空联想");
+        };
+        assert!(p.candidates.is_empty());
+
+        // 删空后再打「你」就不会再弹联想了
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你".into()));
     }
 }

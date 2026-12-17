@@ -27,7 +27,7 @@ use std::time::Instant;
 
 use pliers_engine::Layout;
 use pliers_engine::dict::create_schema;
-use turso::{Builder, Connection};
+use rusqlite::Connection;
 
 /// 每多少行提交一次（一次性开一个大事务会把内存吃光）
 const BATCH: usize = 50_000;
@@ -108,8 +108,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     fresh_output(&args.out)?;
 
-    let db = pollster::block_on(Builder::new_local(&args.out.to_string_lossy()).build())?;
-    let conn = db.connect()?;
+    let conn = Connection::open(&args.out)?;
     create_schema(&conn)?;
 
     let imported = import_rime(&conn, &args.rime, started)?;
@@ -129,10 +128,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // 每种方案多少行的小抄：`pliers status` 直接读它，不用再 count(*) 扫全表
         ("schemes", format!("pinyin={}", imported.words)),
     ] {
-        pollster::block_on(conn.execute(
+        conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-            turso::params![key, value],
-        ))?;
+            rusqlite::params![key, value],
+        )?;
     }
 
     let size = std::fs::metadata(&args.out)?.len();
@@ -169,8 +168,7 @@ fn import_code_table(
 
     fresh_output(out)?;
 
-    let db = pollster::block_on(Builder::new_local(&out.to_string_lossy()).build())?;
-    let conn = db.connect()?;
+    let conn = Connection::open(&out)?;
     create_schema(&conn)?;
 
     let (rows, singles) = import_table(&conn, table, scheme)?;
@@ -194,10 +192,10 @@ fn import_code_table(
         // `pliers status` 直接读这份小抄（100 万行的库 count(*) 要 4 秒）
         ("schemes", format!("{scheme}={rows}")),
     ] {
-        pollster::block_on(conn.execute(
+        conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-            turso::params![key, value],
-        ))?;
+            rusqlite::params![key, value],
+        )?;
     }
 
     let size = std::fs::metadata(out)?.len();
@@ -234,13 +232,13 @@ fn fresh_output(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
 /// 音节表：拼音靠它切词，码表用不着 —— 但两个库结构一样，读写代码才只有一套
 fn seed_syllables(conn: &Connection, syllables: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
     let mut stmt =
-        pollster::block_on(conn.prepare("INSERT OR IGNORE INTO syllable (syl) VALUES (?1)"))?;
-    pollster::block_on(conn.execute("BEGIN", ()))?;
+        conn.prepare("INSERT OR IGNORE INTO syllable (syl) VALUES (?1)")?;
+    conn.execute("BEGIN", ())?;
     for syl in syllables {
-        pollster::block_on(stmt.execute(turso::params![*syl]))?;
+        stmt.execute(rusqlite::params![*syl])?;
     }
     drop(stmt);
-    pollster::block_on(conn.execute("COMMIT", ()))?;
+    conn.execute("COMMIT", ())?;
     Ok(())
 }
 
@@ -252,9 +250,9 @@ fn seed_syllables(conn: &Connection, syllables: &[&str]) -> Result<(), Box<dyn s
 /// 注意这条 PRAGMA 会回一行结果，得用 query 把它读掉（execute 会报 unexpected row）
 fn checkpoint(conn: &Connection, out: &Path) -> Result<(), Box<dyn std::error::Error>> {
     {
-        let mut stmt = pollster::block_on(conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)"))?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
-        while pollster::block_on(rows.next())?.is_some() {}
+        let mut stmt = conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let mut rows = stmt.query(())?;
+        while rows.next()?.is_some() {}
     }
     let wal = PathBuf::from(format!("{}-wal", out.display()));
     match std::fs::metadata(&wal) {
@@ -341,10 +339,10 @@ fn import_rime(
     }
 
     // 第二遍：写库
-    let mut stmt = pollster::block_on(conn.prepare(
+    let mut stmt = conn.prepare(
         "INSERT OR IGNORE INTO word (scheme, code, text, weight) VALUES (?1, ?2, ?3, ?4)",
-    ))?;
-    pollster::block_on(conn.execute("BEGIN", ()))?;
+    )?;
+    conn.execute("BEGIN", ())?;
     let mut words = 0usize;
     let mut singles = 0usize;
     for path in &files {
@@ -357,7 +355,7 @@ fn import_rime(
             // INSERT OR IGNORE：重复行（同方案同码同词）不会插进去，
             // 按实际插入的行数记，meta 里的总数才对得上库里的行数
             let inserted =
-                pollster::block_on(stmt.execute(turso::params!["pinyin", code, text, weight]))?;
+                stmt.execute(rusqlite::params!["pinyin", code, text, weight])?;
             if inserted > 0 {
                 if single {
                     singles += 1;
@@ -365,8 +363,8 @@ fn import_rime(
                 words += 1;
             }
             if words.is_multiple_of(BATCH) {
-                pollster::block_on(conn.execute("COMMIT", ()))?;
-                pollster::block_on(conn.execute("BEGIN", ()))?;
+                conn.execute("COMMIT", ())?;
+                conn.execute("BEGIN", ())?;
                 println!(
                     "  {words} 词（{:.0}s，{:.0} 词/秒）",
                     started.elapsed().as_secs_f32(),
@@ -376,7 +374,7 @@ fn import_rime(
         }
     }
     drop(stmt);
-    pollster::block_on(conn.execute("COMMIT", ()))?;
+    conn.execute("COMMIT", ())?;
     println!(
         "  词条导入完成：{words} 个（其中单字 {singles} 个）（{:.0}s）",
         started.elapsed().as_secs_f32()
@@ -587,10 +585,10 @@ fn import_table(
     path: &Path,
     scheme: &str,
 ) -> Result<(usize, usize), Box<dyn std::error::Error>> {
-    let mut stmt = pollster::block_on(conn.prepare(
+    let mut stmt = conn.prepare(
         "INSERT OR IGNORE INTO word (scheme, code, text, weight) VALUES (?1, ?2, ?3, ?4)",
-    ))?;
-    pollster::block_on(conn.execute("BEGIN", ()))?;
+    )?;
+    conn.execute("BEGIN", ())?;
     let mut rows = 0usize;
     let mut singles = 0usize;
     for line in BufReader::new(File::open(path)?).lines() {
@@ -609,7 +607,7 @@ fn import_table(
             .and_then(|w| w.trim().parse().ok())
             .unwrap_or(1);
         let inserted =
-            pollster::block_on(stmt.execute(turso::params![scheme, code.trim(), text, weight]))?;
+            stmt.execute(rusqlite::params![scheme, code.trim(), text, weight])?;
         if inserted > 0 {
             rows += 1;
             if text.chars().count() == 1 {
@@ -618,7 +616,7 @@ fn import_table(
         }
     }
     drop(stmt);
-    pollster::block_on(conn.execute("COMMIT", ()))?;
+    conn.execute("COMMIT", ())?;
     Ok((rows, singles))
 }
 
@@ -779,8 +777,7 @@ QQ\tQQ\t10
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("test.dict.yaml"), FIXTURE).unwrap();
         let out = dir.join("pinyin.db");
-        let db = pollster::block_on(Builder::new_local(&out.to_string_lossy()).build()).unwrap();
-        let conn = db.connect().unwrap();
+        let conn = Connection::open(&out).unwrap();
         create_schema(&conn).unwrap();
         let imported = import_rime(&conn, std::slice::from_ref(&dir), Instant::now()).unwrap();
         // 6 行词条：注释、YAML 头、`QQ QQ`（码不是纯小写）、空码那行都不算
@@ -803,8 +800,7 @@ QQ\tQQ\t10
         // 一份"看起来是词表、其实不是 rime 词库"的文件：逗号分隔、没有拼音
         std::fs::write(dir.join("bad.dict.yaml"), "hello,world\nfoo,bar\n").unwrap();
         let out = dir.join("pinyin.db");
-        let db = pollster::block_on(Builder::new_local(&out.to_string_lossy()).build()).unwrap();
-        let conn = db.connect().unwrap();
+        let conn = Connection::open(&out).unwrap();
         create_schema(&conn).unwrap();
 
         let message = match import_rime(&conn, std::slice::from_ref(&dir), Instant::now()) {
@@ -821,18 +817,16 @@ QQ\tQQ\t10
     }
 
     fn 查(conn: &Connection, code: &str) -> Vec<(String, i64)> {
-        let mut stmt = pollster::block_on(conn.prepare(
+        let mut stmt = conn.prepare(
             "SELECT text, weight FROM word WHERE scheme = 'pinyin' AND code = ?1 ORDER BY weight DESC",
-        ))
+        )
         .unwrap();
-        let mut rows = pollster::block_on(stmt.query(turso::params![code])).unwrap();
+        let mut rows = stmt.query(rusqlite::params![code]).unwrap();
         let mut out = Vec::new();
-        while let Some(row) = pollster::block_on(rows.next()).unwrap() {
-            if let (turso::Value::Text(text), turso::Value::Integer(weight)) =
-                (row.get_value(0).unwrap(), row.get_value(1).unwrap())
-            {
-                out.push((text, weight));
-            }
+        while let Some(row) = rows.next().unwrap() {
+            let text: String = row.get(0).unwrap();
+            let weight: i64 = row.get(1).unwrap();
+            out.push((text, weight));
         }
         out
     }

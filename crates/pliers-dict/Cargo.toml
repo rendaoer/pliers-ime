@@ -7,6 +7,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-turso = { version = "0.7.2", default-features = false }
-pollster = "1.0.1"
+rusqlite = "0.37"
 pliers-engine.workspace = true

@@ -1,4 +1,4 @@
-//! 词库：放在 SQLite 里（用 turso 读写）。
+//! 词库：放在 SQLite 里（用 SQLite 读写）。
 //!
 //! 为什么是 SQLite 而不是一个内存里的 HashMap：
 //!
@@ -25,11 +25,11 @@
 //! 输出文件删了重建的）；用户数据只有几十 KB，是你自己的东西，换词库时丢一次就再也不
 //! 想用了。分家之后 `pinyin.db` 随便删、随便换。
 //!
-//! 两个文件用 SQLite 的 `ATTACH` 连起来（turso 的 `experimental_attach`），
+//! 两个文件用 SQLite 的 `ATTACH` 连起来，
 //! 所以排序还是**一条 SQL**：`... LEFT JOIN user.user_word u ON u.text = w.text
 //! ORDER BY w.weight + ... DESC`。查询全都写成 `user.xxx`，主库里没有这几张表。
 //!
-//! **查询只有两种，而且都是精确/短前缀**，这一点很关键：turso（以及任何 SQL 引擎）
+//! **查询只有两种，而且都是精确/短前缀**，这一点很关键：SQLite（以及任何 SQL 引擎）
 //! 做"按前缀扫一大片再排序"会慢到没法用 —— 实测在 20 万行上，`code LIKE 'ni%'`
 //! 这种宽前缀查询要 280ms。所以切词的活交给 [`crate::pinyin`] 在内存里做，
 //! 数据库这边永远只回答"这个**完整的拼音码**对应哪些词"。
@@ -37,11 +37,11 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use turso::{Builder, Connection};
+use rusqlite::Connection;
 
 /// **词库**的 DDL（`pinyin.db`）。导入工具（`pliers-dict`）和运行时共用同一份，免得两边写岔。
 ///
-/// 注意是一条一条执行的：turso 的 `execute()` 一次只认一条语句
+/// 注意是一条一条执行的：SQLite 的 `execute()` 一次只认一条语句
 /// （把几条 DDL 拼成一个字符串喂进去，它只会建第一张表）
 pub const DICT_SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS word (
@@ -96,7 +96,7 @@ pub const USER_SCHEMA: &[&str] = &[
 /// 建词库的表（幂等）。导入工具用它 —— 它只建词库那几张表
 pub fn create_schema(conn: &Connection) -> Result<()> {
     for statement in DICT_SCHEMA {
-        pollster::block_on(conn.execute(statement, ()))?;
+        conn.execute(statement, ())?;
     }
     Ok(())
 }
@@ -163,21 +163,16 @@ impl Dict {
             std::fs::create_dir_all(dir)
                 .map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
         }
-        // attach 要开着才认 `ATTACH` / `user.xxx` 这种跨库写法（turso 里它还是 experimental）
-        let db = pollster::block_on(
-            Builder::new_local(&path.to_string_lossy())
-                .experimental_attach(true)
-                .build(),
-        )?;
-        let conn = db.connect()?;
+        // `ATTACH` 是标准 SQLite 语法，直接认 `user.xxx` 这种跨库写法
+        let conn = Connection::open(path)?;
         // 用户数据那个文件挂成 `user` 库（文件不存在的话 SQLite 会建一个）
-        pollster::block_on(conn.execute(&attach_user(user_path), ()))
+        conn.execute(&attach_user(user_path), ())
             .map_err(|e| format!("挂不上用户数据 {}：{e}", user_path.display()))?;
         // 顺手补一下表结构：全是 CREATE TABLE IF NOT EXISTS，成本可以忽略，
         // 但老库（新加的表）就不用重新导入了 —— 加新表时省事
         create_schema(&conn)?;
         for statement in USER_SCHEMA {
-            pollster::block_on(conn.execute(statement, ()))?;
+            conn.execute(statement, ())?;
         }
         let mut dict = Self {
             conn,
@@ -219,10 +214,10 @@ impl Dict {
         }
         let mut moved = 0;
         for table in ["user_word", "user_phrase", "user_hidden"] {
-            moved += pollster::block_on(self.conn.execute(
+            moved += self.conn.execute(
                 &format!("INSERT OR IGNORE INTO user.{table} SELECT * FROM main.{table}"),
                 (),
-            ))?;
+            )?;
         }
         if moved > 0 {
             eprintln!(
@@ -235,20 +230,20 @@ impl Dict {
 
     /// 词库那个文件里还有没有老布局的用户表
     fn has_legacy_user_tables(&self) -> Result<bool> {
-        let mut stmt = pollster::block_on(self.conn.prepare(
+        let mut stmt = self.conn.prepare(
             "SELECT name FROM main.sqlite_master WHERE type = 'table' AND name = 'user_word'",
-        ))?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
-        Ok(pollster::block_on(rows.next())?.is_some())
+        )?;
+        let mut rows = stmt.query(())?;
+        Ok(rows.next()?.is_some())
     }
 
     /// 数一张表有多少行（`user.xxx` 这种带库名的也认）
     fn count(&self, table: &str) -> Result<i64> {
         let mut stmt =
-            pollster::block_on(self.conn.prepare(&format!("SELECT count(*) FROM {table}")))?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
-        let row = pollster::block_on(rows.next())?.ok_or("查不到")?;
-        Ok(row.get_value(0)?.as_integer().copied().unwrap_or(0))
+            self.conn.prepare(&format!("SELECT count(*) FROM {table}"))?;
+        let mut rows = stmt.query(())?;
+        let row = rows.next()?.ok_or("查不到")?;
+        Ok(row.get::<_, i64>(0)?)
     }
 
     /// 合法音节表（切词用）
@@ -258,32 +253,27 @@ impl Dict {
 
     fn load_syllables(&self) -> Result<Vec<String>> {
         let mut stmt =
-            pollster::block_on(self.conn.prepare("SELECT syl FROM syllable ORDER BY syl"))?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
+            self.conn.prepare("SELECT syl FROM syllable ORDER BY syl")?;
+        let mut rows = stmt.query(())?;
         let mut out = Vec::with_capacity(512);
-        while let Some(row) = pollster::block_on(rows.next())? {
-            if let turso::Value::Text(syl) = row.get_value(0)? {
-                out.push(syl);
-            }
+        while let Some(row) = rows.next()? {
+            out.push(row.get::<_, String>(0)?);
         }
         Ok(out)
     }
 
     fn load_bigrams(&self) -> Result<()> {
-        let mut stmt = pollster::block_on(
-            self.conn
-                .prepare("SELECT prev, next, count FROM user.user_bigram"),
-        )?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT prev, next, count FROM user.user_bigram")?;
+        let mut rows = stmt.query(())?;
         let mut map = self.bigrams.borrow_mut();
-        while let Some(row) = pollster::block_on(rows.next())? {
-            if let (turso::Value::Text(prev), turso::Value::Text(next)) =
-                (row.get_value(0)?, row.get_value(1)?)
-            {
-                let count = row.get_value(2)?.as_integer().copied().unwrap_or(0);
-                if count > 0 {
-                    map.entry(prev).or_default().insert(next, count);
-                }
+        while let Some(row) = rows.next()? {
+            let prev: String = row.get(0)?;
+            let next: String = row.get(1)?;
+            let count: i64 = row.get(2)?;
+            if count > 0 {
+                map.entry(prev).or_default().insert(next, count);
             }
         }
         Ok(())
@@ -300,8 +290,8 @@ impl Dict {
              ORDER BY w.weight + MIN(COALESCE(u.count, 0), ?3) * ?4 DESC
              LIMIT ?5",
             &[
-                scheme.into(),
-                code.into(),
+                scheme.to_string().into(),
+                code.to_string().into(),
                 USER_BOOST_CAP.into(),
                 USER_BOOST.into(),
                 (limit as i64).into(),
@@ -322,8 +312,8 @@ impl Dict {
              ORDER BY score DESC
              LIMIT ?6",
             &[
-                scheme.into(),
-                code.into(),
+                scheme.to_string().into(),
+                code.to_string().into(),
                 USER_BOOST_CAP.into(),
                 SENTENCE_BOOST_AFTER.into(),
                 USER_BOOST.into(),
@@ -345,8 +335,8 @@ impl Dict {
              ORDER BY w.weight + MIN(COALESCE(u.count, 0), ?4) * ?5 DESC
              LIMIT ?6",
             &[
-                scheme.into(),
-                prefix.into(),
+                scheme.to_string().into(),
+                prefix.to_string().into(),
                 upper.into(),
                 USER_BOOST_CAP.into(),
                 USER_BOOST.into(),
@@ -355,7 +345,7 @@ impl Dict {
         )
     }
 
-    fn query(&self, sql: &str, params: &[turso::Value]) -> Vec<(String, i64)> {
+    fn query(&self, sql: &str, params: &[rusqlite::types::Value]) -> Vec<(String, i64)> {
         match self.try_query(sql, params) {
             Ok(texts) => texts,
             Err(e) => {
@@ -368,16 +358,13 @@ impl Dict {
         }
     }
 
-    fn try_query(&self, sql: &str, params: &[turso::Value]) -> Result<Vec<(String, i64)>> {
-        let mut stmt = pollster::block_on(self.conn.prepare(sql))?;
-        let mut rows = pollster::block_on(stmt.query(params.to_vec()))?;
+    fn try_query(&self, sql: &str, params: &[rusqlite::types::Value]) -> Result<Vec<(String, i64)>> {
+        let mut stmt = self.conn.prepare(sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
         let mut out = Vec::new();
-        while let Some(row) = pollster::block_on(rows.next())? {
-            let (turso::Value::Text(text), turso::Value::Integer(score)) =
-                (row.get_value(0)?, row.get_value(1)?)
-            else {
-                continue;
-            };
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            let score: i64 = row.get(1)?;
             out.push((text, score));
         }
         Ok(out)
@@ -395,7 +382,7 @@ impl Dict {
             .map(|index| format!("?{index}"))
             .collect::<Vec<_>>()
             .join(", ");
-        let params: Vec<turso::Value> = texts.iter().map(|text| text.clone().into()).collect();
+        let params: Vec<rusqlite::types::Value> = texts.iter().map(|text| text.clone().into()).collect();
         self.query(
             &format!("SELECT text, count FROM user.user_word WHERE text IN ({placeholders})"),
             &params,
@@ -409,7 +396,7 @@ impl Dict {
         self.query(
             "SELECT text, count FROM user.user_phrase WHERE code = ?1
              ORDER BY count DESC, last_used DESC LIMIT ?2",
-            &[code.into(), (limit as i64).into()],
+            &[code.to_string().into(), (limit as i64).into()],
         )
         .into_iter()
         .map(|(text, _)| text)
@@ -419,21 +406,21 @@ impl Dict {
     /// 记一句"用户自己分段拼出来的话"：同一个键 + 同一句话再拼一次就加一笔
     pub fn note_phrase(&self, code: &str, text: &str) -> Result<()> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        pollster::block_on(self.conn.execute(
+        self.conn.execute(
             "INSERT INTO user.user_phrase (code, text, count, last_used) VALUES (?1, ?2, 1, ?3)
              ON CONFLICT(code, text) DO UPDATE SET count = count + 1, last_used = ?3",
-            turso::params![code, text, now],
-        ))?;
+            rusqlite::params![code, text, now],
+        )?;
         Ok(())
     }
 
     /// 把某个键上的一句"用户自己拼的话"删掉（候选框里按 Del）。
     /// 返回是否真的删掉了一行 —— 词库（`word` 表）里的词条不动，那是导入出来的
     pub fn forget_phrase(&self, code: &str, text: &str) -> Result<bool> {
-        let changed = pollster::block_on(self.conn.execute(
+        let changed = self.conn.execute(
             "DELETE FROM user.user_phrase WHERE code = ?1 AND text = ?2",
-            turso::params![code, text],
-        ))?;
+            rusqlite::params![code, text],
+        )?;
         Ok(changed > 0)
     }
 
@@ -441,7 +428,7 @@ impl Dict {
     pub fn hidden(&self, code: &str) -> Vec<String> {
         self.query(
             "SELECT text, 0 FROM user.user_hidden WHERE code = ?1",
-            &[code.into()],
+            &[code.to_string().into()],
         )
         .into_iter()
         .map(|(text, _)| text)
@@ -450,20 +437,20 @@ impl Dict {
 
     /// 记下"这串键上别再给我这个词"（`Del` 用）。返回是不是新记的
     pub fn hide(&self, code: &str, text: &str) -> Result<bool> {
-        let changed = pollster::block_on(self.conn.execute(
+        let changed = self.conn.execute(
             "INSERT OR IGNORE INTO user.user_hidden (code, text) VALUES (?1, ?2)",
-            turso::params![code, text],
-        ))?;
+            rusqlite::params![code, text],
+        )?;
         Ok(changed > 0)
     }
 
     /// 清掉"我用过这个词"的偏好（`user_word` 里那笔）。词条本身留着 ——
     /// 词库里真有的词不该因为一次误操作就消失
     pub fn forget_boost(&self, text: &str) -> Result<bool> {
-        let changed = pollster::block_on(self.conn.execute(
+        let changed = self.conn.execute(
             "DELETE FROM user.user_word WHERE text = ?1",
-            turso::params![text],
-        ))?;
+            rusqlite::params![text],
+        )?;
         Ok(changed > 0)
     }
 
@@ -473,11 +460,11 @@ impl Dict {
             return Ok(());
         }
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        pollster::block_on(self.conn.execute(
+        self.conn.execute(
             "INSERT INTO user.user_bigram (prev, next, count, last_used) VALUES (?1, ?2, 1, ?3)
              ON CONFLICT(prev, next) DO UPDATE SET count = count + 1, last_used = ?3",
-            turso::params![prev, next, now],
-        ))?;
+            rusqlite::params![prev, next, now],
+        )?;
         let mut map = self.bigrams.borrow_mut();
         *map.entry(prev.to_string())
             .or_default()
@@ -504,7 +491,7 @@ impl Dict {
         self.query(
             "SELECT next, count FROM user.user_bigram WHERE prev = ?1
              ORDER BY count DESC, last_used DESC LIMIT ?2",
-            &[prev.into(), (limit as i64).into()],
+            &[prev.to_string().into(), (limit as i64).into()],
         )
         .into_iter()
         .map(|(text, _)| text)
@@ -513,10 +500,10 @@ impl Dict {
 
     /// 忘掉一条个人 bigram 搭配（联想列表里按 Del 用）
     pub fn forget_bigram(&self, prev: &str, next: &str) -> Result<bool> {
-        let changed = pollster::block_on(self.conn.execute(
+        let changed = self.conn.execute(
             "DELETE FROM user.user_bigram WHERE prev = ?1 AND next = ?2",
-            turso::params![prev, next],
-        ))?;
+            rusqlite::params![prev, next],
+        )?;
         let mut map = self.bigrams.borrow_mut();
         if let Some(nexts) = map.get_mut(prev) {
             nexts.remove(next);
@@ -530,24 +517,21 @@ impl Dict {
     /// 用户选了某个词：次数 +1。下次它就会排得更靠前
     pub fn note_used(&self, text: &str) -> Result<()> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        pollster::block_on(self.conn.execute(
+        self.conn.execute(
             "INSERT INTO user.user_word (text, count, last_used) VALUES (?1, 1, ?2)
              ON CONFLICT(text) DO UPDATE SET count = count + 1, last_used = ?2",
-            turso::params![text, now],
-        ))?;
+            rusqlite::params![text, now],
+        )?;
         Ok(())
     }
 
     /// 取一条 meta（词库来源、导入时间之类）
     pub fn meta(&self, key: &str) -> Option<String> {
         let mut stmt =
-            pollster::block_on(self.conn.prepare("SELECT value FROM meta WHERE key = ?1")).ok()?;
-        let mut rows = pollster::block_on(stmt.query(turso::params![key])).ok()?;
-        let row = pollster::block_on(rows.next()).ok()??;
-        match row.get_value(0).ok()? {
-            turso::Value::Text(value) => Some(value),
-            _ => None,
-        }
+            self.conn.prepare("SELECT value FROM meta WHERE key = ?1").ok()?;
+        let mut rows = stmt.query(rusqlite::params![key]).ok()?;
+        let row = rows.next().ok()??;
+        row.get::<_, String>(0).ok()
     }
 
     /// 数一下这个库里有多少东西 —— 刚下载完 / 刚导入完拿它验一验，
@@ -559,13 +543,10 @@ impl Dict {
     /// 只有老库（meta 里没这些键）才退回全表扫。
     pub fn stats(&self) -> Result<Stats> {
         let count = |sql: &str| -> Result<i64> {
-            let mut stmt = pollster::block_on(self.conn.prepare(sql))?;
-            let mut rows = pollster::block_on(stmt.query(()))?;
-            let row = pollster::block_on(rows.next())?.ok_or("查不到")?;
-            row.get_value(0)?
-                .as_integer()
-                .copied()
-                .ok_or_else(|| "不是数字".into())
+            let mut stmt = self.conn.prepare(sql)?;
+            let mut rows = stmt.query(())?;
+            let row = rows.next()?.ok_or("查不到")?;
+            Ok(row.get::<_, i64>(0)?)
         };
         // 用户数据在 user.db 里，只有几十 KB —— 这里 count 一下不心疼
         let user_words = count("SELECT count(*) FROM user.user_word")?;
@@ -622,16 +603,12 @@ impl Dict {
     fn scan_schemes(&self) -> Result<Vec<(String, i64)>> {
         let mut schemes = Vec::new();
         let mut stmt =
-            pollster::block_on(self.conn.prepare(
+            self.conn.prepare(
                 "SELECT scheme, count(*) FROM word GROUP BY scheme ORDER BY count(*) DESC",
-            ))?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
-        while let Some(row) = pollster::block_on(rows.next())? {
-            if let (turso::Value::Text(scheme), turso::Value::Integer(n)) =
-                (row.get_value(0)?, row.get_value(1)?)
-            {
-                schemes.push((scheme, n));
-            }
+            )?;
+        let mut rows = stmt.query(())?;
+        while let Some(row) = rows.next()? {
+            schemes.push((row.get::<_, String>(0)?, row.get::<_, i64>(1)?));
         }
         Ok(schemes)
     }
@@ -676,7 +653,7 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        // 目录要活到进程结束：turso 随时可能回写 -wal / -shm
+        // 目录要活到进程结束：SQLite 随时可能回写 -wal / -shm
         super::testing::keep_dir(dir.clone());
         dir
     }
@@ -788,8 +765,7 @@ mod tests {
 
     /// 造一个临时的库文件（`legacy = true` 时按**老布局**把用户表也建在里面）
     fn make_dict(path: &Path, legacy: bool) {
-        let db = pollster::block_on(Builder::new_local(&path.to_string_lossy()).build()).unwrap();
-        let conn = db.connect().unwrap();
+        let conn = Connection::open(path).unwrap();
         create_schema(&conn).unwrap();
         if legacy {
             // 老版本的 DDL：三张用户表就建在词库这个文件里
@@ -807,43 +783,42 @@ mod tests {
                 "CREATE TABLE user_hidden (code TEXT NOT NULL, text TEXT NOT NULL,
                     PRIMARY KEY (code, text))",
             ] {
-                pollster::block_on(conn.execute(statement, ())).unwrap();
+                conn.execute(statement, ()).unwrap();
             }
-            pollster::block_on(conn.execute(
+            conn.execute(
                 "INSERT INTO user_word (text, count) VALUES ('泥', 3),
                         ('你好马', 5)",
                 (),
-            ))
+            )
             .unwrap();
-            pollster::block_on(conn.execute(
+            conn.execute(
                 "INSERT INTO user_phrase (code, text, count) VALUES ('nihaoma', '你好马', 2)",
                 (),
-            ))
+            )
             .unwrap();
         }
-        pollster::block_on(conn.execute(
+        conn.execute(
             "INSERT INTO word (scheme, code, text, weight)
              VALUES ('pinyin', 'ni', '泥', 7000), ('pinyin', 'ni', '你', 2345870)",
             (),
-        ))
+        )
         .unwrap();
         for syllable in ["ni", "hao", "ma"] {
-            pollster::block_on(conn.execute(
+            conn.execute(
                 "INSERT INTO syllable (syl) VALUES (?1)",
-                turso::params![syllable],
-            ))
+                rusqlite::params![syllable],
+            )
             .unwrap();
         }
     }
 
     /// 单独打开一个文件数行数（不 attach 任何东西）。表不存在就返回 Err
     fn rows_in(path: &Path, sql: &str) -> Result<i64> {
-        let db = pollster::block_on(Builder::new_local(&path.to_string_lossy()).build())?;
-        let conn = db.connect()?;
-        let mut stmt = pollster::block_on(conn.prepare(sql))?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
-        let row = pollster::block_on(rows.next())?.ok_or("查不到")?;
-        Ok(row.get_value(0)?.as_integer().copied().unwrap_or(0))
+        let conn = Connection::open(path)?;
+        let mut stmt = conn.prepare(sql)?;
+        let mut rows = stmt.query(())?;
+        let row = rows.next()?.ok_or("查不到")?;
+        Ok(row.get::<_, i64>(0)?)
     }
 
     #[test]
@@ -966,10 +941,10 @@ mod tests {
             ("singles", "9"),
             ("schemes", "pinyin=999\twubi=1"),
         ] {
-            pollster::block_on(dict.conn.execute(
+            dict.conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-                turso::params![key, value],
-            ))
+                rusqlite::params![key, value],
+            )
             .unwrap();
         }
         let stats = dict.stats().unwrap();
@@ -1040,15 +1015,15 @@ pub(crate) mod testing {
     use crate::pinyin::SYLLABLES;
 
     /// 每个测试一个独立的库文件。cargo test 是多线程跑的，
-    /// 用序号就必须是原子的，否则两个测试会撞到同一个文件（turso 会报 database is locked）
+    /// 用序号就必须是原子的，否则两个测试会撞到同一个文件（SQLite 会报 database is locked）
     static NEXT: AtomicUsize = AtomicUsize::new(0);
 
     thread_local! {
-        /// 临时目录要活到进程结束：turso 随时可能回写 -wal / -shm 文件
+        /// 临时目录要活到进程结束：SQLite 随时可能回写 -wal / -shm 文件
         static DIRS: RefCell<Vec<PathBuf>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// 把临时目录记下来，活到进程结束（turso 随时可能回写 -wal / -shm 文件）
+    /// 把临时目录记下来，活到进程结束（SQLite 随时可能回写 -wal / -shm 文件）
     pub fn keep_dir(dir: PathBuf) {
         DIRS.with(|dirs| dirs.borrow_mut().push(dir));
     }
@@ -1066,9 +1041,7 @@ pub(crate) mod testing {
         let path = dir.join("pinyin.db");
 
         {
-            let db =
-                pollster::block_on(Builder::new_local(&path.to_string_lossy()).build()).unwrap();
-            let conn = db.connect().unwrap();
+            let conn = Connection::open(&path).unwrap();
             create_schema(&conn).unwrap();
             for (code, text, weight) in [
                 ("ni", "你", 2_345_870),
@@ -1119,17 +1092,17 @@ pub(crate) mod testing {
                 // 用来测半截句尾的分数门槛（不该把噪音列出来）
                 ("zuo", "做", 1_149_586),
             ] {
-                pollster::block_on(conn.execute(
+                conn.execute(
                     "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', ?1, ?2, ?3)",
-                    turso::params![code, text, weight],
-                ))
+                    rusqlite::params![code, text, weight],
+                )
                 .unwrap();
             }
             // 音节表：切词要用，给全套
             let mut stmt =
-                pollster::block_on(conn.prepare("INSERT INTO syllable (syl) VALUES (?1)")).unwrap();
+                conn.prepare("INSERT INTO syllable (syl) VALUES (?1)").unwrap();
             for syllable in SYLLABLES.split_whitespace() {
-                pollster::block_on(stmt.execute(turso::params![syllable])).unwrap();
+                stmt.execute(rusqlite::params![syllable]).unwrap();
             }
         }
 

@@ -67,6 +67,7 @@
           buildInputs = [
             pkgs.libxkbcommon
             pkgs.wayland
+            pkgs.sqlite
           ];
 
           # 单测要词库/字体，属于开发期的事；nix build 只负责编出可执行文件
@@ -118,6 +119,7 @@
             pkgs.lld
             pkgs.libxkbcommon
             pkgs.wayland
+            pkgs.sqlite
             pkgs.wayland-scanner
             pkgs.rustPlatform.bindgenHook
           ];
@@ -126,6 +128,7 @@
           LD_LIBRARY_PATH = lib.makeLibraryPath [
             pkgs.libxkbcommon
             pkgs.wayland
+            pkgs.sqlite
           ];
         };
 

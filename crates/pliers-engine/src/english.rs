@@ -23,7 +23,7 @@
 
 use std::path::Path;
 
-use turso::Builder;
+use rusqlite::Connection;
 
 /// `english.db` 的表结构。导入工具（`pliers-dict --english`）和运行时共用这一份 DDL
 ///
@@ -73,27 +73,24 @@ pub fn write_db(path: &Path, words: &[String]) -> Result<(), Box<dyn std::error:
     for extra in ["", "-wal", "-shm"] {
         let _ = std::fs::remove_file(format!("{}{extra}", path.display()));
     }
-    let db = pollster::block_on(Builder::new_local(&path.to_string_lossy()).build())?;
-    let conn = db.connect()?;
-    pollster::block_on(conn.execute(SCHEMA, ()))?;
+    let conn = Connection::open(path)?;
+    conn.execute(SCHEMA, ())?;
     let total = words.len() as i64;
-    let mut stmt = pollster::block_on(
-        conn.prepare("INSERT OR REPLACE INTO english (word, weight) VALUES (?1, ?2)"),
-    )?;
-    pollster::block_on(conn.execute("BEGIN", ()))?;
+    let mut stmt = conn.prepare("INSERT OR REPLACE INTO english (word, weight) VALUES (?1, ?2)")?;
+    conn.execute("BEGIN", ())?;
     for (index, word) in words.iter().enumerate() {
         let weight = (total - index as i64) * 1000;
-        pollster::block_on(stmt.execute(turso::params![word.as_str(), weight]))?;
+        stmt.execute(rusqlite::params![word.as_str(), weight])?;
     }
     drop(stmt);
-    pollster::block_on(conn.execute("COMMIT", ()))?;
+    conn.execute("COMMIT", ())?;
     // 把 WAL 并回主库：这个文件是要被**拷来拷去**的（打包资产、换机器、审核一份），
     // 只拷 .db 而落下 -wal 就会拿到一个空的库 —— 词库那边踩过同一个坑。
     // 这条 PRAGMA 会回一行结果，得用 query 读掉（execute 会报 unexpected row）
     {
-        let mut stmt = pollster::block_on(conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)"))?;
-        let mut rows = pollster::block_on(stmt.query(()))?;
-        while pollster::block_on(rows.next())?.is_some() {}
+        let mut stmt = conn.prepare("PRAGMA wal_checkpoint(TRUNCATE)")?;
+        let mut rows = stmt.query(())?;
+        while rows.next()?.is_some() {}
     }
     Ok(())
 }
@@ -101,16 +98,13 @@ pub fn write_db(path: &Path, words: &[String]) -> Result<(), Box<dyn std::error:
 /// 从一个 `english.db` 里把词读出来（按权重从高到低 = 词频从高到低）。
 /// 表缺了 / 库坏了都返回错误，调用方会退回兜底那份
 pub fn read_db(path: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
-    let db = pollster::block_on(Builder::new_local(&path.to_string_lossy()).build())?;
-    let conn = db.connect()?;
+    let conn = Connection::open(path)?;
     let mut stmt =
-        pollster::block_on(conn.prepare("SELECT word FROM english ORDER BY weight DESC"))?;
-    let mut rows = pollster::block_on(stmt.query(()))?;
+        conn.prepare("SELECT word FROM english ORDER BY weight DESC")?;
+    let mut rows = stmt.query(())?;
     let mut words = Vec::with_capacity(26_000);
-    while let Some(row) = pollster::block_on(rows.next())? {
-        if let turso::Value::Text(word) = row.get_value(0)? {
-            words.push(word);
-        }
+    while let Some(row) = rows.next()? {
+        words.push(row.get::<_, String>(0)?);
     }
     Ok(words)
 }
@@ -325,20 +319,15 @@ mod tests {
             .map(|w| w.to_string())
             .collect();
         write_db(&path, &list).unwrap();
-        let db = pollster::block_on(Builder::new_local(&path.to_string_lossy()).build()).unwrap();
-        let conn = db.connect().unwrap();
-        let mut stmt = pollster::block_on(
-            conn.prepare("SELECT word, weight FROM english ORDER BY weight DESC"),
-        )
-        .unwrap();
-        let mut rows = pollster::block_on(stmt.query(())).unwrap();
+        let conn = Connection::open(&path).unwrap();
+        let mut stmt = conn
+            .prepare("SELECT word, weight FROM english ORDER BY weight DESC")
+            .unwrap();
+        let mut rows = stmt.query(()).unwrap();
         let mut got = Vec::new();
-        while let Some(row) = pollster::block_on(rows.next()).unwrap() {
-            let (turso::Value::Text(word), turso::Value::Integer(weight)) =
-                (row.get_value(0).unwrap(), row.get_value(1).unwrap())
-            else {
-                panic!("列类型不对");
-            };
+        while let Some(row) = rows.next().unwrap() {
+            let word: String = row.get(0).unwrap();
+            let weight: i64 = row.get(1).unwrap();
             got.push((word, weight));
         }
         assert_eq!(

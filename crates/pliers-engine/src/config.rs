@@ -763,6 +763,17 @@ pub fn write_setting(path: &Path, key: &str, value: &str) -> std::result::Result
     Ok(())
 }
 
+/// 配置文件是不是只读的（Nix/Hjem 生成的配置是 symlink 指向只读 store，也可能直接是 444）。
+/// 只读时托盘里的 `save` 写不回去，就只改内存、不落盘。
+pub fn config_is_read_only(path: &Path) -> bool {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        // 文件不存在：写的时候会新建，不算只读
+        Err(_) => return false,
+    };
+    meta.file_type().is_symlink() || meta.permissions().readonly()
+}
+
 /// 值按配置项的类型写：数字写成整数、开关写成 true/false、切换键写成数组，别的都是字符串
 fn toml_value(key: &str, value: &str) -> toml_edit::Item {
     match key {
@@ -815,6 +826,37 @@ mod tests {
 
         let config = Config::parse("[tray]\nmenu = \"flat\"\n").unwrap();
         assert_eq!(config.tray.menu, "flat");
+    }
+
+    #[test]
+    fn 只读或符号链接的配置被认出来() {
+        let dir = std::env::temp_dir().join(format!("pliers-ro-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        // 不存在的文件：可写（写的时候会新建）
+        let missing = dir.join("missing.toml");
+        assert!(!config_is_read_only(&missing));
+
+        // 普通可写文件
+        let writable = dir.join("writable.toml");
+        std::fs::write(&writable, "x").unwrap();
+        assert!(!config_is_read_only(&writable));
+
+        // 只读（444）文件
+        let readonly = dir.join("readonly.toml");
+        std::fs::write(&readonly, "x").unwrap();
+        let mut perms = std::fs::metadata(&readonly).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&readonly, perms).unwrap();
+        assert!(config_is_read_only(&readonly));
+
+        // 符号链接（Nix/Hjem 生成的配置就是指向只读 store 的 symlink）
+        let link = dir.join("link.toml");
+        std::os::unix::fs::symlink(&writable, &link).unwrap();
+        assert!(config_is_read_only(&link));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

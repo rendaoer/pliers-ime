@@ -143,5 +143,8 @@
       # （`homeModules.default` 是新名字，两个都导出一份）
       homeManagerModules.default = import ./nix/home-manager.nix { inherit self; };
       homeModules.default = self.homeManagerModules.default;
+
+      # `inputs.pliers.hjemModules.default`
+      hjemModules.default = import ./nix/hjem.nix { inherit self; };
     };
 }

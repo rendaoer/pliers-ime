@@ -404,6 +404,11 @@ impl State {
                     return "ERR 用法：save <项> <值>".to_string();
                 };
                 let path = pliers_engine::config::config_path();
+                // 配置文件只读（Nix/Hjem 生成的 symlink，或 444）：写不回去，
+                // 就只改内存、不落盘（托盘改的设置重启后回到配置文件里的值）
+                if pliers_engine::config::config_is_read_only(&path) {
+                    return self.set_in_memory(key, value);
+                }
                 let before = std::fs::read_to_string(&path).ok();
                 if let Err(e) = pliers_engine::config::write_setting(&path, key, value) {
                     return format!("ERR {e}");
@@ -443,27 +448,7 @@ impl State {
                     return "ERR 用法：pliers set <项> <值>（pliers --help 看能改哪些）"
                         .to_string();
                 };
-                let before = self.config.clone();
-                if let Err(e) = self.config.set(key, value) {
-                    return format!("ERR {e}");
-                }
-                let applied = if key == "tray.menu" {
-                    // 纯界面项：不用重建引擎
-                    Ok(())
-                } else {
-                    self.apply_config(self.config.clone())
-                };
-                match applied {
-                    Ok(()) => format!(
-                        "OK\tchanged={key} = {value}{}\t{}",
-                        self.status_note(key),
-                        self.status_fields()
-                    ),
-                    Err(e) => {
-                        self.config = before;
-                        format!("ERR {e}（没改成）")
-                    }
-                }
+                self.set_in_memory(key, value)
             }
 
             other => {
@@ -519,6 +504,32 @@ impl State {
             self.set_preedit(&preedit);
         }
         Ok(())
+    }
+
+    /// 只改内存里的配置、不落盘（`set` 命令，以及只读配置文件时的 `save` 回退）。
+    /// 重建引擎失败就整体回滚到改之前。
+    fn set_in_memory(&mut self, key: &str, value: &str) -> String {
+        let before = self.config.clone();
+        if let Err(e) = self.config.set(key, value) {
+            return format!("ERR {e}");
+        }
+        let applied = if key == "tray.menu" {
+            // 纯界面项：不用重建引擎
+            Ok(())
+        } else {
+            self.apply_config(self.config.clone())
+        };
+        match applied {
+            Ok(()) => format!(
+                "OK\tchanged={key} = {value}{}\t{}",
+                self.status_note(key),
+                self.status_fields()
+            ),
+            Err(e) => {
+                self.config = before;
+                format!("ERR {e}（没改成）")
+            }
+        }
     }
 
     /// 切到指定模式：正在组的半截拼音先上屏（跟 Ctrl+空格 一个规矩），

@@ -676,7 +676,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "pliers-dict"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "pliers-engine",
  "rusqlite",
@@ -684,7 +684,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-engine"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "rusqlite",
  "serde",
@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-ime"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "libc",
  "pliers-engine",
@@ -704,7 +704,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-popup"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ab_glyph",
  "fontdb",
@@ -714,7 +714,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-wayland"
-version = "0.6.0"
+version = "0.7.0"
 dependencies = [
  "ksni",
  "libc",

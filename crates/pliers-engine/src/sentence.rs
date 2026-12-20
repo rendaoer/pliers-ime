@@ -27,7 +27,7 @@ const MAX_WORD_SYLLABLES: usize = 6;
 const CHAR_BONUS: f64 = 22.0;
 
 /// 每个位置最多留几条路（k-best 的束宽）。留几条最后就能给几个整句候选
-const BEAM: usize = 3;
+const BEAM: usize = 5;
 
 /// 半截音节补全出来的整句，比最好的低多少分就不要了（自然对数单位）。
 /// e^5 ≈ 148：补成 `zai` 能拼出「那我现在」，补成 `zuo` 只能拼出
@@ -37,12 +37,16 @@ const TAIL_MARGIN: f64 = 5.0;
 /// 整句候选比最好的低多少分就不要了（自然对数单位）：e^4 ≈ 55 倍的频率差距
 const SENTENCE_MARGIN: f64 = 4.0;
 
+/// 同音次选词允许进入束搜索的分数差距（自然对数单位）：e^1.5 ≈ 4.5 倍词频差。
+/// 这样「在/再」「他/她/它」「的/得/地」等相近高频词即使冷启动没有个人 bigram，
+/// 也能提供备选整句，同时避免冷门生僻字挤进候选
+const ALT_WORD_MARGIN: f64 = 1.5;
+
 /// 个人 bigram 搭配加分基数：count=1 加 3.0（≈ e^3 ≈ 20 倍），
 /// 足够翻动同档次的切法/同音词，同时封顶后仍远低于 CHAR_BONUS（22），不会把长词拆碎
 const BIGRAM_BONUS: f64 = 3.0;
 
-/// 每条边最多看几个同音词（第 1 个永远保留，第 2..=3 个只有命中了个人 bigram 才放行，
-/// 没记录时行为跟之前完全一致）
+/// 每条边最多看几个同音词（第 1 个永远保留，第 2..=3 个在分数接近第 1 名或命中个人 bigram 时放行）
 const EDGE_WORDS: usize = 3;
 
 /// 一条路：分数 + 已经拼出来的词
@@ -140,11 +144,14 @@ fn build_paths(dict: &Dict, scheme: &str, syllables: &[String]) -> Vec<Vec<Path>
             continue; // 这个位置前面已经走不通了
         }
         for len in 1..=MAX_WORD_SYLLABLES.min(count - start) {
-            for (rank, (word, gain)) in edges(dict, scheme, syllables, start, len)
-                .into_iter()
-                .enumerate()
-            {
-                advance(dict, &mut paths, start, len, &word, gain, rank == 0);
+            let candidates = edges(dict, scheme, syllables, start, len);
+            let top_gain = candidates
+                .first()
+                .map(|(_, gain)| *gain)
+                .unwrap_or(f64::NEG_INFINITY);
+            for (rank, (word, gain)) in candidates.into_iter().enumerate() {
+                let always = rank == 0 || gain >= top_gain - ALT_WORD_MARGIN;
+                advance(dict, &mut paths, start, len, &word, gain, always);
             }
         }
     }
@@ -198,6 +205,40 @@ pub fn scored_candidates(
     out
 }
 
+/// 同时评估多种音节切分（例如全拼里 `fang an` vs `fan gan`），
+/// 只比较音节数最少的切分 —— 多拆出一个音节会白赚一份单字权重（比如
+/// 把 `jin tian` 拆成 `jin ti an` =「进提案」），不同音节数的得分不可直接比。
+/// 按总分合并去重后返回。
+pub fn scored_candidates_multi(
+    dict: &Dict,
+    scheme: &str,
+    segmentations: &[Vec<String>],
+    limit: usize,
+) -> Vec<(String, f64)> {
+    if limit == 0 || segmentations.is_empty() {
+        return Vec::new();
+    }
+    let min_len = segmentations.iter().map(Vec::len).min().unwrap_or(0);
+    let mut all: Vec<(String, f64)> = Vec::new();
+    for syllables in segmentations.iter().filter(|s| s.len() == min_len) {
+        all.extend(scored_candidates(dict, scheme, syllables, limit));
+    }
+    all.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut out: Vec<(String, f64)> = Vec::with_capacity(limit);
+    for (text, score) in all {
+        if !out.iter().any(|(old, _)| *old == text) {
+            out.push((text, score));
+            if out.len() >= limit {
+                break;
+            }
+        }
+    }
+    if let Some(best) = out.first().map(|(_, score)| *score) {
+        out.retain(|(_, score)| *score >= best - SENTENCE_MARGIN);
+    }
+    out
+}
+
 /// 句尾只打了半截时拼整句：`prefix` 是已经解出来的完整音节，`tails` 是
 /// 最后一个键可能补成的所有音节（`z` → zai/zan/za…）。
 ///
@@ -242,17 +283,25 @@ pub fn scored_candidates_with_tail(
             let mut parts: Vec<&str> = prefix[start..].iter().map(String::as_str).collect();
             parts.push(tail);
             let code = parts.join(" ");
-            for (rank, (word, weight)) in dict
-                .exact_sentence(scheme, &code, EDGE_WORDS)
+            let raw = dict.exact_sentence(scheme, &code, EDGE_WORDS);
+            let mut scored_edges: Vec<(String, f64)> = raw
                 .into_iter()
-                .enumerate()
-            {
-                let chars = word.chars().count();
-                let gain =
-                    (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
+                .map(|(word, weight)| {
+                    let chars = word.chars().count();
+                    let gain =
+                        (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
+                    (word, gain)
+                })
+                .collect();
+            let top_gain = scored_edges
+                .first()
+                .map(|(_, gain)| *gain)
+                .unwrap_or(f64::NEG_INFINITY);
+            for (rank, (word, gain)) in scored_edges.drain(..).enumerate() {
+                let always = rank == 0 || gain >= top_gain - ALT_WORD_MARGIN;
                 for path in &paths[start] {
                     let bonus = bigram_bonus(dict, path.words.last().map(String::as_str), &word);
-                    if rank > 0 && bonus == 0.0 {
+                    if !always && bonus == 0.0 {
                         continue;
                     }
                     let mut words = path.words.clone();
@@ -423,5 +472,17 @@ mod tests {
         dict.note_bigram("是", "号").unwrap();
         let out = candidates(&dict, "pinyin", &seq, 3);
         assert_eq!(out[0], "是号", "{out:?}");
+    }
+
+    #[test]
+    fn 多切分只比较音节数最少的切法() {
+        let dict = sample_dict();
+        // 2 个音节的 ["ni", "hao"] 不该被更碎的 3 音节切法压过
+        let segs = vec![
+            syllables(&["ni", "hao"]),
+            syllables(&["ni", "hao", "ma"]),
+        ];
+        let out = scored_candidates_multi(&dict, "pinyin", &segs, 5);
+        assert_eq!(out.first().map(|(t, _)| t.as_str()), Some("你好"), "{out:?}");
     }
 }

@@ -130,6 +130,10 @@ fn help() -> String {
         ),
         ("english.extra", "<自己加的词文件>（排在最前面）"),
         ("tray.menu", "grouped | flat（托盘右键菜单样式）"),
+        (
+            "popup.theme",
+            "dark | light | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark",
+        ),
     ] {
         out.push_str(&format!("    {}  {}\n", dim(pick::pad(key, 28)), what));
     }
@@ -1311,6 +1315,12 @@ const ITEMS: &[(&str, &str, Kind, &str)] = &[
         Kind::Choice(&["true", "false"]),
         "predict",
     ),
+    (
+        "popup.theme",
+        "候选框主题",
+        Kind::Choice(pliers_engine::config::POPUP_THEMES),
+        "popup_theme",
+    ),
 ];
 
 /// 菜单里除了改配置，还有这两件事
@@ -1505,6 +1515,7 @@ fn fields_from_config(config: &Config) -> Fields {
         format!("indicator={}", config.engine.indicator),
         format!("chinese_punctuation={}", config.engine.chinese_punctuation),
         format!("predict={}", config.engine.predict),
+        format!("popup_theme={}", config.popup.theme),
         format!("english={}", config.english.enabled),
         format!("english_limit={}", config.english.limit),
         format!("english_path={}", config.english.path),

@@ -104,3 +104,10 @@ kind = "full-pinyin"
 #   "flat"    = 一层平铺（好翻；菜单会长一点）
 # 菜单顶部那行「菜单样式」也可以直接点着切换。
 # menu = "grouped"
+
+# ---- 候选框主题 -------------------------------------------------------------
+[popup]
+# 候选框配色主题：
+#   dark | light | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark
+# 也可以运行 `pliers set popup.theme nord` 实时预览，或 `pliers config set popup.theme nord` 保存。
+# theme = "dark"

@@ -123,6 +123,7 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
+    let theme = pliers_popup::Theme::from_name(&config.popup.theme);
     let mut state = State {
         config_stamp: config_stamp(),
         engine: Some(engine),
@@ -130,7 +131,7 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
         control: bind_control(),
         debug,
         // 找字体要扫系统字体目录（几十毫秒），放启动时做，别卡在第一次敲键上
-        painter: Some(Painter::new()),
+        painter: Some(Painter::new().with_theme(theme)),
         // 一般不用管缩放（问合成器就知道了），调试的时候可以用它强制指定
         scale_override: std::env::var("PLIERS_SCALE")
             .ok()
@@ -413,10 +414,19 @@ impl State {
                 if let Err(e) = pliers_engine::config::write_setting(&path, key, value) {
                     return format!("ERR {e}");
                 }
-                // 纯界面项（菜单样式）不影响引擎，别为它重开词库
+                // 纯界面项（菜单样式、候选框主题）不影响引擎，别为它重开词库
                 let applied = match Config::load() {
                     Ok(config) if key == "tray.menu" => {
                         self.config.tray.menu = config.tray.menu;
+                        Ok(())
+                    }
+                    Ok(config) if key == "popup.theme" => {
+                        self.config.popup.theme = config.popup.theme;
+                        if let Some(painter) = self.painter.as_mut() {
+                            painter.set_theme(pliers_popup::Theme::from_name(
+                                &self.config.popup.theme,
+                            ));
+                        }
                         Ok(())
                     }
                     Ok(config) => self.apply_config(config),
@@ -494,6 +504,9 @@ impl State {
         // 新引擎从 start_mode 开始，这里把用户正在用的模式接上（切到英文之后 reload 不该跳回中文）
         self.engine().set_mode(mode);
         self.config = config;
+        if let Some(painter) = self.painter.as_mut() {
+            painter.set_theme(pliers_popup::Theme::from_name(&self.config.popup.theme));
+        }
 
         if composing.is_empty() {
             self.set_preedit(&Preedit::default());
@@ -515,6 +528,11 @@ impl State {
         }
         let applied = if key == "tray.menu" {
             // 纯界面项：不用重建引擎
+            Ok(())
+        } else if key == "popup.theme" {
+            if let Some(painter) = self.painter.as_mut() {
+                painter.set_theme(pliers_popup::Theme::from_name(&self.config.popup.theme));
+            }
             Ok(())
         } else {
             self.apply_config(self.config.clone())
@@ -620,6 +638,7 @@ impl State {
             format!("predict={}", config.engine.predict),
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
+            format!("popup_theme={}", config.popup.theme),
             format!("english_limit={}", config.english.limit),
             format!("english_path={}", config.english.path),
             format!(

@@ -34,6 +34,8 @@ const FIRST_CHOICE: &[(&str, &str)] = &[
     ("woxiangqu", "我想去"),
     ("wozhidaole", "我知道了"),
     ("jintiantianqihenhao", "今天天气很好"),
+    // 精确整句应优先于冷门补全词（yigexin 不该被补全的 yi ge xing「以个性」压过）
+    ("yigexin", "一个新"),
 ];
 
 /// 这些「拼错字的整句」不许出现在候选里（词被拆成高频单字凑出来的噪音）

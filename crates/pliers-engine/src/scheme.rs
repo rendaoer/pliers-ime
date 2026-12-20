@@ -207,31 +207,53 @@ impl Scheme for FullPinyin {
     }
 
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate> {
-        let codes = self.segmenter.lookup_codes(input);
-        // 词库里真有的词（整串命中）
-        let words = merge(dict, self.name(), &codes, limit);
-        // 整句候选：库里没有整词时按词拼出来的，不是词库里的词条
+        let complete = self.segmenter.complete_segmentations(input);
+        let exact_codes: Vec<String> = complete.iter().map(|s| s.join(" ")).collect();
+        let all_codes = self.segmenter.lookup_codes(input);
+        let extra_codes: Vec<String> = all_codes
+            .into_iter()
+            .filter(|code| !exact_codes.contains(code))
+            .collect();
+
+        // 1. 精确音节切分对应的词库整词（比如「你好」整词优先于拼句）
+        let exact_words = merge(dict, self.name(), &exact_codes, limit);
+        // 2. 补全出来的更长码（比如 shiji → shi jian / yigexin → yi ge xing）
+        let extra_words = merge(dict, self.name(), &extra_codes, limit);
+
+        // 3. 整句候选：精确覆盖全部输入时同时评估多种音节切分
         let mut built = Vec::new();
         if self.sentence {
-            match self.segmenter.complete_segmentations(input).first() {
-                Some(syllables) => push_sentences(&mut built, dict, self.name(), syllables, limit),
-                // 尾巴上还有半截音节（`nawoxianz`）：用完整前缀 + 各种补全拼句尾
-                None => {
-                    if let Some((prefix, tails)) = self.segmenter.tail_options(input) {
-                        push_sentences_with_tail(
-                            &mut built,
-                            dict,
-                            self.name(),
-                            &prefix,
-                            &tails,
-                            limit,
-                        );
+            if !complete.is_empty() {
+                for (text, _) in
+                    sentence::scored_candidates_multi(dict, self.name(), &complete, limit)
+                {
+                    if !built.contains(&text) {
+                        built.push(text);
+                        if built.len() >= limit {
+                            break;
+                        }
                     }
                 }
+            } else if let Some((prefix, tails)) = self.segmenter.tail_options(input) {
+                // 尾巴上还有半截音节（`nawoxianz`）：用完整前缀 + 各种补全拼句尾
+                push_sentences_with_tail(
+                    &mut built,
+                    dict,
+                    self.name(),
+                    &prefix,
+                    &tails,
+                    limit,
+                );
             }
         }
 
-        let mut out = whole(input, words, built);
+        // 精确整词 → 精确整句 → 补全词（去重），避免冷门补全词（yigexin → 以个性）压过精确整句（一个新）
+        let mut out = whole(input, exact_words, built);
+        for text in extra_words {
+            if !out.iter().any(|c| c.text == text) {
+                out.push(Candidate::whole(text, input).from_dict());
+            }
+        }
         out.extend(prefix_candidates(
             dict,
             self.name(),

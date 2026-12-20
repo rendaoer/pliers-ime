@@ -53,25 +53,156 @@ const MAX_ITEMS: usize = 9;
 /// 单个候选最多画几个字（防止某个词特别长把框撑爆）
 const MAX_CHARS: usize = 24;
 
-// ---- 配色（直通 alpha，画的时候才预乘）--------------------------------------
+// ---- 配色主题（直通 alpha，画的时候才预乘）----------------------------------
 // 字节序是 R G B A，跟像素里的 B G R A 不一样，paint 模块负责倒过来
 
-/// 框底：深灰，稍微透一点，底下是啥还能隐约看见
-const BG: [u8; 4] = [0x20, 0x20, 0x24, 0xF0];
-/// 普通候选的字
-const FG: [u8; 4] = [0xEE, 0xEE, 0xF2, 0xFF];
-/// 序号（暗一点，别抢戏）
-const DIM: [u8; 4] = [0x9A, 0x9A, 0xA2, 0xFF];
-/// 选中项：橙底 + 深色字
-const SEL_BG: [u8; 4] = [0xFF, 0xA8, 0x4F, 0xFF];
-const SEL_FG: [u8; 4] = [0x1A, 0x14, 0x0C, 0xFF];
-
-/// 选中项上的序号：深棕。暗灰（DIM）压在橙底上几乎看不见，所以单独一个色
-const SEL_DIM: [u8; 4] = [0x5C, 0x3B, 0x14, 0xFF];
-/// 框的描边：比框底亮一档，在深色窗口上也能看出候选框的边界
-const BORDER: [u8; 4] = [0x58, 0x58, 0x62, 0xF0];
 /// 描边粗细（逻辑像素）
 const BORDER_WIDTH: f32 = 1.0;
+
+/// 候选框配色主题（所有颜色均为直通 RGBA）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Theme {
+    pub name: &'static str,
+    /// 框底
+    pub bg: [u8; 4],
+    /// 普通候选字
+    pub fg: [u8; 4],
+    /// 普通序号和页码
+    pub dim: [u8; 4],
+    /// 选中项背景
+    pub sel_bg: [u8; 4],
+    /// 选中项字
+    pub sel_fg: [u8; 4],
+    /// 选中项序号
+    pub sel_dim: [u8; 4],
+    /// 框的描边
+    pub border: [u8; 4],
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        Self::dark()
+    }
+}
+
+impl Theme {
+    /// 默认深色：深灰底 + 橙色高亮
+    pub const fn dark() -> Self {
+        Self {
+            name: "dark",
+            bg: [0x20, 0x20, 0x24, 0xF0],
+            fg: [0xEE, 0xEE, 0xF2, 0xFF],
+            dim: [0x9A, 0x9A, 0xA2, 0xFF],
+            sel_bg: [0xFF, 0xA8, 0x4F, 0xFF],
+            sel_fg: [0x1A, 0x14, 0x0C, 0xFF],
+            sel_dim: [0x5C, 0x3B, 0x14, 0xFF],
+            border: [0x58, 0x58, 0x62, 0xF0],
+        }
+    }
+
+    /// 清爽浅色：白底 + 蓝灰文字 + 活力蓝高亮
+    pub const fn light() -> Self {
+        Self {
+            name: "light",
+            bg: [0xFA, 0xFA, 0xFC, 0xF5],
+            fg: [0x1F, 0x23, 0x28, 0xFF],
+            dim: [0x6E, 0x77, 0x81, 0xFF],
+            sel_bg: [0x09, 0x69, 0xDA, 0xFF],
+            sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
+            sel_dim: [0xD0, 0xE4, 0xFF, 0xFF],
+            border: [0xD0, 0xD7, 0xDE, 0xF0],
+        }
+    }
+
+    /// Catppuccin Mocha
+    pub const fn catppuccin_mocha() -> Self {
+        Self {
+            name: "catppuccin-mocha",
+            bg: [0x1E, 0x1E, 0x2E, 0xF2],
+            fg: [0xCD, 0xD6, 0xF4, 0xFF],
+            dim: [0x7F, 0x84, 0x9C, 0xFF],
+            sel_bg: [0xCB, 0xA6, 0xF7, 0xFF],
+            sel_fg: [0x1E, 0x1E, 0x2E, 0xFF],
+            sel_dim: [0x45, 0x35, 0x5C, 0xFF],
+            border: [0x45, 0x47, 0x5A, 0xF0],
+        }
+    }
+
+    /// Catppuccin Latte
+    pub const fn catppuccin_latte() -> Self {
+        Self {
+            name: "catppuccin-latte",
+            bg: [0xEF, 0xF1, 0xF5, 0xF5],
+            fg: [0x4C, 0x4F, 0x69, 0xFF],
+            dim: [0x8C, 0x8F, 0xA1, 0xFF],
+            sel_bg: [0x88, 0x39, 0xEF, 0xFF],
+            sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
+            sel_dim: [0xE6, 0xD6, 0xFF, 0xFF],
+            border: [0xCC, 0xD0, 0xDA, 0xF0],
+        }
+    }
+
+    /// Nord
+    pub const fn nord() -> Self {
+        Self {
+            name: "nord",
+            bg: [0x2E, 0x34, 0x40, 0xF2],
+            fg: [0xEC, 0xEF, 0xF4, 0xFF],
+            dim: [0x81, 0xA1, 0xC1, 0xFF],
+            sel_bg: [0x88, 0xC0, 0xD0, 0xFF],
+            sel_fg: [0x2E, 0x34, 0x40, 0xFF],
+            sel_dim: [0x3B, 0x42, 0x52, 0xFF],
+            border: [0x4C, 0x56, 0x6A, 0xF0],
+        }
+    }
+
+    /// Tokyo Night
+    pub const fn tokyo_night() -> Self {
+        Self {
+            name: "tokyo-night",
+            bg: [0x1A, 0x1B, 0x26, 0xF2],
+            fg: [0xC0, 0xCA, 0xF5, 0xFF],
+            dim: [0x73, 0x7A, 0xA2, 0xFF],
+            sel_bg: [0x7A, 0xA2, 0xF7, 0xFF],
+            sel_fg: [0x15, 0x16, 0x1E, 0xFF],
+            sel_dim: [0x29, 0x2E, 0x42, 0xFF],
+            border: [0x3B, 0x42, 0x61, 0xF0],
+        }
+    }
+
+    /// Gruvbox Dark
+    pub const fn gruvbox_dark() -> Self {
+        Self {
+            name: "gruvbox-dark",
+            bg: [0x28, 0x28, 0x28, 0xF2],
+            fg: [0xEB, 0xDB, 0xB2, 0xFF],
+            dim: [0xA8, 0x99, 0x84, 0xFF],
+            sel_bg: [0xFA, 0xBD, 0x2F, 0xFF],
+            sel_fg: [0x28, 0x28, 0x28, 0xFF],
+            sel_dim: [0x50, 0x49, 0x45, 0xFF],
+            border: [0x50, 0x49, 0x45, 0xF0],
+        }
+    }
+
+    /// 按名字找主题（忽略大小写）；不认识的名字返回 `None`
+    pub fn by_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "dark" => Some(Self::dark()),
+            "light" => Some(Self::light()),
+            "catppuccin-mocha" => Some(Self::catppuccin_mocha()),
+            "catppuccin-latte" => Some(Self::catppuccin_latte()),
+            "nord" => Some(Self::nord()),
+            "tokyo-night" => Some(Self::tokyo_night()),
+            "gruvbox-dark" => Some(Self::gruvbox_dark()),
+            _ => None,
+        }
+    }
+
+    /// 按名字找主题，找不到则回退到默认深色
+    pub fn from_name(name: &str) -> Self {
+        Self::by_name(name).unwrap_or_else(Self::dark)
+    }
+}
 
 /// 一帧画好的候选框，`pixels` 就是 `wl_shm` 里要的那块字节
 pub struct Image {
@@ -87,9 +218,10 @@ impl Image {
     }
 }
 
-/// 画候选框的东西：其实就是一套字体，画一帧用一次
+/// 画候选框的东西：一套字体 + 一套配色主题，画一帧用一次
 pub struct Painter {
     font: Option<Font>,
+    theme: Theme,
 }
 
 impl Default for Painter {
@@ -116,7 +248,26 @@ impl Painter {
                 None => eprintln!("pliers: 没找到字体，候选框只能画个空框"),
             }
         }
-        Self { font }
+        Self {
+            font,
+            theme: Theme::default(),
+        }
+    }
+
+    /// 切换候选框主题
+    pub fn set_theme(&mut self, theme: Theme) {
+        self.theme = theme;
+    }
+
+    /// 链式设置主题
+    pub fn with_theme(mut self, theme: Theme) -> Self {
+        self.theme = theme;
+        self
+    }
+
+    /// 当前主题
+    pub fn theme(&self) -> Theme {
+        self.theme
     }
 
     /// 找到字体了吗（没找到的话框里没字，只有底和选中色块）
@@ -254,7 +405,7 @@ impl Painter {
             canvas_width as f32,
             canvas_height as f32,
             px(RADIUS),
-            BORDER,
+            self.theme.border,
         );
         let edge = px(BORDER_WIDTH);
         canvas.round_rect(
@@ -263,7 +414,7 @@ impl Painter {
             canvas_width as f32 - 2.0 * edge,
             canvas_height as f32 - 2.0 * edge,
             (px(RADIUS) - edge).max(0.0),
-            BG,
+            self.theme.bg,
         );
         let mut x = px(PAD);
         for item in &items {
@@ -274,14 +425,18 @@ impl Painter {
                     item.width,
                     height - px(2.0 * ITEM_INSET),
                     px(ITEM_RADIUS),
-                    SEL_BG,
+                    self.theme.sel_bg,
                 );
             }
             canvas.glyphs(
                 &item.index,
                 x + px(ITEM_PAD),
                 baseline,
-                if item.selected { SEL_DIM } else { DIM },
+                if item.selected {
+                    self.theme.sel_dim
+                } else {
+                    self.theme.dim
+                },
             );
             let text_x = x
                 + px(ITEM_PAD)
@@ -295,7 +450,11 @@ impl Painter {
                 &item.text,
                 text_x,
                 baseline,
-                if item.selected { SEL_FG } else { FG },
+                if item.selected {
+                    self.theme.sel_fg
+                } else {
+                    self.theme.fg
+                },
             );
             x += item.width + px(GAP);
         }
@@ -304,7 +463,12 @@ impl Painter {
             // 竖直居中按它自己的墨迹算（跟候选一样，不按字体的行高）
             let (top, bottom) = ink_bounds(rasters);
             let baseline = (height - (bottom - top)) / 2.0 - top;
-            canvas.glyphs(rasters, width - px(PAD) - raster_width, baseline, DIM);
+            canvas.glyphs(
+                rasters,
+                width - px(PAD) - raster_width,
+                baseline,
+                self.theme.dim,
+            );
         }
 
         Image {
@@ -610,5 +774,24 @@ mod tests {
         let mut back = vec![0u8; image.pixels.len()];
         file.read_exact_at(&mut back, 64).expect("读回来");
         assert_eq!(back, image.pixels);
+    }
+
+    #[test]
+    fn 全部内置主题名都能解析且切换主题会改变背景色() {
+        for name in pliers_engine::config::POPUP_THEMES {
+            let theme = Theme::by_name(name).unwrap_or_else(|| panic!("缺少主题 {name}"));
+            assert_eq!(theme.name, *name);
+        }
+        assert!(Theme::by_name("nonexistent").is_none());
+        assert_eq!(Theme::from_name("nonexistent"), Theme::dark());
+
+        let input = preedit(&["你好", "世界"], 0);
+        let dark = Painter::new()
+            .with_theme(Theme::dark())
+            .render(&input, 1);
+        let light = Painter::new()
+            .with_theme(Theme::light())
+            .render(&input, 1);
+        assert_ne!(dark.pixels, light.pixels, "深色与浅色主题像素应该不同");
     }
 }

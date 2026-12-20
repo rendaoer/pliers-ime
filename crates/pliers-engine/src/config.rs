@@ -126,6 +126,9 @@ pub struct Config {
     /// 托盘图标/右键菜单的界面偏好
     #[serde(default)]
     pub tray: TrayConfig,
+    /// 候选框主题外观
+    #[serde(default)]
+    pub popup: PopupConfig,
     /// 上一次用过的双拼键位（`pliers set scheme.kind double-pinyin` 切回来时接着用）。
     /// `serde(skip)`：这只是运行期的记忆，配置文件里没这一项
     #[serde(skip)]
@@ -168,6 +171,37 @@ fn default_english() -> String {
 
 fn default_english_limit() -> usize {
     5
+}
+
+/// 内置候选框主题名列表（`pliers-popup` 的 `Theme::by_name` 与之一一对应）
+pub const POPUP_THEMES: &[&str] = &[
+    "dark",
+    "light",
+    "catppuccin-mocha",
+    "catppuccin-latte",
+    "nord",
+    "tokyo-night",
+    "gruvbox-dark",
+];
+
+/// 候选框主题配置
+#[derive(Debug, Clone, Deserialize)]
+pub struct PopupConfig {
+    /// 主题名，默认 `dark`（深灰底 + 橙色高亮）
+    #[serde(default = "default_popup_theme")]
+    pub theme: String,
+}
+
+impl Default for PopupConfig {
+    fn default() -> Self {
+        Self {
+            theme: default_popup_theme(),
+        }
+    }
+}
+
+fn default_popup_theme() -> String {
+    "dark".to_string()
 }
 
 /// 托盘图标/右键菜单的界面偏好
@@ -523,6 +557,7 @@ impl Config {
     /// | `english.path` | 词表文件（默认 `~/.local/share/pliers/english.txt`） |
     /// | `english.extra` | 自己额外加的英文词（排在最前面） |
     /// | `tray.menu` | `grouped`（分组子菜单）/ `flat`（一层平铺） |
+    /// | `popup.theme` | `dark` / `light` / `catppuccin-mocha` / `catppuccin-latte` / `nord` / `tokyo-night` / `gruvbox-dark` |
     ///
     /// 换 `kind` 时会把另一套方案的字段带过去（比如全拼 → 双拼保留原来的键位），
     /// 省得每换一次都要重设一遍。报错信息是给用户看的，所以都说人话
@@ -633,6 +668,13 @@ impl Config {
                     _ => return Err(bad("grouped（分组）/ flat（平铺）")),
                 };
             }
+            "popup.theme" => {
+                let normalized = value.trim().to_ascii_lowercase();
+                if !POPUP_THEMES.contains(&normalized.as_str()) {
+                    return Err(bad(&POPUP_THEMES.join(" / ")));
+                }
+                self.popup.theme = normalized;
+            }
             "engine.toggle_keys" => {
                 let keys: Vec<String> = value
                     .split(',')
@@ -687,7 +729,7 @@ impl Config {
                      dict.max_candidates / dict.pool_size / engine.toggle_keys / \
                      engine.start_mode / engine.indicator / \
                      engine.chinese_punctuation / engine.predict / english.enabled / english.limit /
-                     english.path / english.extra / tray.menu）"
+                     english.path / english.extra / tray.menu / popup.theme）"
                 ));
             }
         }
@@ -1329,6 +1371,32 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("predict = true"), "{text}");
         assert!(Config::parse(&text).unwrap().engine.predict);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 候选框主题默认深色且支持切换和写回() {
+        let mut config = Config::default();
+        assert_eq!(config.popup.theme, "dark");
+
+        config.set("popup.theme", "nord").unwrap();
+        assert_eq!(config.popup.theme, "nord");
+
+        config.set("popup.theme", "Tokyo-Night").unwrap();
+        assert_eq!(config.popup.theme, "tokyo-night");
+
+        assert!(config.set("popup.theme", "unknown-theme").is_err());
+        assert_eq!(config.popup.theme, "tokyo-night", "报错了就不该改动");
+
+        let parsed = Config::parse("[popup]\ntheme = \"catppuccin-mocha\"\n").unwrap();
+        assert_eq!(parsed.popup.theme, "catppuccin-mocha");
+
+        let dir = std::env::temp_dir().join(format!("pliers-theme-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("config.toml");
+        write_setting(&path, "popup.theme", "gruvbox-dark").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().popup.theme, "gruvbox-dark");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

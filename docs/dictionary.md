@@ -422,3 +422,9 @@ cargo run -p pliers-engine --release --example lookup -- shijian
 `pliers` 自己的代码不受影响。
 
 不想碰这个许可就用 `pliers build pinyin` 自己从上游构建 —— 那只是下载语料，不涉及再分发。
+
+**英文词表数据**（`crates/pliers-engine/data/english.txt` 以及发布的 `english.db.zst`）按
+**CC-BY-SA-4.0** 分发 —— 词频来自 [FrequencyWords](https://github.com/hermitdave/FrequencyWords)
+的 `en_50k`（OpenSubtitles2018 词频）；里面掺的开发常用词（`tools/english-extra.txt`）是本项目
+自己写的，跟代码同许可。出处和重新生成的步骤见
+[`crates/pliers-engine/data/README.md`](../crates/pliers-engine/data/README.md)。

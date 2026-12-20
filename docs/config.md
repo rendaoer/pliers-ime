@@ -181,6 +181,22 @@ menu = "grouped"          # grouped（分组子菜单，好看）| flat（一层
 pliers config set tray.menu flat      # 写进配置文件，跑着的实例会自己重读
 ```
 
+## 候选框主题
+
+内置 7 套配色主题，默认是 `dark`（深灰底 + 橙色高亮）：
+
+```toml
+[popup]
+theme = "dark"   # dark | light | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark
+```
+
+纯界面项，切换时不会重建引擎或重开词库，实时生效：
+
+```bash
+pliers set popup.theme nord           # 临时预览，重启后恢复
+pliers config set popup.theme nord    # 写入配置文件并自动热更新
+```
+
 ## 跑着的时候改配置（不用重启）
 
 输入法起来之后会在 `$XDG_RUNTIME_DIR/pliers.sock` 上听命令，另开一个终端就能问它、改它：

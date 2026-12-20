@@ -260,6 +260,8 @@ SNI item，`pliers-popup` 画 22px / 33px / 44px 的单色加粗「中」/「英
    指派 `input_popup` role。role 一辈子只能定一次（协议：*If the surface already has
    an assigned role, the compositor must issue a protocol error*），所以**不能用任何
    GUI 框架的窗口**——Slint / GTK / Qt / eframe 建的窗口早就是 `xdg_toplevel` 了。
+   另外，`zwp_input_popup_surface_v2` 必须在**创建它的那条连接**上画，所以也没套 imekit
+   之类的封装，而是直接用 `wayland-client` 跟合成器说协议。
 2. **位置不用你管**：niri 会先水平纠偏，再尝试摆在光标下方，放不下就翻到上方
    （`src/handlers/xdg_shell.rs` 的 `PopupKind::InputMethod` 分支）。合成器还会发
    `text_input_rectangle` 告诉你光标相对候选框的位置，那只是个提示，你没法自己挪窗口。

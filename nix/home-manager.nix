@@ -23,8 +23,9 @@ let
     "default"
   ] (throw "pliers：这个 flake 没有 ${system} 的包（它只支持 Linux）") self;
 
-  toml = pkgs.formats.toml { };
-  configFile = toml.generate "pliers-config.toml" cfg.settings;
+  settingsLib = import ./settings.nix { inherit lib pkgs; };
+  cleanSettings = settingsLib.cleanSettings cfg.settings;
+  configFile = settingsLib.toml.generate "pliers-config.toml" cleanSettings;
 
   # 跑着的输入法改了配置之后，下次 home-manager switch 要不要覆盖回去。
   # 默认覆盖：Nix 里的 settings 是声明式的；想保留托盘里改的值就设成 false，
@@ -105,7 +106,7 @@ in
     };
 
     settings = lib.mkOption {
-      type = toml.type;
+      type = settingsLib.settingsType;
       default = { };
       example = lib.literalExpression ''
         {
@@ -116,6 +117,7 @@ in
           engine.toggle_keys = [ "ctrl+space" ];
           dict.max_candidates = 9;
           tray.menu = "grouped";
+          popup.theme = "dark";
         }
       '';
       description = ''
@@ -144,7 +146,7 @@ in
   config = lib.mkIf cfg.enable {
     home.packages = [ cfg.package ];
 
-    home.activation.pliersConfig = lib.mkIf (cfg.settings != { }) (
+    home.activation.pliersConfig = lib.mkIf (cleanSettings != { }) (
       lib.hm.dag.entryAfter [ "writeBoundary" ] installConfig
     );
 

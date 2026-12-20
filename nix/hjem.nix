@@ -33,8 +33,9 @@ let
     "default"
   ] (throw "pliers：这个 flake 没有 ${system} 的包（它只支持 Linux）") self;
 
-  toml = pkgs.formats.toml { };
-  configFile = toml.generate "pliers-config.toml" cfg.settings;
+  settingsLib = import ./settings.nix { inherit lib pkgs; };
+  cleanSettings = settingsLib.cleanSettings cfg.settings;
+  configFile = settingsLib.toml.generate "pliers-config.toml" cleanSettings;
 
   # systemd 服务要用的环境变量。
   # Home Manager 那边是拼一个 `Environment` 字符串列表，Hjem 里直接用 NixOS 风格的
@@ -102,7 +103,7 @@ in
     };
 
     settings = lib.mkOption {
-      type = toml.type;
+      type = settingsLib.settingsType;
       default = { };
       example = lib.literalExpression ''
         {
@@ -113,6 +114,7 @@ in
           engine.toggle_keys = [ "ctrl+space" ];
           dict.max_candidates = 9;
           tray.menu = "grouped";
+          popup.theme = "dark";
         }
       '';
       description = ''
@@ -137,7 +139,7 @@ in
     # 配置文件用 symlink（只读、声明式）。pliers 检测到配置文件只读/symlink 时，
     # 托盘里改设置只改内存、不落盘，所以可以放心用默认的 symlink，不用再拷贝可写文件。
     # clobber = true 是接管之前可能存在的旧 config.toml（比如 pliers init 写的）。
-    xdg.config.files."pliers/config.toml" = lib.mkIf (cfg.settings != { }) {
+    xdg.config.files."pliers/config.toml" = lib.mkIf (cleanSettings != { }) {
       source = configFile;
       clobber = true;
     };

@@ -39,16 +39,17 @@ let
     freeformType = toml.type;
 
     options = {
-      scheme = mkSection "输入方案（全拼 / 双拼 / 五笔等）。" {
+      scheme = mkSection "输入方案（全拼 / 双拼 / 五笔 / 自定义方案）。" {
         kind = mkOpt {
           type = lib.types.enum [
             "full-pinyin"
             "double-pinyin"
             "wubi"
             "table"
+            "custom"
           ];
           example = "double-pinyin";
-          description = "输入方案类型：`full-pinyin`、`double-pinyin`、`wubi`（`table` 为旧别名）。";
+          description = "输入方案类型：`full-pinyin`、`double-pinyin`、`wubi`（`table` 为别名）、`custom`（独立方案文件）。";
         };
 
         layout = mkOpt {
@@ -76,10 +77,51 @@ let
           description = "全拼/双拼是否开启整句候选（库里没有整词时按词拼一句）。";
         };
 
+        fuzzy = mkOpt {
+          type = lib.types.listOf lib.types.str;
+          example = [
+            "zh=z"
+            "ch=c"
+            "sh=s"
+            "in=ing"
+          ];
+          description = "全拼模糊音规则列表（双向互通，如 `zh=z`、`in=ing`、`l=n`）。";
+        };
+
         name = mkOpt {
           type = lib.types.str;
           example = "wubi";
-          description = "码表方案在词库中的 `word.scheme` 名称（默认 `wubi`）。";
+          description = "码表方案的 `word.scheme` 名称，或 `kind = \"custom\"` 时的自定义方案名/路径。";
+        };
+
+        alphabet = mkOpt {
+          type = lib.types.str;
+          example = "abcdefghijklmnopqrstuvwxyz;";
+          description = "码表方案允许参与组词的字符集（默认 a-z）。";
+        };
+
+        max_code_len = mkOpt {
+          type = lib.types.int;
+          example = 4;
+          description = "码表方案的最大码长（配合 `auto_commit` 使用）。";
+        };
+
+        auto_commit = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "码表方案达到 `max_code_len` 且候选唯一时自动上屏。";
+        };
+
+        prefix_match = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "码表方案是否启用前缀匹配补全（默认 `true`）。";
+        };
+
+        dict = mkOpt {
+          type = lib.types.str;
+          example = "~/.config/pliers/my-table.txt";
+          description = "码表方案覆盖词库路径（支持 `.db` 或纯文本 `词<TAB>码` 文件）。";
         };
       };
 
@@ -187,9 +229,9 @@ let
         };
       };
 
-      popup = mkSection "候选框外观与主题设置。" {
+      popup = mkSection "候选框外观与自定义皮肤设置。" {
         theme = mkOpt {
-          type = lib.types.enum [
+          type = lib.types.either (lib.types.enum [
             "dark"
             "light"
             "catppuccin-mocha"
@@ -197,9 +239,121 @@ let
             "nord"
             "tokyo-night"
             "gruvbox-dark"
-          ];
+          ]) lib.types.str;
           example = "dark";
-          description = "内置候选框配色主题（默认 `dark`）。";
+          description = "候选框皮肤名（内置主题名、`~/.config/pliers/skins/<name>.toml` 自定义皮肤名或文件路径）。";
+        };
+
+        layout = mkOpt {
+          type = lib.types.enum [
+            "horizontal"
+            "vertical"
+          ];
+          example = "vertical";
+          description = "候选框排列方向：`horizontal`（横排，默认）或 `vertical`（竖排）。";
+        };
+
+        font = mkOpt {
+          type = lib.types.str;
+          example = "Noto Sans CJK SC";
+          description = "自定义候选框字体家族名或字体文件路径。";
+        };
+
+        font_size = mkOpt {
+          type = lib.types.number;
+          example = 19.0;
+          description = "候选字号（逻辑像素，10–48，默认 19）。";
+        };
+
+        index_size = mkOpt {
+          type = lib.types.number;
+          example = 12.0;
+          description = "序号与页码字号（逻辑像素，8–32，默认 12）。";
+        };
+
+        radius = mkOpt {
+          type = lib.types.number;
+          example = 10.0;
+          description = "候选框外圆角半径（逻辑像素，默认 10）。";
+        };
+
+        item_radius = mkOpt {
+          type = lib.types.number;
+          example = 7.0;
+          description = "选中项高亮圆角半径（逻辑像素，默认 7）。";
+        };
+
+        border_width = mkOpt {
+          type = lib.types.number;
+          example = 1.0;
+          description = "候选框描边宽度（逻辑像素，0 表示无边框，默认 1）。";
+        };
+
+        padding = mkOpt {
+          type = lib.types.number;
+          example = 10.0;
+          description = "候选框外留白（逻辑像素，默认 10）。";
+        };
+
+        item_padding = mkOpt {
+          type = lib.types.number;
+          example = 10.0;
+          description = "单个候选左右内边距（逻辑像素，默认 10）。";
+        };
+
+        gap = mkOpt {
+          type = lib.types.number;
+          example = 6.0;
+          description = "候选间距（逻辑像素，默认 6）。";
+        };
+
+        show_preedit = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "是否在候选框顶部显示当前输入的编码（竖排推荐开启）。";
+        };
+
+        colors = mkSection "内联颜色覆盖（支持 #RGB / #RGBA / #RRGGBB / #RRGGBBAA）。" {
+          bg = mkOpt {
+            type = lib.types.str;
+            example = "#1e1e2ef2";
+            description = "候选框背景色。";
+          };
+          fg = mkOpt {
+            type = lib.types.str;
+            example = "#cdd6f4";
+            description = "普通候选文字颜色。";
+          };
+          dim = mkOpt {
+            type = lib.types.str;
+            example = "#7f849c";
+            description = "序号与页码颜色。";
+          };
+          sel_bg = mkOpt {
+            type = lib.types.str;
+            example = "#cba6f7";
+            description = "选中项高亮背景色。";
+          };
+          sel_fg = mkOpt {
+            type = lib.types.str;
+            example = "#1e1e2e";
+            description = "选中项文字颜色。";
+          };
+          sel_dim = mkOpt {
+            type = lib.types.str;
+            example = "#45355c";
+            description = "选中项序号颜色。";
+          };
+          border = mkOpt {
+            type = lib.types.str;
+            example = "#45475af0";
+            description = "候选框描边颜色。";
+          };
+          preedit = mkOpt {
+            type = lib.types.str;
+            example = "#f9e2af";
+            description = "框内预编辑编码文字颜色。";
+          };
         };
       };
     };

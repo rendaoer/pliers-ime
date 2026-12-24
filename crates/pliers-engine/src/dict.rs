@@ -194,6 +194,35 @@ impl Dict {
         Ok(dict)
     }
 
+    /// 只挂载用户数据文件（主库为空内存库）：给纯内联/纯文本自定义码表方案使用，
+    /// 无需下载任何 `.db` 词库即可运行，同时照常支持用户调频、自造句与黑名单。
+    pub fn open_user_only(user_path: &Path) -> Result<Self> {
+        if let Some(dir) = user_path.parent() {
+            std::fs::create_dir_all(dir)
+                .map_err(|e| format!("建不了目录 {}：{e}", dir.display()))?;
+        }
+        let conn = Connection::open_in_memory()?;
+        conn.execute(&attach_user(user_path), ())
+            .map_err(|e| format!("挂不上用户数据 {}：{e}", user_path.display()))?;
+        create_schema(&conn)?;
+        for statement in USER_SCHEMA {
+            conn.execute(statement, ())?;
+        }
+        let syllables: Vec<String> = crate::pinyin::SYLLABLES
+            .split_whitespace()
+            .map(str::to_string)
+            .collect();
+        let dict = Self {
+            conn,
+            user_path: user_path.to_path_buf(),
+            syllables,
+            complained: std::cell::Cell::new(false),
+            bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
+        };
+        dict.load_bigrams()?;
+        Ok(dict)
+    }
+
     /// 用户数据那个文件在哪（`pliers status` 报给用户看）
     pub fn user_path(&self) -> &Path {
         &self.user_path

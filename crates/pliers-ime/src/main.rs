@@ -795,6 +795,7 @@ fn scheme_label(config: &Config) -> &'static str {
         pliers_engine::SchemeConfig::FullPinyin { .. } => "全拼",
         pliers_engine::SchemeConfig::DoublePinyin { .. } => "双拼",
         pliers_engine::SchemeConfig::Wubi { .. } => "码表",
+        pliers_engine::SchemeConfig::Custom { .. } => "自定义",
     }
 }
 
@@ -1471,11 +1472,12 @@ impl Target {
 /// 从配置文件内容算出"现状"字段：没有实例在跑、或者改的就是文件时用它
 fn fields_from_config(config: &Config) -> Fields {
     let (kind, layout, name, sentence) = match &config.scheme {
-        pliers_engine::SchemeConfig::FullPinyin { sentence } => ("full-pinyin", "", "", *sentence),
+        pliers_engine::SchemeConfig::FullPinyin { sentence, .. } => ("full-pinyin", "", "", *sentence),
         pliers_engine::SchemeConfig::DoublePinyin {
             layout, sentence, ..
         } => ("double-pinyin", layout.as_str(), "", *sentence),
-        pliers_engine::SchemeConfig::Wubi { name } => ("wubi", "", name.as_str(), false),
+        pliers_engine::SchemeConfig::Wubi { name, .. } => ("wubi", "", name.as_str(), false),
+        pliers_engine::SchemeConfig::Custom { name } => ("custom", "", name.as_str(), false),
     };
     let dict = config.dict_path();
     let dict = match std::fs::metadata(&dict) {

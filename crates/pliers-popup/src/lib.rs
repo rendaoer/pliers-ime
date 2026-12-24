@@ -22,42 +22,34 @@ use std::os::unix::fs::FileExt;
 // 候选框要显示的就是引擎给的那份组词状态，原样重导出一份，
 // 免得用的人还得同时依赖 pliers-engine
 pub use pliers_engine::Preedit;
+pub use pliers_engine::skin::{PopupLayout, ResolvedSkin, SkinColors};
 
 use font::{Font, Raster, ink_bounds};
 use paint::Canvas;
 
-// ---- 版面（逻辑像素；真正画的时候统一乘屏幕缩放）----------------------------
+// ---- 版面默认常量（逻辑像素；真正画的时候统一乘屏幕缩放）---------------------
 
-/// 候选框高度
+/// 横排默认高度（当 font_size = 19 时正好是 42）
 const HEIGHT: f32 = 42.0;
-/// 整框左右留白
+/// 整框左右留白（测试常量）
+#[cfg(test)]
 const PAD: f32 = 10.0;
-/// 每个候选自己的左右留白
+/// 每个候选自己的左右留白（测试常量）
+#[cfg(test)]
 const ITEM_PAD: f32 = 10.0;
-/// 候选之间的间隔
-const GAP: f32 = 6.0;
 /// 序号和词之间的间隔
 const INDEX_GAP: f32 = 6.0;
 /// 候选和右下角 "2/9" 之间的间隔
 const PAGE_GAP: f32 = 10.0;
-/// 整框圆角
-const RADIUS: f32 = 10.0;
-/// 选中项那块"药丸"的圆角，以及它上下比整框缩进多少
-const ITEM_RADIUS: f32 = 7.0;
+/// 选中项"药丸"上下比整框缩进多少
 const ITEM_INSET: f32 = 4.0;
-/// 词和序号的字号
-const FONT_SIZE: f32 = 19.0;
-const INDEX_SIZE: f32 = 12.0;
-/// 最多显示几个候选（超出的要翻页，这里先不做）
+/// 最多显示几个候选
 const MAX_ITEMS: usize = 9;
 /// 单个候选最多画几个字（防止某个词特别长把框撑爆）
 const MAX_CHARS: usize = 24;
 
 // ---- 配色主题（直通 alpha，画的时候才预乘）----------------------------------
 // 字节序是 R G B A，跟像素里的 B G R A 不一样，paint 模块负责倒过来
-
-/// 描边粗细（逻辑像素）
-const BORDER_WIDTH: f32 = 1.0;
 
 /// 候选框配色主题（所有颜色均为直通 RGBA）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -218,10 +210,11 @@ impl Image {
     }
 }
 
-/// 画候选框的东西：一套字体 + 一套配色主题，画一帧用一次
+/// 画候选框的东西：一套字体 + 一套皮肤规格（配色 + 布局 + 尺寸），画一帧用一次
 pub struct Painter {
     font: Option<Font>,
     theme: Theme,
+    skin: ResolvedSkin,
 }
 
 impl Default for Painter {
@@ -233,7 +226,12 @@ impl Default for Painter {
 impl Painter {
     /// 找字体要扫一遍系统字体目录（本机 30ms 左右），所以整个进程只做一次
     pub fn new() -> Self {
-        let font = Font::load();
+        Self::from_skin(ResolvedSkin::default())
+    }
+
+    /// 按已解析皮肤构建 Painter（支持自定义字体、配色、横/竖排布局与尺寸）
+    pub fn from_skin(skin: ResolvedSkin) -> Self {
+        let font = Font::load_with(skin.font.as_deref());
         if std::env::var_os("PLIERS_DEBUG").is_some() {
             match &font {
                 Some(font) => eprintln!(
@@ -248,20 +246,49 @@ impl Painter {
                 None => eprintln!("pliers: 没找到字体，候选框只能画个空框"),
             }
         }
-        Self {
-            font,
-            theme: Theme::default(),
-        }
+        let theme = theme_from_skin(&skin);
+        Self { font, theme, skin }
     }
 
-    /// 切换候选框主题
+    /// 应用新皮肤（若字体项发生变化会自动重新加载字体）
+    pub fn apply_skin(&mut self, skin: ResolvedSkin) {
+        if self.skin.font != skin.font {
+            self.font = Font::load_with(skin.font.as_deref());
+        }
+        self.theme = theme_from_skin(&skin);
+        self.skin = skin;
+    }
+
+    /// 链式设置皮肤
+    pub fn with_skin(mut self, skin: ResolvedSkin) -> Self {
+        self.apply_skin(skin);
+        self
+    }
+
+    /// 当前皮肤规格
+    pub fn skin(&self) -> &ResolvedSkin {
+        &self.skin
+    }
+
+    /// 切换候选框内置主题（保留兼容）
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
+        self.skin.name = theme.name.to_string();
+        self.skin.colors = SkinColors {
+            bg: theme.bg,
+            fg: theme.fg,
+            dim: theme.dim,
+            sel_bg: theme.sel_bg,
+            sel_fg: theme.sel_fg,
+            sel_dim: theme.sel_dim,
+            border: theme.border,
+            preedit: theme.sel_bg,
+        };
     }
 
-    /// 链式设置主题
+    /// 链式设置主题（保留兼容）
     pub fn with_theme(mut self, theme: Theme) -> Self {
-        self.theme = theme;
+        self.set_theme(theme);
         self
     }
 
@@ -303,15 +330,19 @@ impl Painter {
                 )
             })
             .collect();
-        // 有多页才画右下角那个 "2/9"
         let page = (preedit.pages > 1).then_some((preedit.page, preedit.pages));
-        self.draw(items, page, scale)
+        let preedit_text = (self.skin.show_preedit && !preedit.text.is_empty())
+            .then_some(preedit.text.as_str());
+        match self.skin.layout {
+            PopupLayout::Horizontal => self.draw_horizontal(items, page, preedit_text, scale),
+            PopupLayout::Vertical => self.draw_vertical(items, page, preedit_text, scale),
+        }
     }
 
-    /// 中英文模式提示（就一个「中」/「英」）：不带序号，别让它看着像个候选
+    /// 中英文模式提示（就一个「中」/「英」）：不带序号，始终以紧凑单行胶囊渲染
     pub fn render_notice(&self, label: &str, scale: i32) -> Image {
         let scale = scale.clamp(1, 4) as f32;
-        self.draw(vec![self.item("", label, true, scale)], None, scale)
+        self.draw_horizontal(vec![self.item("", label, true, scale)], None, None, scale)
     }
 
     /// 画一个**单色**托盘图标：透明底 + 居中一个**加粗**的字 + 一圈深色描边。
@@ -353,12 +384,16 @@ impl Painter {
         }
     }
 
-    /// 把排好版的候选画成像素。`page` 有值就在右下角画个 "第几页/共几页"
-    fn draw(&self, items: Vec<Item>, page: Option<(usize, usize)>, scale: f32) -> Image {
+    /// 横排绘制（可选顶部预编辑编码栏）
+    fn draw_horizontal(
+        &self,
+        items: Vec<Item>,
+        page: Option<(usize, usize)>,
+        preedit_text: Option<&str>,
+        scale: f32,
+    ) -> Image {
         let px = |logical: f32| logical * scale;
         if items.is_empty() {
-            // 没在组词。调用方本来就不该画（见 pliers-wayland 的 sync_popup），
-            // 真调到了就交张空图，免得算出 0 宽还去建缓冲区
             return Image {
                 width: 0,
                 height: 0,
@@ -366,31 +401,51 @@ impl Painter {
             };
         }
 
-        // 页码标签：小一号、灰一点，贴在右边
+        let colors = self.skin.colors;
+        let pad = self.skin.padding;
+        let item_pad = self.skin.item_padding;
+        let gap = self.skin.gap;
+        let radius = self.skin.radius;
+        let item_radius = self.skin.item_radius;
+        let border_width = self.skin.border_width;
+        let index_size = self.skin.index_size;
+
         let page_rasters = page.map(|(page, pages)| {
-            self.rasterize(&format!("{}/{}", page + 1, pages), INDEX_SIZE, scale)
+            self.rasterize(&format!("{}/{}", page + 1, pages), index_size, scale)
         });
         let page_width = page_rasters
             .as_ref()
             .map_or(0.0, |(_, width)| width + PAGE_GAP * scale);
 
-        let height = px(HEIGHT).round();
-        let width: f32 = px(2.0 * PAD)
-            + items.iter().map(|item| item.width).sum::<f32>()
-            + px(GAP) * (items.len() - 1) as f32
-            + page_width;
+        let preedit_rasters = preedit_text.map(|text| {
+            let trimmed: String = text.chars().take(MAX_CHARS * 2).collect();
+            self.rasterize(&trimmed, (self.skin.font_size * 0.78).max(11.0), scale)
+        });
+        let header_h = if preedit_rasters.is_some() {
+            px((self.skin.font_size * 0.78 + 10.0).max(22.0)).round()
+        } else {
+            0.0
+        };
 
-        // 2. 竖直居中：按所有字的**墨迹**算基线，而不是字体的 ascent/descent
-        //   （中文行高留白大，按行高居中会看着偏上）
+        // 默认字号 19.0 时行高恰好是 HEIGHT (42.0)，保持像素级兼容
+        let row_logical_h = (self.skin.font_size + 23.0).max(HEIGHT);
+        let row_h = px(row_logical_h).round();
+        let height = header_h + row_h;
+
+        let items_width: f32 = px(2.0 * pad)
+            + items.iter().map(|item| item.width).sum::<f32>()
+            + px(gap) * (items.len() - 1) as f32
+            + page_width;
+        let preedit_min_width = preedit_rasters
+            .as_ref()
+            .map_or(0.0, |(_, w)| px(2.0 * pad) + w + px(8.0));
+        let width = items_width.max(preedit_min_width);
+
         let top = items.iter().map(|item| item.ink.0).fold(f32::MAX, f32::min);
         let bottom = items.iter().map(|item| item.ink.1).fold(f32::MIN, f32::max);
-        let baseline = (height - (bottom - top)) / 2.0 - top;
+        let baseline = header_h + (row_h - (bottom - top)) / 2.0 - top;
 
-        // 3. 画：底 → 选中色块 → 字
         let scale_i = scale as i32;
-        // 缓冲区宽高必须是缩放的整数倍：合成器按 `set_buffer_scale` 把物理像素
-        // 除回逻辑像素，除不尽时右边/下边会多出一条被拉伸的边。向上取整到整数倍，
-        // 底色也按取整后的尺寸铺满，不然边上会露一条透明缝
         let align = |v: f32| {
             let n = v.round() as i32;
             (n + scale_i - 1) / scale_i * scale_i
@@ -398,48 +453,38 @@ impl Painter {
         let canvas_width = align(width);
         let canvas_height = align(height);
         let mut canvas = Canvas::new(canvas_width, canvas_height);
-        // 先铺一整块描边色，再在里面缩一圈铺框底：留下来的那圈就是描边
-        canvas.round_rect(
-            0.0,
-            0.0,
-            canvas_width as f32,
-            canvas_height as f32,
-            px(RADIUS),
-            self.theme.border,
-        );
-        let edge = px(BORDER_WIDTH);
-        canvas.round_rect(
-            edge,
-            edge,
-            canvas_width as f32 - 2.0 * edge,
-            canvas_height as f32 - 2.0 * edge,
-            (px(RADIUS) - edge).max(0.0),
-            self.theme.bg,
-        );
-        let mut x = px(PAD);
+        draw_frame(&mut canvas, canvas_width, canvas_height, px(radius), px(border_width), colors);
+
+        if let Some((rasters, _)) = &preedit_rasters {
+            let (ptop, pbottom) = ink_bounds(rasters);
+            let pbaseline = (header_h - (pbottom - ptop)) / 2.0 - ptop + px(2.0);
+            canvas.glyphs(rasters, px(pad + 2.0), pbaseline, colors.preedit);
+        }
+
+        let mut x = px(pad);
         for item in &items {
             if item.selected {
                 canvas.round_rect(
                     x,
-                    px(ITEM_INSET),
+                    header_h + px(ITEM_INSET),
                     item.width,
-                    height - px(2.0 * ITEM_INSET),
-                    px(ITEM_RADIUS),
-                    self.theme.sel_bg,
+                    row_h - px(2.0 * ITEM_INSET),
+                    px(item_radius),
+                    colors.sel_bg,
                 );
             }
             canvas.glyphs(
                 &item.index,
-                x + px(ITEM_PAD),
+                x + px(item_pad),
                 baseline,
                 if item.selected {
-                    self.theme.sel_dim
+                    colors.sel_dim
                 } else {
-                    self.theme.dim
+                    colors.dim
                 },
             );
             let text_x = x
-                + px(ITEM_PAD)
+                + px(item_pad)
                 + item.index_width
                 + if item.index_width > 0.0 {
                     px(INDEX_GAP)
@@ -451,24 +496,150 @@ impl Painter {
                 text_x,
                 baseline,
                 if item.selected {
-                    self.theme.sel_fg
+                    colors.sel_fg
                 } else {
-                    self.theme.fg
+                    colors.fg
                 },
             );
-            x += item.width + px(GAP);
+            x += item.width + px(gap);
         }
 
         if let Some((rasters, raster_width)) = &page_rasters {
-            // 竖直居中按它自己的墨迹算（跟候选一样，不按字体的行高）
-            let (top, bottom) = ink_bounds(rasters);
-            let baseline = (height - (bottom - top)) / 2.0 - top;
+            let (ptop, pbottom) = ink_bounds(rasters);
+            let pbaseline = header_h + (row_h - (pbottom - ptop)) / 2.0 - ptop;
             canvas.glyphs(
                 rasters,
-                width - px(PAD) - raster_width,
-                baseline,
-                self.theme.dim,
+                width - px(pad) - raster_width,
+                pbaseline,
+                colors.dim,
             );
+        }
+
+        Image {
+            width: canvas.width,
+            height: canvas.height,
+            pixels: canvas.pixels,
+        }
+    }
+
+    /// 竖排绘制：候选逐行排布，选中项高亮条铺满整行；顶部按需显示编码与页码
+    fn draw_vertical(
+        &self,
+        items: Vec<Item>,
+        page: Option<(usize, usize)>,
+        preedit_text: Option<&str>,
+        scale: f32,
+    ) -> Image {
+        let px = |logical: f32| logical * scale;
+        if items.is_empty() {
+            return Image {
+                width: 0,
+                height: 0,
+                pixels: Vec::new(),
+            };
+        }
+
+        let colors = self.skin.colors;
+        let pad = self.skin.padding;
+        let item_pad = self.skin.item_padding;
+        let gap = (self.skin.gap * 0.5).max(2.0);
+        let radius = self.skin.radius;
+        let item_radius = self.skin.item_radius;
+        let border_width = self.skin.border_width;
+        let index_size = self.skin.index_size;
+
+        let page_rasters = page.map(|(page, pages)| {
+            self.rasterize(&format!("{}/{}", page + 1, pages), index_size, scale)
+        });
+        let preedit_rasters = preedit_text.map(|text| {
+            let trimmed: String = text.chars().take(MAX_CHARS * 2).collect();
+            self.rasterize(&trimmed, (self.skin.font_size * 0.78).max(11.0), scale)
+        });
+
+        let has_header = preedit_rasters.is_some() || page_rasters.is_some();
+        let header_h = if has_header {
+            px((self.skin.font_size * 0.78 + 12.0).max(24.0)).round()
+        } else {
+            0.0
+        };
+
+        let row_h = px((self.skin.font_size + 14.0).max(30.0)).round();
+        let max_item_w = items.iter().map(|i| i.width).fold(0.0f32, f32::max);
+        let header_w = preedit_rasters.as_ref().map_or(0.0, |(_, w)| *w)
+            + page_rasters.as_ref().map_or(0.0, |(_, w)| *w + px(14.0));
+        let inner_w = max_item_w.max(header_w).max(px(140.0));
+        let width = px(2.0 * pad) + inner_w;
+        let height = px(2.0 * pad)
+            + header_h
+            + row_h * items.len() as f32
+            + px(gap) * items.len().saturating_sub(1) as f32;
+
+        let scale_i = scale as i32;
+        let align = |v: f32| {
+            let n = v.round() as i32;
+            (n + scale_i - 1) / scale_i * scale_i
+        };
+        let canvas_width = align(width);
+        let canvas_height = align(height);
+        let mut canvas = Canvas::new(canvas_width, canvas_height);
+        draw_frame(&mut canvas, canvas_width, canvas_height, px(radius), px(border_width), colors);
+
+        let mut y = px(pad);
+        if has_header {
+            if let Some((rasters, _)) = &preedit_rasters {
+                let (ptop, pbottom) = ink_bounds(rasters);
+                let pbaseline = y + (header_h - (pbottom - ptop)) / 2.0 - ptop;
+                canvas.glyphs(rasters, px(pad + 4.0), pbaseline, colors.preedit);
+            }
+            if let Some((rasters, pw)) = &page_rasters {
+                let (ptop, pbottom) = ink_bounds(rasters);
+                let pbaseline = y + (header_h - (pbottom - ptop)) / 2.0 - ptop;
+                canvas.glyphs(
+                    rasters,
+                    canvas_width as f32 - px(pad + 4.0) - pw,
+                    pbaseline,
+                    colors.dim,
+                );
+            }
+            y += header_h;
+        }
+
+        let x = px(pad);
+        let row_w = canvas_width as f32 - px(2.0 * pad);
+        for item in &items {
+            if item.selected {
+                canvas.round_rect(x, y, row_w, row_h, px(item_radius), colors.sel_bg);
+            }
+            let baseline = y + (row_h - (item.ink.1 - item.ink.0)) / 2.0 - item.ink.0;
+            canvas.glyphs(
+                &item.index,
+                x + px(item_pad),
+                baseline,
+                if item.selected {
+                    colors.sel_dim
+                } else {
+                    colors.dim
+                },
+            );
+            let text_x = x
+                + px(item_pad)
+                + item.index_width
+                + if item.index_width > 0.0 {
+                    px(INDEX_GAP)
+                } else {
+                    0.0
+                };
+            canvas.glyphs(
+                &item.text,
+                text_x,
+                baseline,
+                if item.selected {
+                    colors.sel_fg
+                } else {
+                    colors.fg
+                },
+            );
+            y += row_h + px(gap);
         }
 
         Image {
@@ -480,18 +651,15 @@ impl Painter {
 
     /// 排一个候选：`[序号] [词]`。`number` 给空串就是不带序号（模式提示用）
     fn item(&self, number: &str, text: &str, selected: bool, scale: f32) -> Item {
-        // 词太长就砍掉：候选框不该因为词库里有个怪物词就横穿整个屏幕
         let text: String = text.chars().take(MAX_CHARS).collect();
-
-        let (number_rasters, number_width) = self.rasterize(number, INDEX_SIZE, scale);
-        let (text_rasters, text_width) = self.rasterize(&text, FONT_SIZE, scale);
+        let (number_rasters, number_width) = self.rasterize(number, self.skin.index_size, scale);
+        let (text_rasters, text_width) = self.rasterize(&text, self.skin.font_size, scale);
         let gap = if number.is_empty() {
             0.0
         } else {
             INDEX_GAP * scale
         };
-        let width = 2.0 * ITEM_PAD * scale + number_width + gap + text_width;
-        // 序号和词的墨迹范围并起来，供整行竖直居中
+        let width = 2.0 * self.skin.item_padding * scale + number_width + gap + text_width;
         let ink = union(ink_bounds(&number_rasters), ink_bounds(&text_rasters));
         Item {
             index: number_rasters,
@@ -533,6 +701,44 @@ struct Item {
 
 fn union(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
     (a.0.min(b.0), a.1.max(b.1))
+}
+
+/// 绘制外框描边 + 背景底色（`edge == 0` 时不画描边）
+fn draw_frame(
+    canvas: &mut Canvas,
+    width: i32,
+    height: i32,
+    radius: f32,
+    edge: f32,
+    colors: SkinColors,
+) {
+    if edge > 0.0 {
+        canvas.round_rect(0.0, 0.0, width as f32, height as f32, radius, colors.border);
+        canvas.round_rect(
+            edge,
+            edge,
+            width as f32 - 2.0 * edge,
+            height as f32 - 2.0 * edge,
+            (radius - edge).max(0.0),
+            colors.bg,
+        );
+    } else {
+        canvas.round_rect(0.0, 0.0, width as f32, height as f32, radius, colors.bg);
+    }
+}
+
+fn theme_from_skin(skin: &ResolvedSkin) -> Theme {
+    let base_name = Theme::by_name(&skin.name).map_or("custom", |t| t.name);
+    Theme {
+        name: base_name,
+        bg: skin.colors.bg,
+        fg: skin.colors.fg,
+        dim: skin.colors.dim,
+        sel_bg: skin.colors.sel_bg,
+        sel_fg: skin.colors.sel_fg,
+        sel_dim: skin.colors.sel_dim,
+        border: skin.colors.border,
+    }
 }
 
 /// 没有字体时的宽度估算
@@ -793,5 +999,36 @@ mod tests {
             .with_theme(Theme::light())
             .render(&input, 1);
         assert_ne!(dark.pixels, light.pixels, "深色与浅色主题像素应该不同");
+    }
+
+    #[test]
+    fn 竖排皮肤与框内编码栏正常渲染() {
+        let mut skin = ResolvedSkin::from_builtin("nord").unwrap();
+        skin.layout = PopupLayout::Vertical;
+        skin.show_preedit = true;
+        skin.border_width = 0.0;
+        let painter = Painter::from_skin(skin);
+
+        let one = painter.render(&preedit(&["你好"], 0), 1);
+        let three = painter.render(&preedit(&["你好", "世界", "再见"], 1), 1);
+        assert!(
+            three.height > one.height,
+            "竖排候选变多时高度应增加：{} vs {}",
+            three.height,
+            one.height
+        );
+        assert_eq!(three.pixels.len(), (three.width * three.height * 4) as usize);
+    }
+
+    #[test]
+    fn 横排开启框内编码栏会增加高度() {
+        let base = ResolvedSkin::from_builtin("dark").unwrap();
+        let mut with_header = base.clone();
+        with_header.show_preedit = true;
+
+        let input = preedit(&["你好", "世界"], 0);
+        let plain = Painter::from_skin(base).render(&input, 1);
+        let headed = Painter::from_skin(with_header).render(&input, 1);
+        assert!(headed.height > plain.height);
     }
 }

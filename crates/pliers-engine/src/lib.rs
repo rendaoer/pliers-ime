@@ -15,18 +15,21 @@
 //! 都不需要动这个文件。
 
 pub mod config;
+pub mod custom_scheme;
 pub mod dict;
 pub mod english;
 pub mod fetch;
 mod pinyin;
 mod scheme;
 mod sentence;
+pub mod skin;
 
 pub use config::{Config, EXAMPLE as EXAMPLE_CONFIG, SchemeConfig};
 pub use dict::Dict;
 pub use english::Words;
 pub use pinyin::SYLLABLES;
-pub use scheme::{CodeTable, DoublePinyin, FullPinyin, Layout, Scheme};
+pub use scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
+pub use skin::{PopupLayout, ResolvedSkin, SkinColors};
 
 /// 英文补全和中文候选交错着排：英文第一个打头（这串字母都不像拼音了，
 /// 英文最可能是想要的），之后中文、英文轮流 —— `hel` 排成
@@ -534,9 +537,14 @@ impl Engine {
         self.indicator
     }
 
-    /// 现在用的是哪套方案（日志用）
+    /// 现在用的是哪套方案（日志/查库名）
     pub fn scheme_name(&self) -> &str {
         self.scheme.name()
+    }
+
+    /// 方案的展示名称（托盘/状态栏/CLI 用）
+    pub fn scheme_label(&self) -> String {
+        self.scheme.label()
     }
 
     /// 英文词表里有多少词（没开英文候选就是 None）—— `pliers status` 报数用
@@ -868,7 +876,7 @@ impl Engine {
         let composing = !self.buffer.is_empty();
         let predicting = self.predicting();
 
-        // 能进组词的字符：**小写** a-z（双拼方案可能还收分号）。
+        // 能进组词的字符：由当前方案决定（全拼 a-z、微软双拼含 `;`、自定义码表按 alphabet）。
         // 大写有自己的去处，见下面那段
         if let Some(ch) = char::from_u32(key.keysym)
             && !ch.is_ascii_uppercase()
@@ -876,7 +884,16 @@ impl Engine {
         {
             self.buffer.push(ch);
             self.eat(key.keycode);
-            return self.changed();
+            let action = self.changed();
+            // 码表方案开启 auto_commit 且达到最大码长、候选唯一（且不是原文兜底）时自动上屏
+            if let Some(max_len) = self.scheme.auto_commit_len()
+                && self.buffer.chars().count() >= max_len
+                && self.pool.len() == 1
+                && !self.pool[0].raw
+            {
+                return self.commit_candidate(key.keycode);
+            }
+            return action;
         }
 
         // 组词当中敲了大写字母（Shift+N、Caps Lock）：**不许上屏**。

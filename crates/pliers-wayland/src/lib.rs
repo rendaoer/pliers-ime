@@ -123,15 +123,16 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
-    let theme = pliers_popup::Theme::from_name(&config.popup.theme);
+    let skin = config.resolve_skin().unwrap_or_default();
+    let config_stamp = watch_stamp(&config);
     let mut state = State {
-        config_stamp: config_stamp(),
+        config_stamp,
         engine: Some(engine),
         config,
         control: bind_control(),
         debug,
         // 找字体要扫系统字体目录（几十毫秒），放启动时做，别卡在第一次敲键上
-        painter: Some(Painter::new().with_theme(theme)),
+        painter: Some(Painter::from_skin(skin)),
         // 一般不用管缩放（问合成器就知道了），调试的时候可以用它强制指定
         scale_override: std::env::var("PLIERS_SCALE")
             .ok()
@@ -314,8 +315,8 @@ struct State {
     config: Config,
     /// 命令行遥控用的监听 socket（建不起来就是 None）
     control: Option<Control>,
-    /// 配置文件上次被改是什么时候（(mtime, 大小)）：变了就自动重读
-    config_stamp: Option<(std::time::SystemTime, u64)>,
+    /// 配置文件及相关自定义皮肤/方案文件的快照：任一变更就自动重读
+    config_stamp: Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>,
     debug: bool,
     quit: bool,
 }
@@ -414,28 +415,29 @@ impl State {
                 if let Err(e) = pliers_engine::config::write_setting(&path, key, value) {
                     return format!("ERR {e}");
                 }
-                // 纯界面项（菜单样式、候选框主题）不影响引擎，别为它重开词库
+                // 纯界面项（菜单样式、候选框皮肤/布局/字体）不影响引擎，别为它重开词库
                 let applied = match Config::load() {
                     Ok(config) if key == "tray.menu" => {
                         self.config.tray.menu = config.tray.menu;
                         Ok(())
                     }
-                    Ok(config) if key == "popup.theme" => {
-                        self.config.popup.theme = config.popup.theme;
-                        if let Some(painter) = self.painter.as_mut() {
-                            painter.set_theme(pliers_popup::Theme::from_name(
-                                &self.config.popup.theme,
-                            ));
+                    Ok(config) if key.starts_with("popup.") => match config.resolve_skin() {
+                        Ok(skin) => {
+                            self.config.popup = config.popup;
+                            if let Some(painter) = self.painter.as_mut() {
+                                painter.apply_skin(skin);
+                            }
+                            Ok(())
                         }
-                        Ok(())
-                    }
+                        Err(e) => Err(e.into()),
+                    },
                     Ok(config) => self.apply_config(config),
                     Err(e) => Err(e),
                 };
                 match applied {
                     Ok(()) => {
                         // 文件是我们刚写的：把 mtime 记下来，别再让自动重读白跑一遍
-                        self.config_stamp = config_stamp();
+                        self.config_stamp = watch_stamp(&self.config);
                         format!("OK\tchanged={key} = {value}")
                     }
                     Err(e) => {
@@ -469,20 +471,21 @@ impl State {
         }
     }
 
-    /// 配置文件被改了就自动重读（`pliers config set` 和手动编辑都走这条路）。
+    /// 配置文件、自定义皮肤或自定义方案文件被改了就自动重读。
     ///
     /// 改坏了不慌：新配置建不出引擎就保持原样，只在 stderr 上吼一声
     fn reload_if_config_changed(&mut self) {
-        let stamp = config_stamp();
-        if stamp.is_none() || stamp == self.config_stamp {
+        let stamp = watch_stamp(&self.config);
+        if stamp == self.config_stamp {
             return;
         }
         self.config_stamp = stamp;
         match Config::load() {
             Ok(config) => match self.apply_config(config) {
                 Ok(()) => {
+                    self.config_stamp = watch_stamp(&self.config);
                     if self.debug {
-                        eprintln!("pliers: 配置文件变了，已经重读");
+                        eprintln!("pliers: 配置或自定义皮肤/方案变了，已经重读");
                     }
                 }
                 Err(e) => eprintln!("pliers: 配置文件有问题，继续用旧的：{e}"),
@@ -491,27 +494,23 @@ impl State {
         }
     }
 
-    /// 按配置重建引擎。失败就把错误原样返回，**不动**现有的引擎 ——
-    /// 配置写错了不该把正在跑的输入法弄挂
+    /// 按配置重建引擎与候选框皮肤。失败就把错误原样返回，**不动**现有的引擎
     fn apply_config(&mut self, config: Config) -> Result<(), Box<dyn Error>> {
-        // 正在打的这串和当前模式都得先记下来：`pliers set dict.max_candidates 5`
-        // 不该把打到一半的拼音吃掉
         let mode = self.engine().mode();
         let composing = self.engine().text().to_string();
 
+        let skin = config.resolve_skin()?;
         let engine = Engine::from_config(&config)?;
         self.engine = Some(engine);
-        // 新引擎从 start_mode 开始，这里把用户正在用的模式接上（切到英文之后 reload 不该跳回中文）
         self.engine().set_mode(mode);
         self.config = config;
         if let Some(painter) = self.painter.as_mut() {
-            painter.set_theme(pliers_popup::Theme::from_name(&self.config.popup.theme));
+            painter.apply_skin(skin);
         }
 
         if composing.is_empty() {
             self.set_preedit(&Preedit::default());
         } else {
-            // 塞回去并按新方案重查候选（换了方案的话，同一串键解出来的词会变）
             self.engine().set_text(&composing);
             let preedit = self.engine().preedit();
             self.set_preedit(&preedit);
@@ -526,23 +525,30 @@ impl State {
         if let Err(e) = self.config.set(key, value) {
             return format!("ERR {e}");
         }
-        let applied = if key == "tray.menu" {
-            // 纯界面项：不用重建引擎
+        let applied: Result<(), Box<dyn Error>> = if key == "tray.menu" {
             Ok(())
-        } else if key == "popup.theme" {
-            if let Some(painter) = self.painter.as_mut() {
-                painter.set_theme(pliers_popup::Theme::from_name(&self.config.popup.theme));
+        } else if key.starts_with("popup.") {
+            match self.config.resolve_skin() {
+                Ok(skin) => {
+                    if let Some(painter) = self.painter.as_mut() {
+                        painter.apply_skin(skin);
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(e.into()),
             }
-            Ok(())
         } else {
             self.apply_config(self.config.clone())
         };
         match applied {
-            Ok(()) => format!(
-                "OK\tchanged={key} = {value}{}\t{}",
-                self.status_note(key),
-                self.status_fields()
-            ),
+            Ok(()) => {
+                self.config_stamp = watch_stamp(&self.config);
+                format!(
+                    "OK\tchanged={key} = {value}{}\t{}",
+                    self.status_note(key),
+                    self.status_fields()
+                )
+            }
             Err(e) => {
                 self.config = before;
                 format!("ERR {e}（没改成）")
@@ -568,17 +574,16 @@ impl State {
     fn status_fields(&mut self) -> String {
         // 先把要用的几样读出来，再借引擎（不然同时可变 + 不可变借用 self）
         let mode = self.engine().mode().label();
+        let scheme_label = self.engine().scheme_label();
         // 词条数：导入工具把总数写进了 meta，这里只是读小抄（不会扫 100 万行）
         let stats = self.engine().dict_stats().ok();
+        let resolved_skin = self.config.resolve_skin().unwrap_or_default();
         let config = &self.config;
-        // 给两种用法：`dict` 是给人看的（带大小），`dict_path` 是原文（编辑框预填要用）。
-        // 开的是哪个库由方案决定：拼音开 pinyin.db，五笔这类码表开 wubi.db（两个文件）
         let dict_path = config.active_dict_path();
         let dict = match std::fs::metadata(&dict_path) {
             Ok(meta) => format!("{}（{} MB）", dict_path.display(), meta.len() / 1024 / 1024),
             Err(_) => format!("{}（打不开？）", dict_path.display()),
         };
-        // 用户数据是**另一个文件**（换词库不会碰它），现状里也报一下
         let user_path = config.user_path();
         let user = match std::fs::metadata(&user_path) {
             Ok(meta) => format!(
@@ -588,23 +593,45 @@ impl State {
             ),
             Err(_) => format!("{}（还没有，用着会自动建）", user_path.display()),
         };
-        let (kind, layout, name, sentence) = match &config.scheme {
-            pliers_engine::SchemeConfig::FullPinyin { sentence } => {
-                ("full-pinyin", String::new(), String::new(), *sentence)
-            }
+        let (kind, layout, name, sentence, fuzzy) = match &config.scheme {
+            pliers_engine::SchemeConfig::FullPinyin { sentence, fuzzy } => (
+                "full-pinyin",
+                String::new(),
+                String::new(),
+                *sentence,
+                fuzzy.join(","),
+            ),
             pliers_engine::SchemeConfig::DoublePinyin {
                 layout, sentence, ..
-            } => ("double-pinyin", layout.clone(), String::new(), *sentence),
-            pliers_engine::SchemeConfig::Wubi { name } => {
-                ("wubi", String::new(), name.clone(), false)
-            }
+            } => (
+                "double-pinyin",
+                layout.clone(),
+                String::new(),
+                *sentence,
+                String::new(),
+            ),
+            pliers_engine::SchemeConfig::Wubi { name, .. } => (
+                "wubi",
+                String::new(),
+                name.clone(),
+                false,
+                String::new(),
+            ),
+            pliers_engine::SchemeConfig::Custom { name } => (
+                "custom",
+                String::new(),
+                name.clone(),
+                false,
+                String::new(),
+            ),
         };
         [
             format!("kind={kind}"),
             format!("layout={layout}"),
             format!("name={name}"),
-            // 字段给 true/false（命令行要拿它跟选项比对），给人看的"开/关"由命令行渲染
+            format!("scheme_label={scheme_label}"),
             format!("sentence={sentence}"),
+            format!("fuzzy={fuzzy}"),
             format!("dict={dict}"),
             format!("dict_path={}", dict_path.display()),
             // 词条数（实例自己报，命令行就不用再去开一次词库、还被锁住）
@@ -639,8 +666,16 @@ impl State {
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),
+            format!("popup_layout={}", resolved_skin.layout.as_str()),
+            format!(
+                "popup_font={}",
+                resolved_skin.font.as_deref().unwrap_or("")
+            ),
+            format!("popup_font_size={}", resolved_skin.font_size),
+            format!("popup_show_preedit={}", resolved_skin.show_preedit),
             format!("english_limit={}", config.english.limit),
             format!("english_path={}", config.english.path),
+            format!("english_extra={}", config.english.extra),
             format!(
                 "english_words={}",
                 self.engine().english_words().unwrap_or(0)
@@ -680,8 +715,10 @@ impl State {
                 "；换方案会重新开对应的库（拼音 pinyin.db / 码表 wubi.db）".to_string()
             }
             "dict.user_path" => "；用户数据换了个文件，选过的词也跟着换了".to_string(),
-            // 词表是起引擎的时候读进内存的，改完 path 得重新读一遍 —— 这里重建引擎了
-            "english.path" | "english.enabled" => "；英文词表已经重新读了".to_string(),
+            // 词表是起引擎的时候读进内存的，改完 path/extra 得重新读一遍 —— 这里重建引擎了
+            "english.path" | "english.extra" | "english.enabled" => {
+                "；英文词表已经重新读了".to_string()
+            }
             "english.limit" if self.config.english.enabled => {
                 "；只影响一次给几个英文候选".to_string()
             }
@@ -1277,11 +1314,20 @@ ignore!(
     wl_shm_pool::WlShmPool,
 );
 
-/// 配置文件的"版本号"：修改时间 + 大小。文件不在就是 None
-fn config_stamp() -> Option<(std::time::SystemTime, u64)> {
-    let meta = std::fs::metadata(pliers_engine::config::config_path()).ok()?;
-    let mtime = meta.modified().ok()?;
-    Some((mtime, meta.len()))
+/// 监听文件列表的快照（配置文件 + 当前自定义皮肤 + 当前自定义方案及纯文本码表）
+fn watch_stamp(
+    config: &Config,
+) -> Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)> {
+    config
+        .watched_paths()
+        .into_iter()
+        .map(|path| {
+            let meta = std::fs::metadata(&path)
+                .ok()
+                .and_then(|m| m.modified().ok().map(|t| (t, m.len())));
+            (path, meta)
+        })
+        .collect()
 }
 
 #[cfg(test)]

@@ -8,10 +8,14 @@
 
 # ---- 输入方案 ---------------------------------------------------------------
 [scheme]
-# full-pinyin    全拼：nihao + 空格 → 你好
-# double-pinyin  双拼：两键一个音节，nihc（自然码）→ 你好
+# full-pinyin    全拼：nihao + 空格 → 你好（支持 fuzzy 模糊音）
+# double-pinyin  双拼：两键一个音节，nihc（小鹤）→ 你好
 # wubi           码表方案：五笔、郑码、仓颉这类"键本身就是码"的
+# custom         独立自定义输入法：从 ~/.config/pliers/schemes/<name>.toml 加载
 kind = "full-pinyin"
+
+# 全拼模糊音（仅 kind = "full-pinyin" 时生效，双向互通）：
+# fuzzy = ["zh=z", "ch=c", "sh=s", "in=ing", "en=eng"]
 
 # 双拼键位，只在 kind = "double-pinyin" 时看：
 #   natural = 自然码（搜狗/QQ 拼音默认）   flypy = 小鹤   mspy = 微软双拼
@@ -105,9 +109,26 @@ kind = "full-pinyin"
 # 菜单顶部那行「菜单样式」也可以直接点着切换。
 # menu = "grouped"
 
-# ---- 候选框主题 -------------------------------------------------------------
+# ---- 候选框皮肤与外观 -------------------------------------------------------
 [popup]
-# 候选框配色主题：
-#   dark | light | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark
-# 也可以运行 `pliers set popup.theme nord` 实时预览，或 `pliers config set popup.theme nord` 保存。
+# 内置主题：dark | light | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark
+# 也可填写自定义皮肤名（~/.config/pliers/skins/<name>.toml）或皮肤文件路径。
+# 用 `pliers skin create my-skin` 创建自定义皮肤，`pliers skin use my-skin` 启用。
 # theme = "dark"
+
+# 排列方向：horizontal（横排，默认）| vertical（竖排）
+# layout = "horizontal"
+# 是否在候选框顶部显示编码栏（竖排推荐开启）
+# show_preedit = false
+# 可选：自定义字体家族名或字体文件路径
+# font = "Noto Sans CJK SC"
+# font_size = 19.0
+# radius = 10.0
+# item_radius = 7.0
+# border_width = 1.0
+
+# 可选：直接在 config.toml 内联覆盖颜色（支持 #RGB / #RGBA / #RRGGBB / #RRGGBBAA）
+# [popup.colors]
+# bg = "#1e1e2ef2"
+# sel_bg = "#cba6f7"
+# sel_fg = "#1e1e2e"

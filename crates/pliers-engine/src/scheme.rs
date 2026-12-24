@@ -29,9 +29,19 @@ pub trait Scheme {
     /// 查库用的名字（`word.scheme` 字段）
     fn name(&self) -> &str;
 
-    /// 这个字符能进组词 buffer 吗（一般都只收小写字母；微软双拼还要收 `;`）
+    /// 给人看的名字（状态栏、托盘、CLI 展示用）
+    fn label(&self) -> String {
+        self.name().to_string()
+    }
+
+    /// 这个字符能进组词 buffer 吗（一般都只收小写字母；微软双拼还要收 `;`；自定义码表按 alphabet 定）
     fn accepts(&self, ch: char) -> bool {
         ch.is_ascii_lowercase()
+    }
+
+    /// 满码自动上屏长度（仅码表方案开启 `auto_commit` 时返回 `Some(len)`）
+    fn auto_commit_len(&self) -> Option<usize> {
+        None
     }
 
     /// 这串字母看起来**还在打中文**吗？英文候选只在"不像"的时候才出来
@@ -89,9 +99,6 @@ fn whole(input: &str, dict_words: Vec<String>, built: Vec<String>) -> Vec<Candid
 }
 
 /// 把整句候选接到精确候选后面（去重、不超 `limit`）。
-///
-/// 顺序是有意的：整词命中永远排在拼出来的句子前面 ——「你好」这种库里真有的词
-/// 不该被「你」+「好」拼出来的同一个句子挤掉（文字一样，但前者是"查到的"）
 fn push_sentences(
     out: &mut Vec<String>,
     dict: &Dict,
@@ -111,9 +118,6 @@ fn push_sentences(
 
 /// 最后一个音节只打了半截（`nawoxmz` 的 `z`）时，把所有可能的补全都当成
 /// 句尾拼一遍整句。
-///
-/// 不这么做的话，`nawoxmz` 只能靠"分段上屏"给一个「那我先」，
-/// 而用户真正想要的「那我现在」得再多打一个 `d` 才出得来。
 fn push_sentences_with_tail(
     out: &mut Vec<String>,
     dict: &Dict,
@@ -134,12 +138,6 @@ fn push_sentences_with_tail(
 
 /// 分段匹配：把输入按音节边界切成"前面一段 + 剩下的一截"，
 /// 前面那段照常查词（整词 + 整句），候选只吃前面那几个字符。
-///
-/// 从长到短**找第一个查得到词的分段**（那就是"前面一整段"），再补上最短的单音节那段。
-///
-/// 为什么不是"只看最长的两段"：`tmqizfmeyh`（天气怎么样）里 `tmqizfme`、`tmqizfm`
-/// 都查不到词，而「天气」在再短一档的位置上 —— 只看头两档的话就只剩单字「天」了。
-/// 往下试的档数由 [`MAX_PREFIX_TRIES`] 兜底，找到就停，一般也就查两三次
 fn prefix_candidates(
     dict: &Dict,
     scheme: &str,
@@ -177,11 +175,144 @@ fn prefix_candidates(
 /// 分段匹配最多往下试几个前缀（找到有词的就停，一般用不到这么多）
 const MAX_PREFIX_TRIES: usize = 6;
 
+// ---- 模糊音（全拼扩展）-------------------------------------------------------
+
+/// 全拼模糊音规则（双向互通，如 `zh=z`、`in=ing`、`l=n`）。
+#[derive(Debug, Clone, Default)]
+pub struct FuzzyRules {
+    /// 声母模糊对（如 `("zh", "z")`）
+    initials: Vec<(String, String)>,
+    /// 韵母模糊对（如 `("in", "ing")`）
+    finals: Vec<(String, String)>,
+}
+
+impl FuzzyRules {
+    pub fn parse(specs: &[String]) -> Result<Self, String> {
+        let mut out = Self::default();
+        for raw in specs {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let Some((a, b)) = trimmed.split_once('=') else {
+                return Err(format!(
+                    "模糊音规则格式不对 {raw:?}（应写成 `a=b`，例如 `zh=z`、`in=ing`）"
+                ));
+            };
+            let (a, b) = (a.trim(), b.trim());
+            if a.is_empty() || b.is_empty() || a == b {
+                return Err(format!("模糊音规则无效 {raw:?}"));
+            }
+            match (a, b) {
+                ("zh" | "z", "zh" | "z")
+                | ("ch" | "c", "ch" | "c")
+                | ("sh" | "s", "sh" | "s")
+                | ("l" | "n", "l" | "n")
+                | ("f" | "h", "f" | "h")
+                | ("r" | "l", "r" | "l")
+                | ("k" | "g", "k" | "g") => out.initials.push((a.to_string(), b.to_string())),
+                ("an" | "ang", "an" | "ang")
+                | ("en" | "eng", "en" | "eng")
+                | ("in" | "ing", "in" | "ing")
+                | ("ian" | "iang", "ian" | "iang")
+                | ("uan" | "uang", "uan" | "uang") => {
+                    out.finals.push((a.to_string(), b.to_string()))
+                }
+                _ => {
+                    return Err(format!(
+                        "暂不支持的模糊音规则 {raw:?}（支持：zh=z / ch=c / sh=s / l=n / f=h / r=l / an=ang / en=eng / in=ing / ian=iang / uan=uang）"
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.initials.is_empty() && self.finals.is_empty()
+    }
+
+    /// 单个音节按模糊音规则展开（含自身，去重，结果只保留合法音节）
+    fn expand_syllable(&self, syl: &str, valid: &std::collections::HashSet<String>) -> Vec<String> {
+        let mut variants = vec![syl.to_string()];
+        // 1. 声母替换
+        for (a, b) in &self.initials {
+            let snapshot = variants.clone();
+            for cur in snapshot {
+                if let Some(rest) = cur.strip_prefix(a.as_str()) {
+                    let cand = format!("{b}{rest}");
+                    if valid.contains(&cand) && !variants.contains(&cand) {
+                        variants.push(cand);
+                    }
+                } else if let Some(rest) = cur.strip_prefix(b.as_str()) {
+                    let cand = format!("{a}{rest}");
+                    if valid.contains(&cand) && !variants.contains(&cand) {
+                        variants.push(cand);
+                    }
+                }
+            }
+        }
+        // 2. 韵母替换
+        for (a, b) in &self.finals {
+            let snapshot = variants.clone();
+            for cur in snapshot {
+                if let Some(stem) = cur.strip_suffix(a.as_str()) {
+                    let cand = format!("{stem}{b}");
+                    if valid.contains(&cand) && !variants.contains(&cand) {
+                        variants.push(cand);
+                    }
+                } else if let Some(stem) = cur.strip_suffix(b.as_str()) {
+                    let cand = format!("{stem}{a}");
+                    if valid.contains(&cand) && !variants.contains(&cand) {
+                        variants.push(cand);
+                    }
+                }
+            }
+        }
+        variants
+    }
+
+    /// 把一串音节按模糊音展开成最多 `max_out` 种组合（优先原音节，防止组合爆炸）
+    fn expand_sequence(
+        &self,
+        seq: &[String],
+        valid: &std::collections::HashSet<String>,
+        max_out: usize,
+    ) -> Vec<Vec<String>> {
+        if self.is_empty() || seq.is_empty() {
+            return vec![seq.to_vec()];
+        }
+        let mut acc: Vec<Vec<String>> = vec![Vec::with_capacity(seq.len())];
+        for syl in seq {
+            let alts = self.expand_syllable(syl, valid);
+            let mut next = Vec::new();
+            for prefix in &acc {
+                for alt in &alts {
+                    let mut item = prefix.clone();
+                    item.push(alt.clone());
+                    next.push(item);
+                    if next.len() >= max_out {
+                        break;
+                    }
+                }
+                if next.len() >= max_out {
+                    break;
+                }
+            }
+            acc = next;
+        }
+        acc
+    }
+}
+
 // ---- 全拼 -------------------------------------------------------------------
 
-/// 全拼：`nihao` → 切词 → 查 `ni hao`
+/// 全拼：`nihao` → 切词 → 查 `ni hao`（可选模糊音扩展）
 pub struct FullPinyin {
     segmenter: Segmenter,
+    valid_syllables: std::collections::HashSet<String>,
+    fuzzy: FuzzyRules,
+    label: Option<String>,
     /// 要不要给"整句"候选（`nihaoma` → 你好吗）
     sentence: bool,
 }
@@ -190,14 +321,33 @@ impl FullPinyin {
     pub fn new(syllables: &[String], sentence: bool) -> Self {
         Self {
             segmenter: Segmenter::new(syllables),
+            valid_syllables: syllables.iter().cloned().collect(),
+            fuzzy: FuzzyRules::default(),
+            label: None,
             sentence,
         }
+    }
+
+    pub fn with_fuzzy(mut self, fuzzy: FuzzyRules) -> Self {
+        self.fuzzy = fuzzy;
+        self
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 }
 
 impl Scheme for FullPinyin {
     fn name(&self) -> &str {
         "pinyin"
+    }
+
+    fn label(&self) -> String {
+        self.label
+            .clone()
+            .unwrap_or_else(|| "全拼".to_string())
     }
 
     fn looks_pinyin(&self, input: &str) -> bool {
@@ -207,7 +357,21 @@ impl Scheme for FullPinyin {
     }
 
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate> {
-        let complete = self.segmenter.complete_segmentations(input);
+        let mut complete = self.segmenter.complete_segmentations(input);
+        if !self.fuzzy.is_empty() {
+            let mut expanded = Vec::new();
+            for seq in &complete {
+                for variant in self.fuzzy.expand_sequence(seq, &self.valid_syllables, 8) {
+                    if !expanded.contains(&variant) {
+                        expanded.push(variant);
+                        if expanded.len() >= 12 {
+                            break;
+                        }
+                    }
+                }
+            }
+            complete = expanded;
+        }
         let exact_codes: Vec<String> = complete.iter().map(|s| s.join(" ")).collect();
         let all_codes = self.segmenter.lookup_codes(input);
         let extra_codes: Vec<String> = all_codes
@@ -583,6 +747,8 @@ pub struct DoublePinyin {
     semicolon: bool,
     /// 要不要给"整句"候选（`nihcma` → 你好吗）
     sentence: bool,
+    /// 可选自定义展示名
+    label: Option<String>,
 }
 
 impl DoublePinyin {
@@ -630,7 +796,13 @@ impl DoublePinyin {
             by_first,
             semicolon,
             sentence,
+            label: None,
         }
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.label = Some(label.into());
+        self
     }
 
     /// 两键码 → 音节（`ni` → `ni`，`hc` → `hao`）
@@ -787,6 +959,10 @@ impl Scheme for DoublePinyin {
         "pinyin"
     }
 
+    fn label(&self) -> String {
+        self.label.clone().unwrap_or_else(|| "双拼".to_string())
+    }
+
     fn accepts(&self, ch: char) -> bool {
         ch.is_ascii_lowercase() || (self.semicolon && ch == ';')
     }
@@ -843,24 +1019,68 @@ impl Scheme for DoublePinyin {
     }
 }
 
-// ---- 码表方案（五笔这类）-----------------------------------------------------
+// ---- 码表方案（五笔 / 郑码 / 仓颉 / 自定义符号与短语输入法）-------------------
 
-/// 五笔/码表方案：键本身就是码，直接拿去查（五笔、郑码、仓颉……都是这个形状）。
-///
-/// 词库那张表有 `scheme` 字段，所以一套码表就是一批 `scheme = 'wubi'` 的行。
-/// 导入用 `pliers-dict --table 码表.txt --table-scheme wubi`。
-///
-/// 注意：码表查询是**前缀**查询（打 `w` 要能出所有以 w 开头的字），
-/// 这是唯一会扫一大片的查询，码表很大时会慢。真要用起来得在导入时按前缀
-/// 预先算好 top-N —— 见 docs/pitfalls.md 的"已知不足"
+/// 码表方案选项（默认与旧 `CodeTable::new` 行为完全一致）
+#[derive(Debug, Clone)]
+pub struct TableOptions {
+    pub label: Option<String>,
+    /// 允许进组词的字符集合（空表示默认 a-z）
+    pub alphabet: Option<String>,
+    pub prefix_match: bool,
+    pub max_code_len: Option<usize>,
+    pub auto_commit: bool,
+    pub allow_english: bool,
+    /// 可选的内存码表词条：`(码, 词, 权重)`（来自内联 `[entries]` 或纯文本码表）
+    pub memory_entries: Vec<(String, String, i64)>,
+}
+
+impl Default for TableOptions {
+    fn default() -> Self {
+        Self {
+            label: None,
+            alphabet: None,
+            prefix_match: true,
+            max_code_len: None,
+            auto_commit: false,
+            allow_english: false,
+            memory_entries: Vec::new(),
+        }
+    }
+}
+
+/// 码表方案：键本身就是码，支持 SQLite 词库与内存码表（纯文本/内联 TOML）混合查询。
 pub struct CodeTable {
     name: String,
+    label: String,
+    alphabet: Option<Vec<char>>,
+    prefix_match: bool,
+    max_code_len: Option<usize>,
+    auto_commit: bool,
+    allow_english: bool,
+    /// 内存词条（按 `(code, text, weight)` 存，精确与前缀都很快）
+    memory_entries: Vec<(String, String, i64)>,
 }
 
 impl CodeTable {
     pub fn new(name: &str) -> Self {
+        Self::with_options(name, TableOptions::default())
+    }
+
+    pub fn with_options(name: &str, opts: TableOptions) -> Self {
+        let alphabet = opts
+            .alphabet
+            .filter(|s| !s.is_empty())
+            .map(|s| s.chars().collect());
         Self {
             name: name.to_string(),
+            label: opts.label.unwrap_or_else(|| name.to_string()),
+            alphabet,
+            prefix_match: opts.prefix_match,
+            max_code_len: opts.max_code_len,
+            auto_commit: opts.auto_commit,
+            allow_english: opts.allow_english,
+            memory_entries: opts.memory_entries,
         }
     }
 }
@@ -870,18 +1090,57 @@ impl Scheme for CodeTable {
         &self.name
     }
 
+    fn label(&self) -> String {
+        self.label.clone()
+    }
+
+    fn accepts(&self, ch: char) -> bool {
+        match &self.alphabet {
+            Some(chars) => chars.contains(&ch),
+            None => ch.is_ascii_lowercase(),
+        }
+    }
+
+    fn auto_commit_len(&self) -> Option<usize> {
+        if self.auto_commit {
+            self.max_code_len.filter(|&n| n > 0)
+        } else {
+            None
+        }
+    }
+
     fn looks_pinyin(&self, _input: &str) -> bool {
-        // 码表用户敲的每个字母都是码（`w` 就是 `w`），中间不该插英文候选
-        true
+        // 默认不掺英文候选；允许用户显式在自定义码表里开启 allow_english
+        !self.allow_english
     }
 
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate> {
-        // 先精确后前缀：正好打完一个码的时候，它得排在最前面
-        let mut out: Vec<String> = Vec::new();
-        for (text, _) in dict.exact(&self.name, input, limit) {
-            out.push(text);
+        // 1. 收集精确命中（内存词条 + SQLite 词库）
+        let mut exact_scored: Vec<(String, i64)> = dict.exact(&self.name, input, limit);
+        if !self.memory_entries.is_empty() {
+            let mem_exact: Vec<(String, i64)> = self
+                .memory_entries
+                .iter()
+                .filter(|(code, _, _)| code == input)
+                .map(|(_, text, weight)| (text.clone(), *weight))
+                .collect();
+            if !mem_exact.is_empty() {
+                let texts: Vec<String> = mem_exact.iter().map(|(t, _)| t.clone()).collect();
+                let boosts = dict.boosts(&texts);
+                for (text, weight) in mem_exact {
+                    let count = boosts
+                        .get(&text)
+                        .copied()
+                        .unwrap_or(0)
+                        .min(crate::dict::USER_BOOST_CAP);
+                    exact_scored.push((text, weight + count * crate::dict::USER_BOOST));
+                }
+            }
         }
-        for (text, _) in dict.prefix(&self.name, input, limit) {
+        exact_scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+
+        let mut out: Vec<String> = Vec::new();
+        for (text, _) in exact_scored {
             if !out.contains(&text) {
                 out.push(text);
                 if out.len() >= limit {
@@ -889,6 +1148,41 @@ impl Scheme for CodeTable {
                 }
             }
         }
+
+        // 2. 前缀命中（开启 prefix_match 且还没凑满 limit）
+        if self.prefix_match && out.len() < limit {
+            let mut prefix_scored: Vec<(String, i64)> = dict.prefix(&self.name, input, limit);
+            if !self.memory_entries.is_empty() {
+                let mem_prefix: Vec<(String, i64)> = self
+                    .memory_entries
+                    .iter()
+                    .filter(|(code, _, _)| code != input && code.starts_with(input))
+                    .map(|(_, text, weight)| (text.clone(), *weight))
+                    .collect();
+                if !mem_prefix.is_empty() {
+                    let texts: Vec<String> = mem_prefix.iter().map(|(t, _)| t.clone()).collect();
+                    let boosts = dict.boosts(&texts);
+                    for (text, weight) in mem_prefix {
+                        let count = boosts
+                            .get(&text)
+                            .copied()
+                            .unwrap_or(0)
+                            .min(crate::dict::USER_BOOST_CAP);
+                        prefix_scored.push((text, weight + count * crate::dict::USER_BOOST));
+                    }
+                }
+            }
+            prefix_scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+            for (text, _) in prefix_scored {
+                if !out.contains(&text) {
+                    out.push(text);
+                    if out.len() >= limit {
+                        break;
+                    }
+                }
+            }
+        }
+
         // 码表方案没有"分段"这回事：码就是码，一次打完
         whole(input, out, Vec::new())
     }
@@ -1229,5 +1523,47 @@ mod tests {
         assert!(mspy.accepts('z'));
         let natural = DoublePinyin::new(Layout::preset("natural").unwrap(), &syllables(), true);
         assert!(!natural.accepts(';'));
+    }
+
+    #[test]
+    fn 全拼模糊音双向互通() {
+        let dict = sample_dict();
+        let rules = FuzzyRules::parse(&["sh=s".into(), "in=ing".into()]).unwrap();
+        let fuzzy = FullPinyin::new(&syllables(), true).with_fuzzy(rules);
+        // sample_dict 里有 shi jian -> 时间；打 sijian 也能通过 sh=s 命中「时间」
+        let out: Vec<String> = fuzzy
+            .candidates(&dict, "sijian", 9)
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        assert!(out.contains(&"时间".to_string()), "{out:?}");
+    }
+
+    #[test]
+    fn 自定义内存码表支持自定义字符集与前缀开关() {
+        let dict = sample_dict();
+        let table = CodeTable::with_options(
+            "latex",
+            TableOptions {
+                label: Some("LaTeX".into()),
+                alphabet: Some("abcdefghijklmnopqrstuvwxyz\\".into()),
+                prefix_match: true,
+                max_code_len: Some(4),
+                auto_commit: true,
+                allow_english: false,
+                memory_entries: vec![
+                    ("\\alp".into(), "α".into(), 100),
+                    ("\\bet".into(), "β".into(), 100),
+                ],
+            },
+        );
+        assert!(table.accepts('\\'));
+        assert_eq!(table.auto_commit_len(), Some(4));
+        let out: Vec<String> = table
+            .candidates(&dict, "\\al", 5)
+            .into_iter()
+            .map(|c| c.text)
+            .collect();
+        assert_eq!(out, vec!["α"]);
     }
 }

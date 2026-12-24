@@ -310,7 +310,7 @@ pub fn wubi_report() -> Result<(), Box<dyn std::error::Error>> {
 /// 不是码表方案的话就用默认的 "wubi"
 pub fn wubi_scheme_name() -> String {
     match Config::load().map(|config| config.scheme) {
-        Ok(pliers_engine::SchemeConfig::Wubi { name }) => name,
+        Ok(pliers_engine::SchemeConfig::Wubi { name, .. }) => name,
         _ => "wubi".to_string(),
     }
 }

@@ -53,6 +53,7 @@ struct Snapshot {
     mode: u8,
     kind: String,
     layout: String,
+    scheme_label: String,
     sentence: bool,
     punctuation: bool,
     english: bool,
@@ -70,6 +71,7 @@ impl Default for Snapshot {
             mode: UNKNOWN,
             kind: String::new(),
             layout: String::new(),
+            scheme_label: String::new(),
             sentence: false,
             punctuation: false,
             english: false,
@@ -94,6 +96,7 @@ impl Snapshot {
                 "mode" => snapshot.mode = mode_of(value),
                 "kind" => snapshot.kind = value.to_string(),
                 "layout" => snapshot.layout = value.to_string(),
+                "scheme_label" => snapshot.scheme_label = value.to_string(),
                 "sentence" => snapshot.sentence = value == "true",
                 "chinese_punctuation" => snapshot.punctuation = value == "true",
                 "english" => snapshot.english = value == "true",
@@ -732,6 +735,7 @@ fn kind_label(kind: &str) -> &'static str {
         "full-pinyin" => "全拼",
         "double-pinyin" => "双拼",
         "wubi" => "五笔",
+        "custom" => "自定义",
         "" => "未知",
         _ => "未知",
     }
@@ -742,6 +746,13 @@ fn scheme_label(s: &Snapshot) -> String {
         "full-pinyin" => "全拼".into(),
         "double-pinyin" => format!("双拼·{}", layout_label(&s.layout)),
         "wubi" => "五笔".into(),
+        "custom" => {
+            if s.scheme_label.is_empty() {
+                "自定义".into()
+            } else {
+                s.scheme_label.clone()
+            }
+        }
         "" => "未知".into(),
         other => other.into(),
     }
@@ -901,6 +912,7 @@ mod tests {
                 } else {
                     String::new()
                 },
+                scheme_label: String::new(),
                 sentence: true,
                 punctuation: true,
                 english: true,

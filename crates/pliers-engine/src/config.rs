@@ -18,8 +18,10 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::custom_scheme::{self, CustomSchemeFile};
 use crate::dict::{Dict, Result};
-use crate::scheme::{CodeTable, DoublePinyin, FullPinyin, Layout, Scheme};
+use crate::scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
+use crate::skin::{self, ColorOverrides, PopupLayout, ResolvedSkin};
 use crate::{Mode, Settings, ToggleKeys};
 
 /// 默认配置文件路径（找不到就用内置默认值）
@@ -173,29 +175,69 @@ fn default_english_limit() -> usize {
     5
 }
 
-/// 内置候选框主题名列表（`pliers-popup` 的 `Theme::by_name` 与之一一对应）
-pub const POPUP_THEMES: &[&str] = &[
-    "dark",
-    "light",
-    "catppuccin-mocha",
-    "catppuccin-latte",
-    "nord",
-    "tokyo-night",
-    "gruvbox-dark",
-];
+/// 内置候选框主题名列表（与 `crate::skin::BUILTIN_THEMES` 一一对应）
+pub const POPUP_THEMES: &[&str] = skin::BUILTIN_THEMES;
 
-/// 候选框主题配置
+/// 候选框主题与皮肤配置
 #[derive(Debug, Clone, Deserialize)]
 pub struct PopupConfig {
-    /// 主题名，默认 `dark`（深灰底 + 橙色高亮）
+    /// 主题名或自定义皮肤名/路径（默认 `dark`）
     #[serde(default = "default_popup_theme")]
     pub theme: String,
+    /// 可选：排列方向覆盖（`horizontal` 横排 | `vertical` 竖排）
+    #[serde(default)]
+    pub layout: Option<PopupLayout>,
+    /// 可选：字体家族名或字体文件路径（覆盖自动查找；优先级低于 PLIERS_FONT）
+    #[serde(default)]
+    pub font: Option<String>,
+    /// 可选：候选字号（逻辑像素，默认 19）
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    /// 可选：序号/页码字号（默认 12）
+    #[serde(default)]
+    pub index_size: Option<f32>,
+    /// 可选：外框圆角（默认 10）
+    #[serde(default)]
+    pub radius: Option<f32>,
+    /// 可选：选中项高亮块圆角（默认 7）
+    #[serde(default)]
+    pub item_radius: Option<f32>,
+    /// 可选：描边粗细（默认 1，0 为无边框）
+    #[serde(default)]
+    pub border_width: Option<f32>,
+    /// 可选：外框内边距（默认 10）
+    #[serde(default)]
+    pub padding: Option<f32>,
+    /// 可选：单个候选左右留白（默认 10）
+    #[serde(default)]
+    pub item_padding: Option<f32>,
+    /// 可选：候选间距（默认 6）
+    #[serde(default)]
+    pub gap: Option<f32>,
+    /// 可选：是否在候选框顶部显示编码栏（竖排推荐开启）
+    #[serde(default)]
+    pub show_preedit: Option<bool>,
+    /// 可选：内联配色覆盖（叠加在 `theme` 之上）
+    #[serde(default)]
+    pub colors: ColorOverrides,
 }
 
 impl Default for PopupConfig {
     fn default() -> Self {
         Self {
             theme: default_popup_theme(),
+            layout: None,
+            font: None,
+            font_size: None,
+            index_size: None,
+            radius: None,
+            item_radius: None,
+            border_width: None,
+            padding: None,
+            item_padding: None,
+            gap: None,
+            show_preedit: None,
+            colors: ColorOverrides::default(),
         }
     }
 }
@@ -275,6 +317,9 @@ pub enum SchemeConfig {
         /// 要不要"整句"候选：库里没有整词时按词拼一句（`nihaoma` → 你好吗）
         #[serde(default = "default_sentence")]
         sentence: bool,
+        /// 可选模糊音规则（如 `["zh=z", "ch=c", "sh=s", "in=ing"]`）
+        #[serde(default)]
+        fuzzy: Vec<String>,
     },
     /// 双拼：两键一个音节
     DoublePinyin {
@@ -294,21 +339,43 @@ pub enum SchemeConfig {
     /// 五笔（以及郑码、仓颉这类"键本身就是码"的码表方案）
     ///
     /// 配置里写 `kind = "wubi"`；郑码/仓颉也走这条，只是把 `name` 换成词库里那套码表的名字。
-    /// 老配置里写的 `kind = "table"` 一样认（alias），但文档里不再这么叫了 ——
-    /// "table" 看不出是五笔
+    /// 老配置里写的 `kind = "table"` 一样认（alias）。
     #[serde(alias = "table")]
     Wubi {
         /// 词库里 `word.scheme` 用哪个名字（导入时 `--table-scheme` 指定的那个）。
         /// 默认就是 "wubi"：`kind = "wubi"` 一行就够
         #[serde(default = "default_wubi_name")]
         name: String,
+        /// 可选自定义编码字符集（默认 a-z）
+        #[serde(default)]
+        alphabet: Option<String>,
+        /// 可选最大码长（例如五笔 4）
+        #[serde(default)]
+        max_code_len: Option<usize>,
+        /// 达到最大码长且唯一候选时自动上屏
+        #[serde(default)]
+        auto_commit: bool,
+        /// 是否前缀补全（默认 true）
+        #[serde(default = "default_true")]
+        prefix_match: bool,
+        /// 可选覆盖码表文件路径（支持 `.db` 或纯文本 `.txt`/`.tsv`）
+        #[serde(default)]
+        dict: Option<String>,
+    },
+    /// 独立自定义输入方案文件（`~/.config/pliers/schemes/<name>.toml` 或任意路径）
+    Custom {
+        /// 方案名（不含 `.toml`）或完整文件路径
+        #[serde(default)]
+        name: String,
     },
 }
 
 impl Default for SchemeConfig {
     fn default() -> Self {
-        // 全拼 + 整句候选（`#[default]` 不能标在带字段的变体上，只好手写）
-        Self::FullPinyin { sentence: true }
+        Self::FullPinyin {
+            sentence: true,
+            fuzzy: Vec::new(),
+        }
     }
 }
 
@@ -413,11 +480,53 @@ impl Config {
         }
     }
 
-    /// **现在这套方案**该开哪个库：码表方案（五笔/郑码/仓颉）开码表库，
-    /// 拼音那几套开拼音词库 —— 两个文件，谁也不拖累谁
+    /// 解析最终候选框皮肤（合并内置主题 + 皮肤文件 + `[popup]` 内联覆盖）
+    pub fn resolve_skin(&self) -> std::result::Result<ResolvedSkin, String> {
+        skin::resolve(&self.popup)
+    }
+
+    /// 需要热监听的所有文件：`config.toml` + 当前自定义皮肤文件 + 当前自定义方案文件（及其纯文本码表）
+    pub fn watched_paths(&self) -> Vec<PathBuf> {
+        let mut paths = vec![config_path()];
+        if let Ok(resolved) = self.resolve_skin()
+            && let Some(skin_path) = resolved.source_path
+        {
+            paths.push(skin_path);
+        }
+        if let SchemeConfig::Custom { name } = &self.scheme
+            && !name.trim().is_empty()
+        {
+            let scheme_path = custom_scheme::scheme_file_path(name);
+            if let Ok((file, path)) = custom_scheme::load(name) {
+                if let Some(dict_path) = file.resolve_dict_path(&path)
+                    && !custom_scheme::is_sqlite_path(&dict_path)
+                {
+                    paths.push(dict_path);
+                }
+                paths.push(path);
+            } else {
+                paths.push(scheme_path);
+            }
+        }
+        paths
+    }
+
+    /// **现在这套方案**该开哪个库：码表方案开码表库，自定义方案按其 `dict` 决定，拼音那几套开拼音词库
     pub fn active_dict_path(&self) -> PathBuf {
         match &self.scheme {
+            SchemeConfig::Wubi { dict: Some(d), .. } if !d.trim().is_empty() => expand(d),
             SchemeConfig::Wubi { .. } => self.wubi_path(),
+            SchemeConfig::Custom { name } => {
+                if let Ok((file, path)) = custom_scheme::load(name) {
+                    if let Some(dict) = file.resolve_dict_path(&path) {
+                        return dict;
+                    }
+                    if file.kind == "table" || file.kind == "wubi" {
+                        return self.wubi_path();
+                    }
+                }
+                self.dict_path()
+            }
             _ => self.dict_path(),
         }
     }
@@ -442,43 +551,49 @@ impl Config {
     pub fn build_scheme(&self, dict: &Dict) -> Result<Box<dyn Scheme>> {
         let syllables = dict.syllables();
         Ok(match &self.scheme {
-            SchemeConfig::FullPinyin { sentence } => {
-                Box::new(FullPinyin::new(syllables, *sentence))
+            SchemeConfig::FullPinyin { sentence, fuzzy } => {
+                let rules = FuzzyRules::parse(fuzzy)?;
+                Box::new(FullPinyin::new(syllables, *sentence).with_fuzzy(rules))
             }
             SchemeConfig::DoublePinyin {
                 layout,
                 keys,
                 sentence,
+            } => build_double_pinyin(layout, keys, *sentence, None, syllables)?,
+            SchemeConfig::Wubi {
+                name,
+                alphabet,
+                max_code_len,
+                auto_commit,
+                prefix_match,
+                dict: custom_dict,
             } => {
-                let base = if layout == "none" {
-                    Layout::empty()
-                } else {
-                    Layout::preset(layout).ok_or_else(|| {
-                        format!("不认识的双拼键位 {layout:?}（可选 natural / flypy / mspy / none）")
-                    })?
-                };
-                let layout = base.with_keys(keys)?;
-                // 键位漏写一个韵母，表现是"有些字怎么打都打不出来"，特别难查 ——
-                // 所以在启动时就把编不出来的音节列出来
-                let missing = layout.missing_finals(syllables);
-                if !missing.is_empty() {
-                    // 只报"缺哪个韵母"，别把三百个音节甩出来
-                    let shown: Vec<&str> = missing.iter().take(12).map(String::as_str).collect();
-                    let more = if missing.len() > shown.len() {
-                        format!(" 等 {} 个", missing.len())
-                    } else {
-                        String::new()
-                    };
-                    return Err(format!(
-                        "这套双拼键位缺韵母：{}{more}（把它们补进 [scheme.keys]，比如 `{} = \"x\"`）",
-                        shown.join(" "),
-                        shown.first().copied().unwrap_or("ao")
-                    )
-                    .into());
+                let mut memory_entries = Vec::new();
+                if let Some(raw) = custom_dict
+                    && !raw.trim().is_empty()
+                {
+                    let p = expand(raw);
+                    if !custom_scheme::is_sqlite_path(&p) {
+                        memory_entries = custom_scheme::load_text_table(&p)?;
+                    }
                 }
-                Box::new(DoublePinyin::new(layout, syllables, *sentence))
+                Box::new(CodeTable::with_options(
+                    name,
+                    TableOptions {
+                        label: Some(name.clone()),
+                        alphabet: alphabet.clone(),
+                        prefix_match: *prefix_match,
+                        max_code_len: *max_code_len,
+                        auto_commit: *auto_commit,
+                        allow_english: false,
+                        memory_entries,
+                    },
+                ))
             }
-            SchemeConfig::Wubi { name } => Box::new(CodeTable::new(name)),
+            SchemeConfig::Custom { name } => {
+                let (file, path) = custom_scheme::load(name)?;
+                build_custom_scheme(&file, &path, name, syllables)?
+            }
         })
     }
 
@@ -501,9 +616,48 @@ impl Config {
 
     /// 打开词库（+ 用户数据）+ 建好方案，一步到位。
     ///
-    /// 开哪个文件由方案决定（[`Config::active_dict_path`]）：拼音开 `pinyin.db`，
-    /// 五笔这类码表开 `wubi.db` —— 库不存在时给的提示也不一样（各自的构建命令不同）
+    /// 纯内联/纯文本自定义方案无需任何 `.db` 文件，直接以内存空库 + `user.db` 启动。
     pub fn build_engine_parts(&self) -> Result<(Dict, Box<dyn Scheme>)> {
+        match &self.scheme {
+            SchemeConfig::Custom { name } => {
+                if name.trim().is_empty() {
+                    return Err("自定义方案缺少名称（请设置 scheme.name，例如 `pliers scheme use <名字>`）".into());
+                }
+                let (file, path) = custom_scheme::load(name)?;
+                if file.is_standalone_table(&path) {
+                    let dict = Dict::open_user_only(&self.user_path())?;
+                    let scheme = build_custom_scheme(&file, &path, name, dict.syllables())?;
+                    return Ok((dict, scheme));
+                }
+                let db_path = match file.resolve_dict_path(&path) {
+                    Some(p) => p,
+                    None if file.kind == "table" || file.kind == "wubi" => self.wubi_path(),
+                    None => self.dict_path(),
+                };
+                if !db_path.exists() {
+                    return Err(format!(
+                        "自定义方案 {:?} 需要的词库不存在：{}\n\
+                         请检查方案文件 {} 里的 `dict` 字段，或先构建/下载对应词库",
+                        file.effective_label(name),
+                        db_path.display(),
+                        path.display()
+                    )
+                    .into());
+                }
+                let dict = Dict::open(&db_path, &self.user_path())?;
+                let scheme = build_custom_scheme(&file, &path, name, dict.syllables())?;
+                return Ok((dict, scheme));
+            }
+            SchemeConfig::Wubi {
+                dict: Some(raw), ..
+            } if !raw.trim().is_empty() && !custom_scheme::is_sqlite_path(&expand(raw)) => {
+                let dict = Dict::open_user_only(&self.user_path())?;
+                let scheme = self.build_scheme(&dict)?;
+                return Ok((dict, scheme));
+            }
+            _ => {}
+        }
+
         let path = self.active_dict_path();
         if !path.exists() {
             return Err(match &self.scheme {
@@ -518,7 +672,7 @@ impl Config {
                 _ => format!(
                     "词库不存在：{}\n\
                      装一份（写配置 + 下载词库）：\n\
-                     \x20 pliers --init\n\
+                     \x20 pliers init\n\
                      也可以用你自己的词表构建：pliers build pinyin\n\
                      （五笔这类码表用的是另一个文件：{}）",
                     path.display(),
@@ -575,7 +729,13 @@ impl Config {
                     .clone()
                     .unwrap_or_else(|| (default_layout(), BTreeMap::new()));
                 self.scheme = match value {
-                    "full-pinyin" => SchemeConfig::FullPinyin { sentence },
+                    "full-pinyin" => SchemeConfig::FullPinyin {
+                        sentence,
+                        fuzzy: match &self.scheme {
+                            SchemeConfig::FullPinyin { fuzzy, .. } => fuzzy.clone(),
+                            _ => Vec::new(),
+                        },
+                    },
                     "double-pinyin" => SchemeConfig::DoublePinyin {
                         layout,
                         keys,
@@ -583,14 +743,28 @@ impl Config {
                     },
                     // 五笔（郑码/仓颉也走这条）。老名字 "table" 一样认
                     "wubi" | "table" | "五笔" => {
-                        // 码表名字：从别的方案切过来先默认 wubi，要改就用 scheme.name
                         let name = match &self.scheme {
-                            SchemeConfig::Wubi { name } => name.clone(),
+                            SchemeConfig::Wubi { name, .. } => name.clone(),
                             _ => default_wubi_name(),
                         };
-                        SchemeConfig::Wubi { name }
+                        SchemeConfig::Wubi {
+                            name,
+                            alphabet: None,
+                            max_code_len: None,
+                            auto_commit: false,
+                            prefix_match: true,
+                            dict: None,
+                        }
                     }
-                    _ => return Err(bad("full-pinyin / double-pinyin / wubi")),
+                    "custom" | "自定义" => {
+                        let name = match &self.scheme {
+                            SchemeConfig::Custom { name } => name.clone(),
+                            SchemeConfig::Wubi { name, .. } => name.clone(),
+                            _ => String::new(),
+                        };
+                        SchemeConfig::Custom { name }
+                    }
+                    _ => return Err(bad("full-pinyin / double-pinyin / wubi / custom")),
                 };
             }
             "scheme.layout" => {
@@ -613,16 +787,36 @@ impl Config {
             "scheme.sentence" => {
                 let flag = parse_bool(value).ok_or_else(|| bad("true / false"))?;
                 match &mut self.scheme {
-                    SchemeConfig::FullPinyin { sentence }
+                    SchemeConfig::FullPinyin { sentence, .. }
                     | SchemeConfig::DoublePinyin { sentence, .. } => *sentence = flag,
-                    SchemeConfig::Wubi { .. } => {
-                        return Err("五笔是「键本身就是码」，没有整句候选".into());
+                    SchemeConfig::Wubi { .. } | SchemeConfig::Custom { .. } => {
+                        return Err("当前方案不在主配置中设置整句候选（自定义方案请在方案文件里改）".into());
                     }
                 }
             }
+            "scheme.fuzzy" => {
+                let list: Vec<String> = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                FuzzyRules::parse(&list)?;
+                match &mut self.scheme {
+                    SchemeConfig::FullPinyin { fuzzy, .. } => *fuzzy = list,
+                    _ => return Err("scheme.fuzzy 只在全拼（kind = \"full-pinyin\"）里生效".into()),
+                }
+            }
             "scheme.name" => match &mut self.scheme {
-                SchemeConfig::Wubi { name } => *name = value.to_string(),
-                _ => return Err("scheme.name 只在五笔（kind = \"wubi\"）里有意义".into()),
+                SchemeConfig::Wubi { name, .. } | SchemeConfig::Custom { name } => {
+                    *name = value.to_string();
+                }
+                _ => {
+                    return Err(
+                        "scheme.name 只在五笔（kind = \"wubi\"）或自定义方案（kind = \"custom\"）里有意义"
+                            .into(),
+                    );
+                }
             },
             "dict.path" => {
                 if value.trim().is_empty() {
@@ -669,11 +863,43 @@ impl Config {
                 };
             }
             "popup.theme" => {
-                let normalized = value.trim().to_ascii_lowercase();
-                if !POPUP_THEMES.contains(&normalized.as_str()) {
-                    return Err(bad(&POPUP_THEMES.join(" / ")));
+                let raw = value.trim();
+                let normalized = raw.to_ascii_lowercase();
+                if POPUP_THEMES.contains(&normalized.as_str()) {
+                    self.popup.theme = normalized;
+                } else if skin::skin_exists(raw) {
+                    // 顺带试解析一遍自定义皮肤，语法错了早拦住
+                    let mut preview = self.popup.clone();
+                    preview.theme = raw.to_string();
+                    skin::resolve(&preview)?;
+                    self.popup.theme = raw.to_string();
+                } else {
+                    return Err(format!(
+                        "{key} 找不到皮肤 {value:?}（内置：{}；自定义皮肤放在 {}）",
+                        POPUP_THEMES.join(" / "),
+                        skin::skins_dir().display()
+                    ));
                 }
-                self.popup.theme = normalized;
+            }
+            "popup.layout" => {
+                self.popup.layout = Some(PopupLayout::parse(value)?);
+            }
+            "popup.font" => {
+                let trimmed = value.trim();
+                self.popup.font = (!trimmed.is_empty()).then(|| trimmed.to_string());
+            }
+            "popup.font_size" => {
+                let size: f32 = value
+                    .parse()
+                    .map_err(|_| bad("10–48 之间的数字（逻辑像素）"))?;
+                if !(10.0..=48.0).contains(&size) {
+                    return Err(bad("10–48 之间的数字（逻辑像素）"));
+                }
+                self.popup.font_size = Some(size);
+            }
+            "popup.show_preedit" => {
+                self.popup.show_preedit =
+                    Some(parse_bool(value).ok_or_else(|| bad("true / false"))?);
             }
             "engine.toggle_keys" => {
                 let keys: Vec<String> = value
@@ -739,11 +965,112 @@ impl Config {
     /// 现在这套方案要不要整句候选（换 kind 时把它带过去）
     fn sentence(&self) -> bool {
         match &self.scheme {
-            SchemeConfig::FullPinyin { sentence } | SchemeConfig::DoublePinyin { sentence, .. } => {
-                *sentence
-            }
-            SchemeConfig::Wubi { .. } => false,
+            SchemeConfig::FullPinyin { sentence, .. }
+            | SchemeConfig::DoublePinyin { sentence, .. } => *sentence,
+            SchemeConfig::Wubi { .. } | SchemeConfig::Custom { .. } => false,
         }
+    }
+}
+
+/// 组装双拼方案并检查韵母完整性
+fn build_double_pinyin(
+    layout: &str,
+    keys: &BTreeMap<String, String>,
+    sentence: bool,
+    label: Option<String>,
+    syllables: &[String],
+) -> Result<Box<dyn Scheme>> {
+    let base = if layout == "none" {
+        Layout::empty()
+    } else {
+        Layout::preset(layout).ok_or_else(|| {
+            format!("不认识的双拼键位 {layout:?}（可选 natural / flypy / mspy / none）")
+        })?
+    };
+    let layout = base.with_keys(keys)?;
+    let missing = layout.missing_finals(syllables);
+    if !missing.is_empty() {
+        let shown: Vec<&str> = missing.iter().take(12).map(String::as_str).collect();
+        let more = if missing.len() > shown.len() {
+            format!(" 等 {} 个", missing.len())
+        } else {
+            String::new()
+        };
+        return Err(format!(
+            "这套双拼键位缺韵母：{}{more}（把它们补进 [scheme.keys] 或方案文件的 [keys]，比如 `{} = \"x\"`）",
+            shown.join(" "),
+            shown.first().copied().unwrap_or("ao")
+        )
+        .into());
+    }
+    let mut dp = DoublePinyin::new(layout, syllables, sentence);
+    if let Some(label) = label {
+        dp = dp.with_label(label);
+    }
+    Ok(Box::new(dp))
+}
+
+/// 从自定义方案文件构造对应的 `Scheme` 实现
+fn build_custom_scheme(
+    file: &CustomSchemeFile,
+    path: &Path,
+    fallback_name: &str,
+    syllables: &[String],
+) -> Result<Box<dyn Scheme>> {
+    let label = file.effective_label(fallback_name);
+    match file.kind.trim().to_ascii_lowercase().as_str() {
+        "table" | "wubi" => {
+            let table_name = file
+                .table_scheme
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| file.effective_name(fallback_name));
+            let mut memory_entries: Vec<(String, String, i64)> = Vec::new();
+            // 1. 方案文件里直接内联的 [entries]
+            for (code, words) in &file.entries {
+                for (rank, word) in words.iter().enumerate() {
+                    let weight = (2_000_000i64 - rank as i64 * 1000).max(1);
+                    memory_entries.push((code.clone(), word.clone(), weight));
+                }
+            }
+            // 2. 若 dict 指向纯文本码表（非 .db），直接读进内存
+            if let Some(dict_path) = file.resolve_dict_path(path)
+                && !custom_scheme::is_sqlite_path(&dict_path)
+            {
+                memory_entries.extend(custom_scheme::load_text_table(&dict_path)?);
+            }
+            Ok(Box::new(CodeTable::with_options(
+                &table_name,
+                TableOptions {
+                    label: Some(label),
+                    alphabet: file.alphabet.clone(),
+                    prefix_match: file.prefix_match,
+                    max_code_len: file.max_code_len,
+                    auto_commit: file.auto_commit,
+                    allow_english: file.allow_english,
+                    memory_entries,
+                },
+            )))
+        }
+        "double-pinyin" => {
+            let layout = file.layout.as_deref().unwrap_or("natural");
+            build_double_pinyin(layout, &file.keys, file.sentence, Some(label), syllables)
+        }
+        "full-pinyin" => {
+            let rules = FuzzyRules::parse(&file.fuzzy)?;
+            Ok(Box::new(
+                FullPinyin::new(syllables, file.sentence)
+                    .with_fuzzy(rules)
+                    .with_label(label),
+            ))
+        }
+        other => Err(format!(
+            "自定义方案 {} 的 kind = {other:?} 不受支持（可选：table | double-pinyin | full-pinyin）",
+            path.display()
+        )
+        .into()),
     }
 }
 
@@ -816,10 +1143,14 @@ pub fn config_is_read_only(path: &Path) -> bool {
     meta.file_type().is_symlink() || meta.permissions().readonly()
 }
 
-/// 值按配置项的类型写：数字写成整数、开关写成 true/false、切换键写成数组，别的都是字符串
+/// 值按配置项的类型写：数字写成整数/浮点、开关写成 true/false、数组写数组，别的都是字符串
 fn toml_value(key: &str, value: &str) -> toml_edit::Item {
     match key {
         "dict.max_candidates" | "dict.pool_size" | "english.limit" => match value.parse::<i64>() {
+            Ok(number) => toml_edit::value(number),
+            Err(_) => toml_edit::value(value),
+        },
+        "popup.font_size" => match value.parse::<f64>() {
             Ok(number) => toml_edit::value(number),
             Err(_) => toml_edit::value(value),
         },
@@ -827,17 +1158,22 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.indicator"
         | "engine.chinese_punctuation"
         | "engine.predict"
-        | "english.enabled" => match parse_bool(value) {
+        | "english.enabled"
+        | "popup.show_preedit" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),
             None => toml_edit::value(value),
         },
-        "engine.toggle_keys" => {
+        "engine.toggle_keys" | "scheme.fuzzy" => {
             let mut array = toml_edit::Array::new();
             for key in value.split(',').map(str::trim).filter(|k| !k.is_empty()) {
                 array.push(key);
             }
             toml_edit::value(array)
         }
+        "popup.layout" => match PopupLayout::parse(value) {
+            Ok(layout) => toml_edit::value(layout.as_str()),
+            Err(_) => toml_edit::value(value),
+        },
         _ => toml_edit::value(value),
     }
 }
@@ -916,7 +1252,10 @@ mod tests {
         config.set("scheme.kind", "full-pinyin").unwrap();
         assert!(matches!(
             config.scheme,
-            SchemeConfig::FullPinyin { sentence: false }
+            SchemeConfig::FullPinyin {
+                sentence: false,
+                ..
+            }
         ));
         config.set("scheme.kind", "double-pinyin").unwrap();
         assert!(matches!(
@@ -1140,9 +1479,9 @@ mod tests {
         let mut config = Config::default();
         assert!(config.set("scheme.name", "wubi").is_err(), "全拼没有码表名");
         config.set("scheme.kind", "wubi").unwrap();
-        assert!(matches!(&config.scheme, SchemeConfig::Wubi { name } if name == "wubi"));
+        assert!(matches!(&config.scheme, SchemeConfig::Wubi { name, .. } if name == "wubi"));
         config.set("scheme.name", "cangjie").unwrap();
-        assert!(matches!(&config.scheme, SchemeConfig::Wubi { name } if name == "cangjie"));
+        assert!(matches!(&config.scheme, SchemeConfig::Wubi { name, .. } if name == "cangjie"));
         assert!(
             config.set("scheme.layout", "flypy").is_err(),
             "码表没有键位"
@@ -1317,7 +1656,7 @@ mod tests {
     fn 能配五笔码表() {
         let config = Config::parse("[scheme]\nkind = \"table\"\nname = \"wubi\"\n").unwrap();
         match &config.scheme {
-            SchemeConfig::Wubi { name } => assert_eq!(name, "wubi"),
+            SchemeConfig::Wubi { name, .. } => assert_eq!(name, "wubi"),
             other => panic!("{other:?}"),
         }
     }
@@ -1397,6 +1736,53 @@ mod tests {
         write_setting(&path, "popup.theme", "gruvbox-dark").unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert_eq!(Config::parse(&text).unwrap().popup.theme, "gruvbox-dark");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 自定义内联方案免词库运行且支持满码自动上屏() {
+        let dir = std::env::temp_dir().join(format!("pliers-custom-ime-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let scheme_file = dir.join("sym.toml");
+        std::fs::write(
+            &scheme_file,
+            r#"
+name = "sym"
+label = "快捷符号"
+kind = "table"
+max_code_len = 2
+auto_commit = true
+
+[entries]
+ok = ["✓"]
+no = ["✗"]
+"#,
+        )
+        .unwrap();
+
+        let mut config = Config::default();
+        config.dict.user_path = dir.join("user.db").display().to_string();
+        config.scheme = SchemeConfig::Custom {
+            name: scheme_file.display().to_string(),
+        };
+        let mut engine = crate::Engine::from_config(&config).unwrap();
+        assert_eq!(engine.scheme_label(), "快捷符号");
+
+        let press = |ch: char| crate::KeyInput {
+            keycode: ch as u32,
+            keysym: ch as u32,
+            pressed: true,
+            shortcut: false,
+            ctrl: false,
+            active: true,
+        };
+        let first = engine.on_key(press('o'));
+        assert!(matches!(first, crate::Action::UpdatePreedit(ref p) if p.candidates == ["✓"]));
+        // 第 2 码达到 max_code_len 且候选唯一，应自动上屏「✓」
+        let second = engine.on_key(press('k'));
+        assert_eq!(second, crate::Action::Commit("✓".to_string()));
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

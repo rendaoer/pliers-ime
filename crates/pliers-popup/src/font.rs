@@ -88,7 +88,13 @@ pub struct Font {
 
 impl Font {
     /// 找一套有中文的字体：先看 `PLIERS_FONT` 环境变量，再问系统
+    #[cfg(test)]
     pub fn load() -> Option<Font> {
+        Self::load_with(None)
+    }
+
+    /// 找一套有中文的字体：`PLIERS_FONT` 环境变量 > `custom`（文件路径或字体家族名）> 系统自动查找
+    pub fn load_with(custom: Option<&str>) -> Option<Font> {
         if let Some(path) = std::env::var_os("PLIERS_FONT") {
             let name = format!("{path:?}（PLIERS_FONT 指定）");
             match std::fs::read(Path::new(&path))
@@ -100,12 +106,40 @@ impl Font {
             }
         }
 
+        // 皮肤或配置里直接给了字体文件路径
+        let custom_family = if let Some(spec) = custom.map(str::trim).filter(|s| !s.is_empty()) {
+            let expanded = pliers_engine::config::expand(spec);
+            if expanded.is_file() {
+                let name = format!("{}（皮肤指定）", expanded.display());
+                if let Some(font) = std::fs::read(&expanded)
+                    .ok()
+                    .and_then(|data| Font::from_data(data, 0, name))
+                {
+                    return Some(font);
+                }
+                eprintln!("pliers: 读不出指定字体 {}，改用系统字体", expanded.display());
+                None
+            } else {
+                Some(spec)
+            }
+        } else {
+            None
+        };
+
         let mut db = fontdb::Database::new();
         db.load_system_fonts();
         // fontdb 不认识 NixOS 的字体目录（它们不在 /usr/share/fonts，只在 fontconfig
         // 的配置里写着）。把 fontconfig 说过的目录补扫一遍，不然候选框会是空框
         for dir in extra_font_dirs() {
             db.load_fonts_dir(&dir);
+        }
+
+        // 0. 皮肤/配置里按家族名指定的字体
+        if let Some(family) = custom_family
+            && let Some(id) = best_face_for(&db, family)
+            && let Some(font) = load_face(&db, id)
+        {
+            return Some(font);
         }
 
         // 1. 按喜欢的家族逐个试，**要求真能画出「你」**

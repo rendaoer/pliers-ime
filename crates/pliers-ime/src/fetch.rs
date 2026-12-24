@@ -1,50 +1,23 @@
-//! `pliers fetch ...` / `pliers update`：从 GitHub Release 把**预构建的字典**拿下来。
-//!
-//! **字典（dict）是个总概念**，按方案分成几块，一个库一个文件、各有各的资产：
-//!
-//! | 种类 | 资产 | 落到哪 | 是什么 |
-//! | --- | --- | --- | --- |
-//! | `pinyin` | `pinyin.db.zst`（27 MB） | `~/.local/share/pliers/pinyin.db` | 拼音词库 + 音节表 |
-//! | `english` | `english.db.zst`（约 500 KB） | `~/.local/share/pliers/english.db` | 英文候选词表 |
-//!
-//! ```text
-//! pliers fetch pinyin      # 只更新拼音词库
-//! pliers fetch english     # 只更新英文词表
-//! pliers fetch all         # 两个预构建的都要
-//! pliers update            # 哪个不是最新的就更新哪个（先比 Release 上的 sha256，一样就跳过）
-//! ```
-//!
-//! 码表（五笔/郑码/仓颉）**没有资产**：各家的码不一样、许可也各不相同，得用自己那份
-//! `pliers build wubi <码表.txt>` 建到它自己的 `wubi.db` 里（见 docs/dictionary.md）。
-//!
-//! "是不是最新的"靠 Release 上那个 `<资产>.sha256`（构建时算的压缩包指纹）+ 本地一份小抄
-//!（`<文件>.asset-sha256`，装的时候写下来）。比不了（比如 sha256sum 没装、marker 是老版本
-//! 装的）就老老实实下载 —— 那是安全的方向。
+//! `pliers fetch ...` / `pliers update [种类]`：从 GitHub Release 下载预构建词库。
 
 use std::path::{Path, PathBuf};
 
 use pliers_engine::Config;
 
-use crate::args::{has, kind, value_of};
+use crate::args::{FlagSpec, Parsed};
+use crate::{help, ui, wizard};
 
 /// 一个可以从 Release 拿的资产
 #[derive(Debug)]
 struct Asset {
-    /// 命令里怎么写：`pliers fetch pinyin`
     name: &'static str,
-    /// 人看的名字
     label: &'static str,
-    /// 下载地址（`latest/download/` 永远指向最新那个 Release）
     url: &'static str,
-    /// 想换源就用这个环境变量
     url_env: &'static str,
-    /// 换源的环境变量的老名字（改过名的还认，见 `env_url`）
     url_env_legacy: Option<&'static str>,
-    /// 安装到哪
     dest: fn(&Config) -> PathBuf,
 }
 
-/// 两个资产。加第三个（比如码表）就往这儿加一行
 const ASSETS: &[Asset] = &[
     Asset {
         name: "pinyin",
@@ -64,23 +37,14 @@ const ASSETS: &[Asset] = &[
     },
 ];
 
-/// 国内常用的 GitHub 加速前缀：直连 GitHub 下不动时自动兜底，
-/// 也可以用 `--mirror ghproxy` / `PLIERS_MIRROR=ghproxy` 主动挑一个。
-///
-/// 走的还是 Release 上同一个文件：下完会用旁边的 `.sha256` 校验，
-/// 镜像转发的东西对不上就不装
 const MIRRORS: &[(&str, &str)] = &[
     ("gh-proxy", "https://gh-proxy.com/"),
     ("ghproxy", "https://ghproxy.net/"),
 ];
 
-/// 用不用镜像、用哪个
 enum Mirror {
-    /// 直连优先，失败再试内置的几个
     Auto,
-    /// 只用官方地址
     Official,
-    /// 这个前缀优先（用户点名要的），官方地址留作最后兜底
     Prefix(String),
 }
 
@@ -110,9 +74,7 @@ fn parse_mirror(value: Option<&str>) -> Result<Mirror, String> {
     }
 }
 
-/// 这个资产要按什么顺序试哪些地址
 fn candidate_urls(asset: &Asset, explicit: Option<&str>, mirror: &Mirror) -> Vec<String> {
-    // `--url` / 环境变量是用户明确指定的：只试它，不偷偷换
     if let Some(url) = explicit {
         return vec![url.to_string()];
     }
@@ -132,21 +94,15 @@ fn candidate_urls(asset: &Asset, explicit: Option<&str>, mirror: &Mirror) -> Vec
     }
 }
 
-/// `pliers fetch <pinyin|english|all> [--url 地址] [--force]`
-///
-/// 想拿的那几种（什么都不写跟 `all` 一样）。不认识的名字报错里列出能用的
 fn targets(what: &str) -> Result<Vec<&'static Asset>, String> {
     Ok(match what {
         "pinyin" => vec![&ASSETS[0]],
         "english" => vec![&ASSETS[1]],
-        // 「整套字典」
         "" | "all" => ASSETS.iter().collect(),
-        // `dict` 是**总概念**（一套字典按方案分成几块），不是种类 ——
-        // 别再让它变成"整套"的第二种写法
         "dict" => {
             return Err(
                 "`dict` 是总概念（一套字典里按方案分 pinyin / english），不是种类 ——\n\
-                        \x20     整套下载写 all：pliers fetch all"
+                 \x20     整套下载写 all：pliers fetch all"
                     .to_string(),
             );
         }
@@ -160,8 +116,11 @@ fn targets(what: &str) -> Result<Vec<&'static Asset>, String> {
             );
         }
         other => {
+            let guess = ui::suggest(other, &["pinyin", "english", "all"], 2)
+                .map(|s| format!("，你是不是想输 `{s}`"))
+                .unwrap_or_default();
             return Err(format!(
-                "不认识的种类 {other:?}（fetch 收这些）：\n\
+                "不认识的种类 {other:?}{guess}（fetch 收这些）：\n\
                  \x20     pinyin   拼音词库（pinyin.db，27 MB）\n\
                  \x20     english  英文词表（english.db，约 500 KB）\n\
                  \x20     all      两个预构建的都要（也可以不写）\n\
@@ -172,22 +131,47 @@ fn targets(what: &str) -> Result<Vec<&'static Asset>, String> {
     })
 }
 
-/// `pliers fetch ...`
+/// `pliers fetch [pinyin|english|all] [--force] [--mirror ...] [--url ...]`
 pub fn command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let url = value_of(args, "--url");
-    let force = has(args, "--force");
-    let mirror_arg = value_of(args, "--mirror").or_else(|| std::env::var("PLIERS_MIRROR").ok());
+    const SPECS: &[FlagSpec] = &[
+        FlagSpec::switch("force", Some('f')),
+        FlagSpec::value("url", Some('u')),
+        FlagSpec::value("mirror", Some('m')),
+    ];
+    let parsed = Parsed::parse(args, SPECS, "fetch")?;
+    if parsed.help {
+        print!("{}", help::subcommand("fetch"));
+        return Ok(());
+    }
+    parsed.ensure_max_positional(1, "fetch")?;
+
+    let mut kind = parsed.kind().to_string();
+    if kind.is_empty() && wizard::interactive() && parsed.value("url").is_none() {
+        let options = [
+            ("pinyin", "拼音词库（27 MB）"),
+            ("english", "英文词表（约 500 KB）"),
+            ("all", "两个都要"),
+        ];
+        let index = wizard::choose("下载哪一种？", &options, 2)?.ok_or_else(wizard::cancelled)?;
+        kind = options[index].0.to_string();
+    }
+
+    let url = parsed.value("url").map(str::to_string);
+    let force = parsed.has("force");
+    let mirror_arg = parsed
+        .value("mirror")
+        .map(str::to_string)
+        .or_else(|| std::env::var("PLIERS_MIRROR").ok());
     let mirror = parse_mirror(mirror_arg.as_deref())?;
-    let assets = targets(kind(args))?;
+    let assets = targets(&kind)?;
     if url.is_some() && assets.len() > 1 {
         return Err(
             "`--url` 一次只能配一个种类（两个资产的地址本来就不一样）：\n\
-                    \x20     pliers fetch pinyin --url 地址\n\
-                    \x20     pliers fetch english --url 地址"
+             \x20     pliers fetch pinyin --url 地址\n\
+             \x20     pliers fetch english --url 地址"
                 .into(),
         );
     }
-    // `--url` 只对单个资产有意义（两个资产地址不一样）
     let config = Config::load()?;
     let mut failed = false;
     for asset in assets {
@@ -205,9 +189,7 @@ pub fn command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 装某一个种类（`pliers --init` 这类调用方用）。
-///
-/// `url` 不给就按环境变量 / 内置地址；`mirror` 是 `--mirror` 的值（None = 读环境变量）
+/// 装某一个种类（`pliers init` / `doctor` 等调用方用）
 pub fn install(
     name: &str,
     url: Option<&str>,
@@ -227,15 +209,30 @@ pub fn install(
     fetch_one(asset, url.as_deref(), &mirror, &config, force)
 }
 
-/// `pliers update [--force]`：两个都更新到最新，已经一样的不重复下载
+/// `pliers update [pinyin|english|all] [--force] [--mirror ...]`
 pub fn update(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let force = has(args, "--force");
-    let mirror_arg = value_of(args, "--mirror").or_else(|| std::env::var("PLIERS_MIRROR").ok());
+    const SPECS: &[FlagSpec] = &[
+        FlagSpec::switch("force", Some('f')),
+        FlagSpec::value("mirror", Some('m')),
+    ];
+    let parsed = Parsed::parse(args, SPECS, "update")?;
+    if parsed.help {
+        print!("{}", help::subcommand("update"));
+        return Ok(());
+    }
+    parsed.ensure_max_positional(1, "update")?;
+
+    let force = parsed.has("force");
+    let mirror_arg = parsed
+        .value("mirror")
+        .map(str::to_string)
+        .or_else(|| std::env::var("PLIERS_MIRROR").ok());
     let mirror = parse_mirror(mirror_arg.as_deref())?;
+    let assets = targets(parsed.kind())?;
     let config = Config::load()?;
     println!("看看 Release 上是什么版本…");
     let mut changed = 0;
-    for asset in ASSETS {
+    for asset in assets {
         let dest = (asset.dest)(&config);
         let explicit = env_url(asset);
         let urls = candidate_urls(asset, explicit.as_deref(), &mirror);
@@ -267,8 +264,6 @@ pub fn update(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// 用户明确指定的地址（`PLIERS_PINYIN_URL` / `PLIERS_ENGLISH_URL` 或老名字）。
-/// 没设就是 None —— 由 [`candidate_urls`] 决定官方 + 镜像的顺序
 fn env_url(asset: &Asset) -> Option<String> {
     std::env::var(asset.url_env).ok().or_else(|| {
         asset
@@ -277,11 +272,6 @@ fn env_url(asset: &Asset) -> Option<String> {
     })
 }
 
-/// 下载一个资产。
-///
-/// `explicit` 是用户明确指定的地址；`mirror` 决定直连/镜像的尝试顺序；
-/// `force = false` 时本地已经有就不动。下载完用 Release 上的 `.sha256` 校验，
-/// 一个源不行就自动换下一个
 fn fetch_one(
     asset: &Asset,
     explicit: Option<&str>,
@@ -301,7 +291,6 @@ fn fetch_one(
     if urls.len() > 1 && asset.name == "pinyin" {
         println!("  （直连慢会自动换镜像；想直接走镜像加 --mirror ghproxy，断了重跑会接着下）");
     }
-    // 指纹先拿：拿不到就退化成"不校验"，但会一直试着从别的源拿
     let sha = remote_sha_any(&urls);
     if sha.is_none() && urls.iter().any(|url| url.starts_with("http")) {
         eprintln!("pliers: 拿不到 Release 上的 .sha256，这次没法校验下载内容");
@@ -323,7 +312,6 @@ fn fetch_one(
                 return Ok(());
             }
             Err(e) => {
-                // 只报第一行：后面的"怎么办"等所有源都失败了再统一给
                 let first = e.lines().next().unwrap_or("下载失败");
                 if urls.len() > 1 {
                     println!("  这个源不行：{first}");
@@ -348,35 +336,28 @@ fn fetch_one(
     .into())
 }
 
-/// 本地这份是不是就是 Release 上那个版本（比 sha256 小抄）
 fn is_current(dest: &Path, remote: &str) -> bool {
     matches!(read_marker(dest), Some(local) if local.trim() == remote.trim())
 }
 
-/// 按顺序从这些候选地址里拿第一个能拿到的 `.sha256`（构建时算的压缩包指纹）。
-/// 拿不到就算了 —— 调用方会当成"不知道，直接下载"
 fn remote_sha_any(urls: &[String]) -> Option<String> {
     urls.iter().find_map(|url| remote_sha_of(url))
 }
 
 fn remote_sha_of(url: &str) -> Option<String> {
     let tmp = std::env::temp_dir().join(format!("pliers-sha-{}", std::process::id()));
-    // 安静地拿：这是个一百来字节的小文件，也画进度条的话终端上会看着像
-    // "下个词库出现两条进度"（第一条是指纹、第二条才是词库本体）
     pliers_engine::fetch::download_quiet(&format!("{url}.sha256"), &tmp).ok()?;
     let text = std::fs::read_to_string(&tmp).ok()?;
     let _ = std::fs::remove_file(&tmp);
     parse_sha(&text)
 }
 
-/// `sha256sum` 输出的第一列（`<hash>  <文件名>`；只有哈希也认）
 fn parse_sha(text: &str) -> Option<String> {
     let line = text.lines().next()?.trim();
     let sha = line.split_whitespace().next()?.trim();
     (!sha.is_empty()).then(|| sha.to_string())
 }
 
-/// 装完之后记一笔"我这份是从哪个资产来的"（下次 `pliers update` 靠它跳过白下载）
 fn marker_path(dest: &Path) -> PathBuf {
     PathBuf::from(format!("{}.asset-sha256", dest.display()))
 }
@@ -389,16 +370,10 @@ fn read_marker(dest: &Path) -> Option<String> {
     std::fs::read_to_string(marker_path(dest)).ok()
 }
 
-/// 文件多大（人看的）
 fn describe(path: &Path) -> String {
-    match std::fs::metadata(path) {
-        Ok(meta) if meta.len() >= 1024 * 1024 => format!("{} MB", meta.len() / 1024 / 1024),
-        Ok(meta) => format!("{} KB", meta.len().max(1024) / 1024),
-        Err(_) => "？".to_string(),
-    }
+    ui::size(path).unwrap_or_else(|| "？".to_string())
 }
 
-/// 指纹只显示前 12 位（够认人了）
 fn short(sha: &str) -> String {
     sha.chars().take(12).collect()
 }
@@ -409,14 +384,12 @@ mod tests {
 
     #[test]
     fn 认得出_sha256_文件的两种写法() {
-        // sha256sum 的输出：`<hash>  <文件名>`
         assert_eq!(
             parse_sha(
                 "0bd9c79a8a617a69986076979ca33407898486a8aeca077953bf70fa056da1cf  pinyin.db.zst\n"
             ),
             Some("0bd9c79a8a617a69986076979ca33407898486a8aeca077953bf70fa056da1cf".to_string())
         );
-        // 只有哈希也认
         assert_eq!(parse_sha("abc123\n"), Some("abc123".to_string()));
         assert_eq!(parse_sha(""), None);
     }
@@ -437,21 +410,16 @@ mod tests {
         assert_eq!(ASSETS.len(), 2);
         assert_eq!(ASSETS[0].name, "pinyin");
         assert_eq!(ASSETS[1].name, "english");
-        // 单个种类
         assert_eq!(targets("pinyin").unwrap().len(), 1);
         assert_eq!(targets("english").unwrap().len(), 1);
-        // 整套字典：all / 不写都一样
         for what in ["", "all"] {
             assert_eq!(targets(what).unwrap().len(), 2, "{what:?}");
         }
-        // `dict` 是总概念，不是"整套"的另一种写法 —— 要把它指回 all
         let message = targets("dict").unwrap_err();
         assert!(message.contains("pliers fetch all"), "{message}");
-        // 码表：没有资产可下，要说清楚该怎么办（自己的码表 → 自己的库）
         let message = targets("wubi").unwrap_err();
         assert!(message.contains("pliers build wubi"), "{message}");
         assert!(message.contains("wubi.db"), "{message}");
-        // 不认识的名字要把能用的列出来
         let message = targets("pinying").unwrap_err();
         assert!(message.contains("pinyin"), "{message}");
         assert!(message.contains("english"), "{message}");
@@ -473,7 +441,6 @@ mod tests {
             panic!("点名的镜像该是 Prefix");
         };
         assert_eq!(prefix, "https://ghproxy.net/");
-        // 自己的加速前缀：没写结尾的 / 就补上
         let Mirror::Prefix(prefix) = parse_mirror(Some("https://my.mirror")).unwrap() else {
             panic!("自定义前缀该是 Prefix");
         };
@@ -487,10 +454,8 @@ mod tests {
         assert_eq!(urls[0], ASSETS[0].url);
         assert!(urls.len() > 1, "默认要带镜像兜底");
         assert!(urls[1].starts_with("https://gh-proxy.com/"), "{urls:?}");
-        // 用户明确给了地址：只试它，不偷偷换
         let urls = candidate_urls(&ASSETS[0], Some("file:///tmp/a.db"), &Mirror::Auto);
         assert_eq!(urls, vec!["file:///tmp/a.db".to_string()]);
-        // 点名的镜像排最前，官方留作最后兜底
         let urls = candidate_urls(
             &ASSETS[0],
             None,
@@ -498,7 +463,6 @@ mod tests {
         );
         assert_eq!(urls[0], format!("https://my.mirror/{}", ASSETS[0].url));
         assert_eq!(urls[1], ASSETS[0].url);
-        // 只要官方
         let urls = candidate_urls(&ASSETS[1], None, &Mirror::Official);
         assert_eq!(urls, vec![ASSETS[1].url.to_string()]);
     }

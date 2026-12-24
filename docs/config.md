@@ -1,6 +1,6 @@
 # 配置：TOML 文件 + 运行中改动
 
-[← README](../README.md) · 相关：[使用](usage.md) · [词库](dictionary.md)
+[← README](../README.md) · 相关：[自定义教程](customize.md) · [使用](usage.md) · [词库](dictionary.md)
 
 行为全在配置文件里 —— 换方案、换词库、改候选个数、改切换键都不用动代码。
 
@@ -10,7 +10,7 @@
 没有这个文件就用内置默认值（全拼）。想要一份带注释的模板：
 
 ```bash
-pliers --init-config        # 写到 ~/.config/pliers/config.toml，已存在就不覆盖（--force 强制）
+pliers config init          # 写到 ~/.config/pliers/config.toml，已存在就不覆盖（--force 强制）
 ```
 
 模板本身也躺在仓库里：`crates/pliers-engine/config.example.toml`（`--init-config` 写的就是它，
@@ -100,6 +100,22 @@ sentence = true           # 想要"只出词库里真有的词"就设 false
 
 做法和局限见[实现](internals.md#整句候选)。
 
+### 自定义输入法（`pliers scheme`）
+
+除了内置全拼（支持 `fuzzy = ["zh=z", "in=ing"]` 模糊音）、双拼、五笔外，还可以在 `~/.config/pliers/schemes/<name>.toml` 定义自己的输入法：
+
+```bash
+pliers scheme create latex --kind table           # 自定义码表/符号/短语（支持内联 entries 或纯文本 .txt）
+pliers scheme create ziguang --kind double-pinyin # 自定义双拼键位
+pliers scheme create southern --kind full-pinyin  # 带模糊音的全拼
+pliers scheme list                                # 查看全部内置与自定义方案
+pliers scheme validate latex                      # 校验方案语法与词库
+pliers lookup alpha -s latex                      # 直接在命令行试打
+pliers scheme use latex                           # 启用并热重载（加 --temp 仅改内存）
+```
+
+码表方案还支持自定义 `alphabet`（编码字符集）、`max_code_len` + `auto_commit = true`（满码唯一候选自动上屏）以及纯文本/内联 `[entries]` 零数据库运行。保存自定义方案文件后，运行中的实例会在 1 秒内自动热更新。完整从零制作教程见 **[docs/customize.md](customize.md)**。
+
 ## 词典与候选数量
 
 ```toml
@@ -181,37 +197,53 @@ menu = "grouped"          # grouped（分组子菜单，好看）| flat（一层
 pliers config set tray.menu flat      # 写进配置文件，跑着的实例会自己重读
 ```
 
-## 候选框主题
+## 候选框皮肤与外观（`pliers skin`）
 
-内置 7 套配色主题，默认是 `dark`（深灰底 + 橙色高亮）：
+内置 7 套配色主题（`dark` / `light` / `catppuccin-mocha` / `catppuccin-latte` / `nord` / `tokyo-night` / `gruvbox-dark`），同时支持**自定义皮肤文件**（`~/.config/pliers/skins/<name>.toml`）与 `config.toml` 内联覆盖（配色、横/竖排布局、字号、字体、圆角、描边、框内编码栏）：
+
+```bash
+pliers skin list                                          # 列出所有内置与自定义皮肤
+pliers skin create neon --from tokyo-night --layout vertical
+pliers skin edit neon                                     # 保存后 1 秒内热更新
+pliers skin use neon                                      # 启用并热重载（--temp 仅临时预览）
+pliers skin show neon                                     # 查看皮肤解析后的完整配色与尺寸
+```
+
+也可以直接在 `config.toml` 的 `[popup]` / `[popup.colors]` 中覆盖：
 
 ```toml
 [popup]
-theme = "dark"   # dark | light | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark
+theme = "catppuccin-mocha"   # 或自定义皮肤名 / 文件路径
+layout = "vertical"          # horizontal（横排）| vertical（竖排）
+show_preedit = true          # 框内顶部显示编码
+font = "Noto Sans CJK SC"    # 字体家族名或字体文件路径
+font_size = 19.0
+radius = 12.0
+
+[popup.colors]
+bg = "#1e1e2ef2"
+sel_bg = "#cba6f7"
+sel_fg = "#1e1e2e"
 ```
 
-纯界面项，切换时不会重建引擎或重开词库，实时生效：
-
-```bash
-pliers set popup.theme nord           # 临时预览，重启后恢复
-pliers config set popup.theme nord    # 写入配置文件并自动热更新
-```
+更多自定义皮肤实战（竖排、透明色、Nix 声明式配置与全部字段说明）见 **[docs/customize.md](customize.md#一自定义皮肤)**。
 
 ## 跑着的时候改配置（不用重启）
 
 输入法起来之后会在 `$XDG_RUNTIME_DIR/pliers.sock` 上听命令，另开一个终端就能问它、改它：
 
 ```bash
-pliers status                             # 实例现状 + 两种字典（给个种类就只看那一块）
-pliers set                                # 交互模式：上下选着改（最省事）
-pliers set scheme.kind double-pinyin      # 只改**正在跑的实例**（重启就回去了）
-pliers config set scheme.layout flypy      # 改**配置文件**（保留注释，跑着的实例自动重读）
-pliers config set                         # 交互模式，改的也是配置文件
-pliers config show | edit                 # 看内容 / 用 $EDITOR 打开（路径看 pliers path config）
+pliers status [--json]                    # 实例现状 + 词库（给个种类就只看那一块）
+pliers config                             # 交互模式：上下选着改配置文件（支持 `/` 搜索过滤）
+pliers config list [--json]               # 分组列出全部 20 项可配置项及当前值
+pliers config get <项> [--json]           # 读取单项配置值
+pliers config set <项> [值]               # 写配置文件（保留注释并热重载；缺值弹选择器，-t 仅改内存）
+pliers config show | edit | init          # 查看内容 / $VISUAL|$EDITOR 打开 / 生成模板
+pliers set [项] [值]                      # 只改正在跑的实例内存（-s/--save 同步写回文件）
 pliers reload                             # 手动让它重读一遍配置文件
-pliers mode                               # 只打印「中」/「英」（状态栏、脚本用）
-pliers mode chinese|english               # 直接定模式（托盘右键菜单也走这条）
-pliers toggle                             # 切一下中英文（跟 Ctrl+空格 一样）
+pliers mode [chinese|english] [--quiet]   # 打印「中」/「英」或直接定模式（状态栏、脚本用）
+pliers toggle [--quiet]                   # 切一下中英文（跟 Ctrl+空格 一样）
+pliers lookup <输入>                      # 不启输入法直接命令行试打，看候选与耗时
 ```
 
 **`set` 和 `config set` 是两条路**，想清楚再敲：
@@ -259,8 +291,7 @@ socket      /run/user/1000/pliers.sock
 
 ### 交互模式
 
-`pliers set` 不带参数就是交互模式 —— 上下选的列表，跟那些前端脚手架 CLI 一个手感
-（↑↓ 或 j/k 挪、Enter 确认、q/Esc 退出）：
+`pliers set` / `pliers config` 不带参数就是交互模式 —— 可滚动的上下选列表（矮终端自动视口滚动，按 `/` 可按中文标签或英文键名实时过滤，↑↓ 或 j/k 挪、Enter 确认、q/Esc 退出）；只给配置项名如 `pliers config set popup.theme` 也会直接弹出该项的选择器或带光标移动的行输入框（支持 `←→`/`Home`/`End`/`Ctrl+U`/`Ctrl+W`）：
 
 ```
 $ pliers set

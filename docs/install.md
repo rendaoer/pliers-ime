@@ -26,8 +26,8 @@ Arch：`libxkbcommon`；Fedora：`libxkbcommon-devel`）。少了它链接会报
 `unable to find library -lxkbcommon`。
 
 ```bash
-cargo run -- --init      # 写配置 + 下载词库（几十 MB）
-cargo run                # 跑起来
+cargo run -- init        # 写配置 + 下载词库（交互向导；脚本用 init --yes）
+cargo run                # 跑起来（支持 --debug / --no-tray）
 ```
 
 装完自检：
@@ -42,8 +42,15 @@ pliers doctor            # 字体、词库、Wayland、合成器协议、下载�
 
 ```bash
 cargo install pliers-ime     # 命令叫 pliers；一样需要 libxkbcommon
-pliers --init
+pliers init
 pliers
+```
+
+生成 Shell 补全（支持 bash / zsh / fish / Nushell）：
+
+```bash
+pliers completions fish > ~/.config/fish/completions/pliers.fish
+pliers completions nu   > ~/.config/nushell/pliers-completions.nu
 ```
 
 从仓库构建发布版：

@@ -6,7 +6,7 @@
 但也不用你自己找词表、守着跑导入 —— 一条命令装好：
 
 ```bash
-pliers --init          # 写配置 + 下载词库
+pliers init            # 终端里运行交互向导；脚本里或加 -y/--yes 自动写配置 + 下载词库
 ```
 
 在终端里想一步步选，用向导：`pliers init`（选方案 / 双拼键位 / 候选数 → 写配置 → 问你要不要下载词库）。
@@ -24,12 +24,12 @@ pliers --init          # 写配置 + 下载词库
 
 | 想干的事 | 命令 |
 | --- | --- |
-| 新机器装一份能用的 | `pliers --init` |
+| 新机器装一份能用的 | `pliers init`（脚本/非交互用 `pliers init --yes`） |
 | 只装（或重装）拼音词库 | `pliers fetch pinyin [--force]` |
 | 直连 GitHub 慢，走镜像 | `pliers fetch pinyin --mirror ghproxy` |
 | 只更新英文词表 | `pliers fetch english` |
 | 两个预构建的都要 | `pliers fetch all`（也可以不写种类） |
-| 哪个旧更新哪个 | `pliers update`（先比 Release 上的 sha256，一样就跳过） |
+| 哪个旧更新哪个 | `pliers update [pinyin\|english\|all]`（先比 Release 上的 sha256，一样就跳过） |
 | 自己下语料、自己构建拼音词库 | `pliers build pinyin [--refresh]` |
 | 用自己的码表建五笔库 | `pliers build wubi <码表.txt>` |
 | 看现在用的是哪个库、多少词、什么来源 | `pliers status pinyin`（不给种类 = 连实例和别的库一起看） |
@@ -369,50 +369,17 @@ cp ~/.local/share/pliers/user.db-wal /tmp/dbcopy/ 2>/dev/null   # 没有就是�
 sqlite3 /tmp/dbcopy/user.db "SELECT text, count, last_used FROM user_word ORDER BY last_used DESC LIMIT 10;"
 ```
 
-## 维护
-
-**改之前先把输入法退掉**：turso 开着的时候会一直占着这个库，别的进程连只读连接都进不去
-（`database is locked`）。
-
-```bash
-# 加词 / 改权重
-sqlite3 ~/.local/share/pliers/pinyin.db "INSERT OR REPLACE INTO word (scheme, code, text, weight) VALUES ('pinyin','ni hao','你好',3000000);"
-
-# 想把用户词频清零
-sqlite3 ~/.local/share/pliers/pinyin.db "DELETE FROM user_word;"
-```
-
-只想看看数据（输入法开着也能读，因为读的是副本）。
-**一定要连 `-wal` 一起拷**：最新的写入还在 WAL 里，只拷 `.db` 会看到旧数据。
-
-```bash
-mkdir -p /tmp/dbcopy
-cp ~/.local/share/pliers/pinyin.db     /tmp/dbcopy/
-cp ~/.local/share/pliers/pinyin.db-wal /tmp/dbcopy/    # 没有这个文件就是刚 checkpoint 过，跳过
-
-sqlite3 /tmp/dbcopy/pinyin.db "SELECT text, count, last_used FROM user_word ORDER BY last_used DESC LIMIT 10;"
-```
-
 ## `lookup`：不开输入法看候选
 
 想确认"打某个拼音到底会出哪些候选、每个键花多久"：
 
 ```bash
-cargo run -p pliers-engine --release --example lookup -- shijian
-# 方案 pinyin，词库 /home/dao/.local/share/pliers/pinyin.db（打开用了 1.2ms）
-#
-# s             1.50ms   [上] 说 三 省 手 谁 受 水 山
-# sh            1.13ms   [是] 上 说 时 使 事 市 省 手
-# shi          154.46µs  [是] 时 使 事 市 式 师 石 十
-# shij         974.04µs  [时间] 世界 世纪 实际 事件 实践 始建 时机 使劲
-# shiji        775.36µs  [时间] 世界 世纪 实际 事件 实践 始建 时机 使劲
-# shijia       566.44µs  [时间] 事件 实践 始建 世间 世家 施加 视角 市郊
-# shijian      842.39µs  [时间] 事件 实践 始建 世间 石匠 识见 诗笺 尸检
-#
-# 空格 → Commit("时间")
+pliers lookup shijian
+pliers lookup nihc --layout flypy        # 临时按小鹤双拼试打
+pliers lookup nihao --json               # JSON 输出（方便脚本/Nushell 处理）
 ```
 
-加词、改权重之后用它看效果最快。`--config 别的.toml` 可以换一套方案/词库试试。
+加词、改权重之后用它看效果最快。`-c / --config 别的.toml` 可以换一套方案/词库试试。
 
 ## 许可
 

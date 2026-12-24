@@ -34,8 +34,10 @@ const MAX_SEGMENTATIONS: usize = 4;
 /// 一个半截音节最多补全成几个音节（够覆盖任何一个字母开头的全部音节）
 const MAX_COMPLETIONS: usize = 48;
 
-/// 这些"感叹词音节"很少落在分段点上（`nihaom` 不该切成 `ni hao m`）
+/// 这些"感叹词音节"很少落在分段点或半截补全前缀的末尾
+///（`nihaom` 不该切成 `ni hao m`，`haohaoyon` 不该切成 `hao hao yo` + `n`）
 const NOT_A_SEGMENT_TAIL: &[&str] = &["m", "n", "ng", "hm", "hng"];
+const RARE_TAIL_SYLLABLES: &[&str] = &["m", "n", "ng", "hm", "hng", "yo"];
 
 /// 标准普通话音节表（412 个）。**运行时是从词库里读的**（`syllable` 表），
 /// 这份只是给测试和文档用的参考 —— 唯一的例外是导入工具：码表库（五笔/郑码/仓颉）
@@ -153,6 +155,15 @@ impl Segmenter {
     /// 用来把"拼音打到一半"和"英文单词"分开：打 `sho` 的时候用户是在打 `shou`
     ///（说/手/受），不该冒出 `should` 来抢候选。空串算（还没打呢，当然是中文）
     pub fn is_syllable_prefix(&self, input: &str) -> bool {
+        if let Some((before, after)) = input.rsplit_once('\'') {
+            let head_ok = before.trim_matches('\'').is_empty()
+                || !self.segmentations(before, 1).is_empty();
+            return head_ok && (after.is_empty() || self.is_plain_syllable_prefix(after));
+        }
+        self.is_plain_syllable_prefix(input)
+    }
+
+    fn is_plain_syllable_prefix(&self, input: &str) -> bool {
         self.by_length
             .iter()
             .any(|syllable| syllable.starts_with(input))
@@ -200,16 +211,68 @@ impl Segmenter {
     /// 切不干净时：已经切完的那段音节 + 最后半截能补成的所有音节。
     ///
     /// 整句候选要用它拼最后那个还没打完的音节（`nawoxianz` → `na wo xian` + `z`）。
-    /// 前缀为空（整个输入就是个半截音节）时返回 `None` —— 一个音节拼不出整句。
+    /// 前缀为空（整个输入就是个半截音节）或前缀末尾是罕见感叹音节（`n`/`m`/`ng` 等，
+    /// 例如用户其实是在打简拼 `nh`/`mt`）时返回 `None`。
     pub fn tail_options(&self, input: &str) -> Option<(Vec<String>, Vec<String>)> {
-        let (prefix, tail) = self.split_tail(input).into_iter().next()?;
-        let prefix: Vec<String> = prefix.split(' ').map(str::to_string).collect();
-        let tails: Vec<String> = self.completions(&tail).map(str::to_string).collect();
-        (!prefix.is_empty()).then_some((prefix, tails))
+        for (prefix, tail) in self.split_tail(input) {
+            if prefix.is_empty() {
+                continue;
+            }
+            let prefix: Vec<String> = prefix.split(' ').map(str::to_string).collect();
+            if prefix
+                .last()
+                .is_some_and(|s| NOT_A_SEGMENT_TAIL.contains(&s.as_str()))
+            {
+                continue;
+            }
+            let tails: Vec<String> = self.completions(&tail).map(str::to_string).collect();
+            if !tails.is_empty() {
+                return Some((prefix, tails));
+            }
+        }
+        None
     }
 
-    /// 所有能把整串切完的切法（最多 `max` 种），音节数少的排前面
+    /// 所有能把整串切完的切法（最多 `max` 种），音节数少的排前面。
+    /// 支持 `'` 显式隔音：`xi'an` → `[["xi", "an"]]`，`fang'an` → `[["fang", "an"]]`
     fn segmentations(&self, input: &str, max: usize) -> Vec<Vec<String>> {
+        if !input.contains('\'') {
+            return self.segmentations_plain(input, max);
+        }
+        let parts: Vec<&str> = input.split('\'').filter(|part| !part.is_empty()).collect();
+        if parts.is_empty() {
+            return Vec::new();
+        }
+        let mut acc: Vec<Vec<String>> = vec![Vec::new()];
+        for part in parts {
+            let sub = self.segmentations_plain(part, max);
+            if sub.is_empty() {
+                return Vec::new();
+            }
+            let mut next = Vec::new();
+            for prefix in &acc {
+                for seg in &sub {
+                    let mut combined = prefix.clone();
+                    combined.extend(seg.iter().cloned());
+                    next.push(combined);
+                    if next.len() >= max * 4 {
+                        break;
+                    }
+                }
+                if next.len() >= max * 4 {
+                    break;
+                }
+            }
+            acc = next;
+        }
+        acc.sort_by_key(Vec::len);
+        acc.dedup();
+        acc.truncate(max);
+        acc
+    }
+
+    /// 无 `'` 时的常规切词
+    fn segmentations_plain(&self, input: &str, max: usize) -> Vec<Vec<String>> {
         let mut out = Vec::new();
         self.walk(input, Vec::new(), &mut out, max);
         out.sort_by_key(Vec::len);
@@ -235,11 +298,51 @@ impl Segmenter {
     }
 
     /// 切不干净时用：`("ni", "h")` —— 前面切得动的那部分 + 后面那截半成品。
-    /// 前缀从长到短试，最多给几种
+    ///
+    /// 按「避免把罕见感叹音节（如 `yo`）切到前缀末尾 → 总音节数更少 → 尾巴更短」排序，
+    /// 这样 `haohaoyon` 会优先切为 `hao hao` + `yon`（补出 `yong` = 用），而不是 `hao hao yo` + `n`；
+    /// `mingtia` 会优先切为 `ming` + `tia`（补出 `tian` = 明天），而不是 `ming ti` + `a`。
     fn split_tail(&self, input: &str) -> Vec<(String, String)> {
-        let mut out = Vec::new();
-        // 从最长前缀开始：先看能不能把前 n-1 个字符切完，最后一段当半截音节
+        if let Some((before, after)) = input.rsplit_once('\'') {
+            if after.is_empty() {
+                return Vec::new();
+            }
+            let head_segs = if before.trim_matches('\'').is_empty() {
+                vec![Vec::new()]
+            } else {
+                self.segmentations(before, 1)
+            };
+            if head_segs.is_empty() {
+                return Vec::new();
+            }
+            let mut out = Vec::new();
+            for (sub_prefix, tail) in self.split_tail_plain(after) {
+                for head in &head_segs {
+                    let mut parts: Vec<String> = head.clone();
+                    if !sub_prefix.is_empty() {
+                        parts.extend(sub_prefix.split(' ').map(str::to_string));
+                    }
+                    out.push((parts.join(" "), tail.clone()));
+                    if out.len() >= MAX_SEGMENTATIONS {
+                        return out;
+                    }
+                }
+            }
+            return out;
+        }
+        self.split_tail_plain(input)
+    }
+
+    fn split_tail_plain(&self, input: &str) -> Vec<(String, String)> {
+        // 收集所有合法的 `(prefix_syllables, tail)` 分割，再按质量排序：
+        // 1) 前缀末尾不是罕见感叹音节（yo/m/n/ng…）优先
+        // 2) 总音节数更少优先（`ming + tia` 2 音节胜过 `ming ti + a` 3 音节）
+        // 3) 同等条件下前缀更长（尾巴更短）优先
+        let mut scored: Vec<(bool, usize, usize, String, String)> = Vec::new();
         for cut in (0..input.len()).rev() {
+            if !input.is_char_boundary(cut) {
+                continue;
+            }
             let (head, tail) = input.split_at(cut);
             if tail.is_empty() || self.completions(tail).next().is_none() {
                 continue; // 这截尾巴补不成任何音节，不算数
@@ -248,12 +351,30 @@ impl Segmenter {
             let segments = if head.is_empty() {
                 vec![Vec::new()]
             } else {
-                self.segmentations(head, 1)
+                self.segmentations_plain(head, 1)
             };
             for syllables in segments {
-                out.push((syllables.join(" "), tail.to_string()));
+                let rare_end = syllables
+                    .last()
+                    .is_some_and(|s| RARE_TAIL_SYLLABLES.contains(&s.as_str()));
+                let total_syls = syllables.len() + 1;
+                scored.push((
+                    rare_end,
+                    total_syls,
+                    tail.len(),
+                    syllables.join(" "),
+                    tail.to_string(),
+                ));
+            }
+        }
+        scored.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
+        let mut out = Vec::with_capacity(MAX_SEGMENTATIONS);
+        for (_, _, _, prefix, tail) in scored {
+            let pair = (prefix, tail);
+            if !out.contains(&pair) {
+                out.push(pair);
                 if out.len() >= MAX_SEGMENTATIONS {
-                    return out;
+                    break;
                 }
             }
         }
@@ -434,5 +555,40 @@ mod tests {
     fn 三个音节以上也行() {
         assert_eq!(segmenter().lookup_codes("zhongguo")[0], "zhong guo");
         assert_eq!(segmenter().lookup_codes("beijing")[0], "bei jing");
+    }
+
+    #[test]
+    fn 撇号显式隔音() {
+        let seg = segmenter();
+        let xian = seg.complete_segmentations("xi'an");
+        assert_eq!(xian[0], ["xi", "an"], "{xian:?}");
+        assert!(!xian.iter().any(|s| s == &["xian"]), "{xian:?}");
+
+        let fangan = seg.complete_segmentations("fang'an");
+        assert_eq!(fangan[0], ["fang", "an"], "{fangan:?}");
+        assert!(!fangan.iter().any(|s| s == &["fan", "gan"]), "{fangan:?}");
+
+        let tam = seg.complete_segmentations("tian'an'men");
+        assert_eq!(tam[0], ["tian", "an", "men"], "{tam:?}");
+
+        assert!(seg.is_syllable_prefix("xi'"));
+        assert!(seg.is_syllable_prefix("xi'a"));
+        let codes = seg.lookup_codes("xi'an");
+        assert!(codes.contains(&"xi an".to_string()), "{codes:?}");
+        assert!(!codes.contains(&"xian".to_string()), "{codes:?}");
+    }
+
+    #[test]
+    fn 半截补全避免误切感叹音节与拆碎音节() {
+        let seg = segmenter();
+        // haohaoyon 应该切为 hao hao + yon（补成 yong），而不是 hao hao yo + n
+        let (prefix, tails) = seg.tail_options("haohaoyon").expect("该有半截补全");
+        assert_eq!(prefix, ["hao", "hao"]);
+        assert_eq!(tails, ["yong"]);
+
+        // mingtia 应该切为 ming + tia（2 音节，补出 tian/tiao），而不是 ming ti + a（3 音节）
+        let (prefix, tails) = seg.tail_options("mingtia").expect("该有半截补全");
+        assert_eq!(prefix, ["ming"]);
+        assert!(tails.contains(&"tian".to_string()), "{tails:?}");
     }
 }

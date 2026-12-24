@@ -27,7 +27,7 @@ const MAX_WORD_SYLLABLES: usize = 6;
 const CHAR_BONUS: f64 = 22.0;
 
 /// 每个位置最多留几条路（k-best 的束宽）。留几条最后就能给几个整句候选
-const BEAM: usize = 5;
+const BEAM: usize = 8;
 
 /// 半截音节补全出来的整句，比最好的低多少分就不要了（自然对数单位）。
 /// e^5 ≈ 148：补成 `zai` 能拼出「那我现在」，补成 `zuo` 只能拼出
@@ -37,17 +37,25 @@ const TAIL_MARGIN: f64 = 5.0;
 /// 整句候选比最好的低多少分就不要了（自然对数单位）：e^4 ≈ 55 倍的频率差距
 const SENTENCE_MARGIN: f64 = 4.0;
 
-/// 同音次选词允许进入束搜索的分数差距（自然对数单位）：e^1.5 ≈ 4.5 倍词频差。
-/// 这样「在/再」「他/她/它」「的/得/地」等相近高频词即使冷启动没有个人 bigram，
-/// 也能提供备选整句，同时避免冷门生僻字挤进候选
-const ALT_WORD_MARGIN: f64 = 1.5;
+/// 同音次选词允许进入束搜索的分数差距（自然对数单位）：e^2.2 ≈ 9 倍词频差。
+/// 这样「在/再」「该/改」「他/她/它」「的/得/地」等相近高频词即使冷启动没有个人 bigram，
+/// 也能进入束搜索接受静态与上下文二元模型打分，同时避免冷门生僻字挤进候选
+const ALT_WORD_MARGIN: f64 = 2.2;
 
 /// 个人 bigram 搭配加分基数：count=1 加 3.0（≈ e^3 ≈ 20 倍），
 /// 足够翻动同档次的切法/同音词，同时封顶后仍远低于 CHAR_BONUS（22），不会把长词拆碎
 const BIGRAM_BONUS: f64 = 3.0;
 
-/// 每条边最多看几个同音词（第 1 个永远保留，第 2..=3 个在分数接近第 1 名或命中个人 bigram 时放行）
-const EDGE_WORDS: usize = 3;
+/// 每条边最多看几个同音词（第 1 个永远保留，第 2..=5 个在分数接近第 1 名或命中 bigram 时放行）
+const EDGE_WORDS: usize = 5;
+
+/// 整句候选（附带切出来的词段，供引擎做词段级 bigram 学习与尾词衔接）
+#[derive(Debug, Clone)]
+pub struct SentenceCandidate {
+    pub text: String,
+    pub segments: Vec<String>,
+    pub score: f64,
+}
 
 /// 一条路：分数 + 已经拼出来的词
 struct Path {
@@ -61,14 +69,22 @@ impl Path {
     }
 }
 
-/// 个人 bigram 加分：查内存缓存（零 SQL），没记录时返回 0.0
+/// 二元搭配加分：融合个人 `user_bigram`（内存缓存，零 SQL）与内置静态语言模型。
+/// 两者都命中时以个人习惯为主、温和叠加静态分；都没命中返回 `0.0`
 fn bigram_bonus(dict: &Dict, prev: Option<&str>, next: &str) -> f64 {
     let Some(prev) = prev else { return 0.0 };
     let count = dict.bigram_count(prev, next).min(crate::dict::USER_BOOST_CAP);
-    if count <= 0 {
-        return 0.0;
+    let personal = if count > 0 {
+        BIGRAM_BONUS * (1.0 + (count as f64).ln())
+    } else {
+        0.0
+    };
+    let static_bonus = crate::lm::bigram_bonus(prev, next);
+    if personal > 0.0 {
+        personal + static_bonus * 0.25
+    } else {
+        static_bonus
     }
-    BIGRAM_BONUS * (1.0 + (count as f64).ln())
 }
 
 /// 从 `start` 往后吃 `len` 个音节，查词并算这条边的基础分数。
@@ -92,7 +108,8 @@ fn edges(
 }
 
 /// 把 `word` 接到 `paths[start]` 的每条路上，落到 `paths[start + len]`。
-/// `always` 为 false 时（第 2.. 个同音词）只接命中了个人 bigram 的前驱，避免路数爆炸
+/// `always` 为 false 时（第 2.. 个同音词）只接命中了 bigram（个人或静态）的前驱，避免路数爆炸
+#[allow(clippy::too_many_arguments)]
 fn advance(
     dict: &Dict,
     paths: &mut [Vec<Path>],
@@ -101,10 +118,12 @@ fn advance(
     word: &str,
     gain: f64,
     always: bool,
+    prev_word: Option<&str>,
 ) {
     let mut extended = Vec::with_capacity(paths[start].len());
     for path in &paths[start] {
-        let bonus = bigram_bonus(dict, path.words.last().map(String::as_str), word);
+        let prev = path.words.last().map(String::as_str).or(prev_word);
+        let bonus = bigram_bonus(dict, prev, word);
         if !always && bonus == 0.0 {
             continue;
         }
@@ -129,7 +148,13 @@ fn advance(
 }
 
 /// Viterbi 前半截：算出盖住每个前缀位置的最好几条路。
-fn build_paths(dict: &Dict, scheme: &str, syllables: &[String]) -> Vec<Vec<Path>> {
+/// `prev_word` 是上一次上屏的词，会参与句首第一个词的二元搭配打分。
+fn build_paths(
+    dict: &Dict,
+    scheme: &str,
+    syllables: &[String],
+    prev_word: Option<&str>,
+) -> Vec<Vec<Path>> {
     let count = syllables.len();
     // paths[i]：盖住前 i 个音节的最好的几条路
     let mut paths: Vec<Vec<Path>> = Vec::with_capacity(count + 1);
@@ -151,7 +176,7 @@ fn build_paths(dict: &Dict, scheme: &str, syllables: &[String]) -> Vec<Vec<Path>
                 .unwrap_or(f64::NEG_INFINITY);
             for (rank, (word, gain)) in candidates.into_iter().enumerate() {
                 let always = rank == 0 || gain >= top_gain - ALT_WORD_MARGIN;
-                advance(dict, &mut paths, start, len, &word, gain, always);
+                advance(dict, &mut paths, start, len, &word, gain, always, prev_word);
             }
         }
     }
@@ -159,13 +184,17 @@ fn build_paths(dict: &Dict, scheme: &str, syllables: &[String]) -> Vec<Vec<Path>
 }
 
 /// 收尾：按分数从高到低、按文字去重、最多 `limit` 条。
-fn finish(mut best: Vec<Path>, limit: usize) -> Vec<(String, f64)> {
+fn finish_detailed(mut best: Vec<Path>, limit: usize) -> Vec<SentenceCandidate> {
     best.sort_by(|a, b| b.score.total_cmp(&a.score));
-    let mut out: Vec<(String, f64)> = Vec::with_capacity(limit);
+    let mut out: Vec<SentenceCandidate> = Vec::with_capacity(limit);
     for path in best {
         let text = path.text();
-        if !text.is_empty() && !out.iter().any(|(old, _)| *old == text) {
-            out.push((text, path.score));
+        if !text.is_empty() && !out.iter().any(|old| old.text == text) {
+            out.push(SentenceCandidate {
+                text,
+                segments: path.words,
+                score: path.score,
+            });
             if out.len() >= limit {
                 break;
             }
@@ -178,6 +207,7 @@ fn finish(mut best: Vec<Path>, limit: usize) -> Vec<(String, f64)> {
 ///
 /// 只处理**两个音节以上**的输入：一个音节交给"精确查词"那条路，
 /// 在这儿拼也拼不出花样（反而会给单字加上长词奖励，把候选搞乱）
+#[cfg(test)]
 pub fn candidates(dict: &Dict, scheme: &str, syllables: &[String], limit: usize) -> Vec<String> {
     scored_candidates(dict, scheme, syllables, limit)
         .into_iter()
@@ -186,21 +216,36 @@ pub fn candidates(dict: &Dict, scheme: &str, syllables: &[String], limit: usize)
 }
 
 /// 跟 [`candidates`] 一样，但把分数一起带出来。
+#[cfg(test)]
 pub fn scored_candidates(
     dict: &Dict,
     scheme: &str,
     syllables: &[String],
     limit: usize,
 ) -> Vec<(String, f64)> {
+    detailed_candidates(dict, scheme, syllables, None, limit)
+        .into_iter()
+        .map(|item| (item.text, item.score))
+        .collect()
+}
+
+/// 带上下文的整句候选：附带切分出的词段与总分。
+pub fn detailed_candidates(
+    dict: &Dict,
+    scheme: &str,
+    syllables: &[String],
+    prev_word: Option<&str>,
+    limit: usize,
+) -> Vec<SentenceCandidate> {
     if syllables.len() < 2 || limit == 0 {
         return Vec::new();
     }
-    let mut paths = build_paths(dict, scheme, syllables);
-    let mut out = finish(std::mem::take(&mut paths[syllables.len()]), limit);
+    let mut paths = build_paths(dict, scheme, syllables, prev_word);
+    let mut out = finish_detailed(std::mem::take(&mut paths[syllables.len()]), limit);
     // 比第一名低太多的整句，多半是某个词被拆成两个高频单字凑出来的
     //（天气 → 天+其），列出来只会把有用的候选挤下去
-    if let Some(best) = out.first().map(|(_, score)| *score) {
-        out.retain(|(_, score)| *score >= best - SENTENCE_MARGIN);
+    if let Some(best) = out.first().map(|item| item.score) {
+        out.retain(|item| item.score >= best - SENTENCE_MARGIN);
     }
     out
 }
@@ -209,32 +254,47 @@ pub fn scored_candidates(
 /// 只比较音节数最少的切分 —— 多拆出一个音节会白赚一份单字权重（比如
 /// 把 `jin tian` 拆成 `jin ti an` =「进提案」），不同音节数的得分不可直接比。
 /// 按总分合并去重后返回。
+#[cfg(test)]
 pub fn scored_candidates_multi(
     dict: &Dict,
     scheme: &str,
     segmentations: &[Vec<String>],
     limit: usize,
 ) -> Vec<(String, f64)> {
+    detailed_candidates_multi(dict, scheme, segmentations, None, limit)
+        .into_iter()
+        .map(|item| (item.text, item.score))
+        .collect()
+}
+
+/// 带上下文的多切分整句候选（附带词段与总分）。
+pub fn detailed_candidates_multi(
+    dict: &Dict,
+    scheme: &str,
+    segmentations: &[Vec<String>],
+    prev_word: Option<&str>,
+    limit: usize,
+) -> Vec<SentenceCandidate> {
     if limit == 0 || segmentations.is_empty() {
         return Vec::new();
     }
     let min_len = segmentations.iter().map(Vec::len).min().unwrap_or(0);
-    let mut all: Vec<(String, f64)> = Vec::new();
+    let mut all: Vec<SentenceCandidate> = Vec::new();
     for syllables in segmentations.iter().filter(|s| s.len() == min_len) {
-        all.extend(scored_candidates(dict, scheme, syllables, limit));
+        all.extend(detailed_candidates(dict, scheme, syllables, prev_word, limit));
     }
-    all.sort_by(|a, b| b.1.total_cmp(&a.1));
-    let mut out: Vec<(String, f64)> = Vec::with_capacity(limit);
-    for (text, score) in all {
-        if !out.iter().any(|(old, _)| *old == text) {
-            out.push((text, score));
+    all.sort_by(|a, b| b.score.total_cmp(&a.score));
+    let mut out: Vec<SentenceCandidate> = Vec::with_capacity(limit);
+    for item in all {
+        if !out.iter().any(|old| old.text == item.text) {
+            out.push(item);
             if out.len() >= limit {
                 break;
             }
         }
     }
-    if let Some(best) = out.first().map(|(_, score)| *score) {
-        out.retain(|(_, score)| *score >= best - SENTENCE_MARGIN);
+    if let Some(best) = out.first().map(|item| item.score) {
+        out.retain(|item| item.score >= best - SENTENCE_MARGIN);
     }
     out
 }
@@ -245,6 +305,7 @@ pub fn scored_candidates_multi(
 /// 跟「每个补全各跑一遍完整 Viterbi」相比，前缀那半截的 DP 只算一次，
 /// 每个补全只补最后的边 —— `nawoxmz` 有二十来种补全，这样才不至于
 /// 每次按键多花十几毫秒。
+#[cfg(test)]
 pub fn candidates_with_tail(
     dict: &Dict,
     scheme: &str,
@@ -259,6 +320,7 @@ pub fn candidates_with_tail(
 }
 
 /// 跟 [`candidates_with_tail`] 一样，但把分数一起带出来（容错解码要拿它比较不同方案）。
+#[cfg(test)]
 pub fn scored_candidates_with_tail(
     dict: &Dict,
     scheme: &str,
@@ -266,12 +328,27 @@ pub fn scored_candidates_with_tail(
     tails: &[String],
     limit: usize,
 ) -> Vec<(String, f64)> {
+    detailed_candidates_with_tail(dict, scheme, prefix, tails, None, limit)
+        .into_iter()
+        .map(|item| (item.text, item.score))
+        .collect()
+}
+
+/// 带上下文的半截句尾整句候选（附带词段与总分）。
+pub fn detailed_candidates_with_tail(
+    dict: &Dict,
+    scheme: &str,
+    prefix: &[String],
+    tails: &[String],
+    prev_word: Option<&str>,
+    limit: usize,
+) -> Vec<SentenceCandidate> {
     let count = prefix.len();
     if count == 0 || tails.is_empty() || limit == 0 {
         return Vec::new();
     }
 
-    let paths = build_paths(dict, scheme, prefix);
+    let paths = build_paths(dict, scheme, prefix, prev_word);
     let mut finals: Vec<Path> = Vec::new();
     for tail in tails {
         // 句尾那个词必须含 tail，所以从 start 到句尾正好是「剩下几个前缀音节 + tail」
@@ -300,7 +377,8 @@ pub fn scored_candidates_with_tail(
             for (rank, (word, gain)) in scored_edges.drain(..).enumerate() {
                 let always = rank == 0 || gain >= top_gain - ALT_WORD_MARGIN;
                 for path in &paths[start] {
-                    let bonus = bigram_bonus(dict, path.words.last().map(String::as_str), &word);
+                    let prev = path.words.last().map(String::as_str).or(prev_word);
+                    let bonus = bigram_bonus(dict, prev, &word);
                     if !always && bonus == 0.0 {
                         continue;
                     }
@@ -315,15 +393,15 @@ pub fn scored_candidates_with_tail(
         }
     }
 
-    let out = finish(finals, limit);
+    let out = finish_detailed(finals, limit);
     // 明显不如第一名的补全就不列了：`nawoxmz` 该给「那我现在」，
     // 不是「那我先做」「那我先最」这种句尾随便补一个字的噪音
     let best = out
         .first()
-        .map(|(_, score)| *score)
+        .map(|item| item.score)
         .unwrap_or(f64::NEG_INFINITY);
     out.into_iter()
-        .take_while(|(_, score)| *score >= best - TAIL_MARGIN)
+        .take_while(|item| item.score >= best - TAIL_MARGIN)
         .collect()
 }
 
@@ -484,5 +562,65 @@ mod tests {
         ];
         let out = scored_candidates_multi(&dict, "pinyin", &segs, 5);
         assert_eq!(out.first().map(|(t, _)| t.as_str()), Some("你好"), "{out:?}");
+    }
+
+    #[test]
+    fn 静态二元模型与上文穿透解决同音消歧() {
+        let dir = std::env::temp_dir().join(format!(
+            "pliers-sent-lm-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::dict::testing::keep_dir(dir.clone());
+        let path = dir.join("pinyin.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            crate::dict::create_schema(&conn).unwrap();
+            // 模拟真实词库里的词频悬殊：在 >> 再，该 >> 改，的 >> 地
+            for (code, text, weight) in [
+                ("wo", "我", 8_000_000_i64),
+                ("zai", "在", 20_000_000),
+                ("zai", "再", 2_000_000),
+                ("lai", "来", 5_000_000),
+                ("gai", "该", 5_000_000),
+                ("gai", "改", 1_200_000),
+                ("zhe ge", "这个", 3_000_000),
+                ("man man", "慢慢", 200_000),
+                ("di", "的", 60_000_000),
+                ("di", "地", 3_500_000),
+            ] {
+                conn.execute(
+                    "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', ?1, ?2, ?3)",
+                    rusqlite::params![code, text, weight],
+                )
+                .unwrap();
+            }
+            for syl in crate::pinyin::SYLLABLES.split_whitespace() {
+                conn.execute("INSERT INTO syllable (syl) VALUES (?1)", rusqlite::params![syl])
+                    .unwrap();
+            }
+        }
+        let dict = Dict::open(&path, &dir.join("user.db")).unwrap();
+
+        // 1) 冷启动：我再来 压过 我在来
+        let out = detailed_candidates(&dict, "pinyin", &syllables(&["wo", "zai", "lai"]), None, 5);
+        assert_eq!(out[0].text, "我再来", "{out:?}");
+        assert_eq!(out[0].segments, ["我", "再", "来"]);
+
+        // 2) 冷启动 + 上文穿透：帮我 + 改这个 压过 该这个
+        let out = detailed_candidates(
+            &dict,
+            "pinyin",
+            &syllables(&["gai", "zhe", "ge"]),
+            Some("帮我"),
+            5,
+        );
+        assert_eq!(out[0].text, "改这个", "{out:?}");
+        assert_eq!(out[0].segments, ["改", "这个"]);
+
+        // 3) 冷启动：慢慢地 压过 慢慢的
+        let out = detailed_candidates(&dict, "pinyin", &syllables(&["man", "man", "di"]), None, 5);
+        assert_eq!(out[0].text, "慢慢地", "{out:?}");
     }
 }

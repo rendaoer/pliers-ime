@@ -107,12 +107,45 @@ pub fn create_schema(conn: &Connection) -> Result<()> {
 pub const USER_BOOST: i64 = 1_000_000;
 /// 用户词频最多算多少次（防止某一个词被刷到天上去）
 pub const USER_BOOST_CAP: i64 = 50;
+/// 近期刚用过的词的额外活跃加分（10 分钟 / 1 小时 / 24 小时衰减）。
+/// 让刚选过的新词/专有名词立刻浮到常用词前面，同时一次误选仍压不过「你/是/的」等顶级高频字
+pub const RECENCY_10M: i64 = 1_200_000;
+pub const RECENCY_1H: i64 = 600_000;
+pub const RECENCY_24H: i64 = 250_000;
 /// 整句候选里，用户词频要选过**几次**才开始算。
 ///
 /// 单个词可以选一次就往前挪；整句是"这几个音节怎么切词"的问题，
 /// 一次误选（比如 `nawoxmz` 顺手点了「那我先」）不该把之后的切法带偏。
 /// 选过 3 次还这样，那就是真的习惯，按用户来。
 pub const SENTENCE_BOOST_AFTER: i64 = 2;
+/// 全拼简拼索引收录的最低词频权重（只收录高频多音节词，控制在 ~5.5 万条以内）
+const ABBR_MIN_WEIGHT: i64 = 2_000;
+/// 每个简拼键最多保留多少个候选词
+const ABBR_PER_KEY: usize = 16;
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// 根据 `last_used` 计算近期动态调频加分（`count == 0` 或无时间戳时为 0）
+fn recency_bonus(now: i64, last_used: i64) -> i64 {
+    if last_used <= 0 || now < last_used {
+        return 0;
+    }
+    let age = now - last_used;
+    if age <= 600 {
+        RECENCY_10M
+    } else if age <= 3_600 {
+        RECENCY_1H
+    } else if age <= 86_400 {
+        RECENCY_24H
+    } else {
+        0
+    }
+}
 
 /// `ATTACH '<用户数据文件>' AS user`。路径里的单引号要写成两个（SQL 字符串转义）
 fn attach_user(path: &Path) -> String {
@@ -143,6 +176,8 @@ pub struct Dict {
     /// 个人 bigram 缓存：prev -> (next -> count)，启动时从 user.user_bigram 读一次，
     /// 写入/删除同步更新。整句 Viterbi 内层循环查它不走 SQL（零延迟）
     bigrams: std::cell::RefCell<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
+    /// 全拼首字母简拼索引（懒加载）：首次查简拼时构建一次，双拼/码表方案完全不触发（零启动开销）
+    abbr_index: std::cell::OnceCell<std::collections::HashMap<String, Vec<(String, i64)>>>,
 }
 
 impl Dict {
@@ -180,6 +215,7 @@ impl Dict {
             syllables: Vec::new(),
             complained: std::cell::Cell::new(false),
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
+            abbr_index: std::cell::OnceCell::new(),
         };
         dict.migrate_legacy_user_tables()?;
         dict.syllables = dict.load_syllables()?;
@@ -218,6 +254,7 @@ impl Dict {
             syllables,
             complained: std::cell::Cell::new(false),
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
+            abbr_index: std::cell::OnceCell::new(),
         };
         dict.load_bigrams()?;
         Ok(dict)
@@ -308,15 +345,28 @@ impl Dict {
         Ok(())
     }
 
-    /// 一个**完整**的码对应哪些词，按权重从高到低。
+    /// 一个**完整**的码对应哪些词，按权重从高到低（融合历史词频与近期活跃加分）。
     /// 返回 `(词, 分数)`：一次输入可能对应好几个码（`xian` 既是「先」也是「西安」），
     /// 要把它们并起来重新排序，所以分数得一起带出来
     pub fn exact(&self, scheme: &str, code: &str, limit: usize) -> Vec<(String, i64)> {
+        let now = now_unix_secs();
         self.query(
-            "SELECT w.text, w.weight + MIN(COALESCE(u.count, 0), ?3) * ?4 AS score
+            "SELECT w.text,
+                    w.weight
+                    + MIN(COALESCE(u.count, 0), ?3) * ?4
+                    + CASE
+                        WHEN COALESCE(u.count, 0) > 0 AND COALESCE(u.last_used, 0) > 0 THEN
+                            CASE
+                                WHEN (?6 - u.last_used) BETWEEN 0 AND 600 THEN ?7
+                                WHEN (?6 - u.last_used) BETWEEN 601 AND 3600 THEN ?8
+                                WHEN (?6 - u.last_used) BETWEEN 3601 AND 86400 THEN ?9
+                                ELSE 0
+                            END
+                        ELSE 0
+                      END AS score
              FROM word w LEFT JOIN user.user_word u ON u.text = w.text
              WHERE w.scheme = ?1 AND w.code = ?2
-             ORDER BY w.weight + MIN(COALESCE(u.count, 0), ?3) * ?4 DESC
+             ORDER BY score DESC
              LIMIT ?5",
             &[
                 scheme.to_string().into(),
@@ -324,8 +374,145 @@ impl Dict {
                 USER_BOOST_CAP.into(),
                 USER_BOOST.into(),
                 (limit as i64).into(),
+                now.into(),
+                RECENCY_10M.into(),
+                RECENCY_1H.into(),
+                RECENCY_24H.into(),
             ],
         )
+    }
+
+    /// 全拼首字母简拼查询（`nh` → 你好、`wsm` → 为什么、`srf` → 输入法）。
+    ///
+    /// 仅支持 2..=6 个小写字母；索引首次被查询时懒加载一次，之后 O(1) 命中。
+    /// 候选同样叠加用户词频与近期活跃加分。
+    pub fn abbreviations(&self, abbr: &str, limit: usize) -> Vec<(String, i64)> {
+        if limit == 0
+            || !(2..=6).contains(&abbr.len())
+            || !abbr.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            return Vec::new();
+        }
+        let index = self.abbr_index.get_or_init(|| self.build_abbr_index());
+        let Some(entries) = index.get(abbr) else {
+            return Vec::new();
+        };
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let texts: Vec<String> = entries.iter().map(|(text, _)| text.clone()).collect();
+        let user_stats = self.user_word_stats(&texts);
+        let now = now_unix_secs();
+        let mut scored: Vec<(String, i64)> = entries
+            .iter()
+            .map(|(text, weight)| {
+                let extra = user_stats
+                    .get(text)
+                    .map(|&(count, last_used)| {
+                        let c = count.min(USER_BOOST_CAP);
+                        let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                        c * USER_BOOST + rec
+                    })
+                    .unwrap_or(0);
+                (text.clone(), *weight + extra)
+            })
+            .collect();
+        scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        scored.truncate(limit);
+        scored
+    }
+
+    /// 扫描高频多音节拼音词，按每个音节首字母建立简拼倒排表（每个键仅留 top [`ABBR_PER_KEY`]）
+    fn build_abbr_index(&self) -> std::collections::HashMap<String, Vec<(String, i64)>> {
+        let mut map: std::collections::HashMap<String, Vec<(String, i64)>> =
+            std::collections::HashMap::new();
+        let Ok(mut stmt) = self.conn.prepare(
+            "SELECT code, text, weight
+             FROM word
+             WHERE scheme = 'pinyin' AND weight >= ?1 AND code LIKE '% %'",
+        ) else {
+            return map;
+        };
+        let Ok(mut rows) = stmt.query(rusqlite::params![ABBR_MIN_WEIGHT]) else {
+            return map;
+        };
+        while let Ok(Some(row)) = rows.next() {
+            let Ok(code) = row.get::<_, String>(0) else {
+                continue;
+            };
+            let Ok(text) = row.get::<_, String>(1) else {
+                continue;
+            };
+            let Ok(weight) = row.get::<_, i64>(2) else {
+                continue;
+            };
+            let mut key = String::with_capacity(6);
+            let mut valid = true;
+            for syl in code.split(' ') {
+                let Some(first) = syl.bytes().next() else {
+                    valid = false;
+                    break;
+                };
+                if !first.is_ascii_lowercase() {
+                    valid = false;
+                    break;
+                }
+                key.push(first as char);
+                if key.len() > 6 {
+                    valid = false;
+                    break;
+                }
+            }
+            if !valid || key.len() < 2 {
+                continue;
+            }
+            let list = map.entry(key).or_default();
+            if let Some(existing) = list.iter_mut().find(|(old, _)| *old == text) {
+                if weight > existing.1 {
+                    existing.1 = weight;
+                }
+            } else {
+                list.push((text, weight));
+            }
+        }
+        for list in map.values_mut() {
+            list.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+            list.truncate(ABBR_PER_KEY);
+        }
+        map
+    }
+
+    /// 批量查 `user_word` 的 `(count, last_used)`，供简拼索引叠加个人词频与近期活跃分
+    fn user_word_stats(&self, texts: &[String]) -> std::collections::HashMap<String, (i64, i64)> {
+        let mut out = std::collections::HashMap::new();
+        if texts.is_empty() {
+            return out;
+        }
+        let placeholders = (1..=texts.len())
+            .map(|index| format!("?{index}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let params: Vec<rusqlite::types::Value> =
+            texts.iter().map(|text| text.clone().into()).collect();
+        let sql = format!(
+            "SELECT text, count, last_used FROM user.user_word WHERE text IN ({placeholders})"
+        );
+        let Ok(mut stmt) = self.conn.prepare(&sql) else {
+            return out;
+        };
+        let Ok(mut rows) = stmt.query(rusqlite::params_from_iter(params.iter())) else {
+            return out;
+        };
+        while let Ok(Some(row)) = rows.next() {
+            if let (Ok(text), Ok(count), Ok(last_used)) = (
+                row.get::<_, String>(0),
+                row.get::<_, i64>(1),
+                row.get::<_, i64>(2),
+            ) {
+                out.insert(text, (count, last_used));
+            }
+        }
+        out
     }
 
     /// 整句候选用的查词：用户词频要选过 [`SENTENCE_BOOST_AFTER`] 次以上才参与。
@@ -1027,6 +1214,36 @@ mod tests {
         assert!(!dict.forget_bigram("你", "号").unwrap());
         assert_eq!(dict.bigram_count("你", "号"), 0);
         assert_eq!(dict.next_words("你", 5), ["好"]);
+    }
+
+    #[test]
+    fn 近期活跃调频按时间衰减() {
+        let dict = sample_dict();
+        // 「好」(925k) 原高于「号」(500k)：
+        // 把「好」设为 3 天前选过 1 次（无近期加分），把「号」设为刚刚选过 1 次（有 10 分钟内加分）
+        let old_ts = now_unix_secs() - 3 * 86_400;
+        let now_ts = now_unix_secs();
+        dict.conn
+            .execute(
+                "INSERT INTO user.user_word (text, count, last_used) VALUES ('好', 1, ?1), ('号', 1, ?2)",
+                rusqlite::params![old_ts, now_ts],
+            )
+            .unwrap();
+        let rows = dict.exact("pinyin", "hao", 3);
+        assert_eq!(
+            rows[0].0, "号",
+            "刚选过的「号」应借近期活跃加分排在三天前选过的「好」前面：{rows:?}"
+        );
+    }
+
+    #[test]
+    fn 简拼索引能查到高频词且支持个人调频() {
+        let dict = sample_dict();
+        assert_eq!(words(dict.abbreviations("nh", 5)), ["你好"]);
+        assert_eq!(words(dict.abbreviations("bn", 5)), ["不能"]);
+        assert_eq!(words(dict.abbreviations("sj", 5)), ["时间"]);
+        assert!(dict.abbreviations("n", 5).is_empty(), "单字母不走简拼");
+        assert!(dict.abbreviations("zzzz", 5).is_empty());
     }
 }
 

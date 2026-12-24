@@ -39,6 +39,11 @@ pub trait Scheme {
         ch.is_ascii_lowercase()
     }
 
+    /// 已经进入组词状态后，额外允许进入 buffer 的字符（全拼支持 `'` 显式隔音，如 `xi'an` → 西安）
+    fn accepts_in_composing(&self, ch: char) -> bool {
+        self.accepts(ch)
+    }
+
     /// 满码自动上屏长度（仅码表方案开启 `auto_commit` 时返回 `Some(len)`）
     fn auto_commit_len(&self) -> Option<usize> {
         None
@@ -59,6 +64,18 @@ pub trait Scheme {
     /// **只匹配前面一段**的（`nihaoma` → 「你好」）只吃前面几个字符，
     /// 剩下的留给下一轮 —— 这就是分段上屏
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate>;
+
+    /// 带上下文（上一词 `prev_word`）查候选词，供整句 Viterbi 从句首就利用上文搭配。
+    /// 不需要上下文的方案（如码表）直接复用 [`Scheme::candidates`]
+    fn candidates_with_context(
+        &self,
+        dict: &Dict,
+        input: &str,
+        _prev_word: Option<&str>,
+        limit: usize,
+    ) -> Vec<Candidate> {
+        self.candidates(dict, input, limit)
+    }
 }
 
 /// 把好几个码的查询结果并起来：按分数排序、去重。
@@ -88,27 +105,36 @@ fn merge(dict: &Dict, scheme: &str, codes: &[String], limit: usize) -> Vec<Strin
 }
 
 /// 整串匹配的那批候选。`dict_words` 是词库里真有的词，`built` 是整句拼出来的 ——
-/// 两者的区别在"能不能被 Del 删掉"上（词库里的删不了）
-fn whole(input: &str, dict_words: Vec<String>, built: Vec<String>) -> Vec<Candidate> {
+/// 两者的区别在"能不能被 Del 删掉"上（词库里的删不了），整句候选还会带上词段 `segments`
+fn whole(
+    input: &str,
+    dict_words: Vec<String>,
+    built: Vec<sentence::SentenceCandidate>,
+) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = dict_words
         .into_iter()
         .map(|text| Candidate::whole(text, input).from_dict())
         .collect();
-    out.extend(built.into_iter().map(|text| Candidate::whole(text, input)));
+    for item in built {
+        if !out.iter().any(|old| old.text == item.text) {
+            out.push(Candidate::whole(item.text, input).with_segments(item.segments));
+        }
+    }
     out
 }
 
-/// 把整句候选接到精确候选后面（去重、不超 `limit`）。
+/// 把整句候选接到 `out` 后面（按文字去重、不超 `limit`）。
 fn push_sentences(
-    out: &mut Vec<String>,
+    out: &mut Vec<sentence::SentenceCandidate>,
     dict: &Dict,
     scheme: &str,
     syllables: &[String],
+    prev_word: Option<&str>,
     limit: usize,
 ) {
-    for text in sentence::candidates(dict, scheme, syllables, limit) {
-        if !out.contains(&text) {
-            out.push(text);
+    for item in sentence::detailed_candidates(dict, scheme, syllables, prev_word, limit) {
+        if !out.iter().any(|old| old.text == item.text) {
+            out.push(item);
             if out.len() >= limit {
                 break;
             }
@@ -118,17 +144,22 @@ fn push_sentences(
 
 /// 最后一个音节只打了半截（`nawoxmz` 的 `z`）时，把所有可能的补全都当成
 /// 句尾拼一遍整句。
+///
+/// 不这么做的话，`nawoxmz` 只能靠"分段上屏"给一个「那我先」，
+/// 而用户真正想要的「那我现在」得再多打一个 `d` 才出得来。
 fn push_sentences_with_tail(
-    out: &mut Vec<String>,
+    out: &mut Vec<sentence::SentenceCandidate>,
     dict: &Dict,
     scheme: &str,
     prefix: &[String],
     tails: &[String],
+    prev_word: Option<&str>,
     limit: usize,
 ) {
-    for text in sentence::candidates_with_tail(dict, scheme, prefix, tails, limit) {
-        if !out.contains(&text) {
-            out.push(text);
+    for item in sentence::detailed_candidates_with_tail(dict, scheme, prefix, tails, prev_word, limit)
+    {
+        if !out.iter().any(|old| old.text == item.text) {
+            out.push(item);
             if out.len() >= limit {
                 break;
             }
@@ -138,25 +169,44 @@ fn push_sentences_with_tail(
 
 /// 分段匹配：把输入按音节边界切成"前面一段 + 剩下的一截"，
 /// 前面那段照常查词（整词 + 整句），候选只吃前面那几个字符。
+///
+/// 当已经拼出整句时（`has_sentence == true`），从长到短取最多 2 档不同长度的多音节词
+/// （每档前 2 个，如「我想去」「我想」），再接单音节前缀，避免冷门同音单字（喔/窝）把第一页占满；
+/// 没拼出整句时，找到第一个查得到词的分段后立刻接单音节前缀。
 fn prefix_candidates(
     dict: &Dict,
     scheme: &str,
     prefix_codes: &[(String, usize)],
+    has_sentence: bool,
     limit: usize,
 ) -> Vec<Candidate> {
     let per_prefix = limit.max(4);
     let mut out: Vec<Candidate> = Vec::new();
+    let shortest_consumed = prefix_codes.last().map(|(_, c)| *c);
 
-    // 1) "前面一整段"：从长到短，第一个查得到词的
+    // 1) "前面一整段"：从长到短找多音节词前缀
+    let max_tiers = if has_sentence { 2 } else { 1 };
+    let per_tier = if has_sentence { 2 } else { per_prefix };
+    let mut matched_tiers = 0usize;
     for (code, consumed) in prefix_codes.iter().take(MAX_PREFIX_TRIES) {
-        let words = merge(dict, scheme, std::slice::from_ref(code), per_prefix);
+        if has_sentence && Some(*consumed) == shortest_consumed {
+            break; // 单音节留到下面统一补
+        }
+        let words = merge(dict, scheme, std::slice::from_ref(code), per_tier);
         if !words.is_empty() {
-            out.extend(
-                words
-                    .into_iter()
-                    .map(|text| Candidate::partial(text, *consumed).from_dict()),
-            );
-            break;
+            let mut added = false;
+            for text in words {
+                if !out.iter().any(|old| old.text == text) {
+                    out.push(Candidate::partial(text, *consumed).from_dict());
+                    added = true;
+                }
+            }
+            if added {
+                matched_tiers += 1;
+                if matched_tiers >= max_tiers {
+                    break;
+                }
+            }
         }
     }
 
@@ -350,13 +400,27 @@ impl Scheme for FullPinyin {
             .unwrap_or_else(|| "全拼".to_string())
     }
 
+    fn accepts_in_composing(&self, ch: char) -> bool {
+        ch.is_ascii_lowercase() || ch == '\''
+    }
+
     fn looks_pinyin(&self, input: &str) -> bool {
-        // 打得完（nihao）或者还没打完但仍在某个音节上（sho → shou）：都是在打中文
+        // 打得完（nihao / xi'an）或者还没打完但仍在某个音节上（sho → shou）：都是在打中文
         !self.segmenter.complete_segmentations(input).is_empty()
             || self.segmenter.is_syllable_prefix(input)
     }
 
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate> {
+        self.candidates_with_context(dict, input, None, limit)
+    }
+
+    fn candidates_with_context(
+        &self,
+        dict: &Dict,
+        input: &str,
+        prev_word: Option<&str>,
+        limit: usize,
+    ) -> Vec<Candidate> {
         let mut complete = self.segmenter.complete_segmentations(input);
         if !self.fuzzy.is_empty() {
             let mut expanded = Vec::new();
@@ -384,15 +448,15 @@ impl Scheme for FullPinyin {
         // 2. 补全出来的更长码（比如 shiji → shi jian / yigexin → yi ge xing）
         let extra_words = merge(dict, self.name(), &extra_codes, limit);
 
-        // 3. 整句候选：精确覆盖全部输入时同时评估多种音节切分
-        let mut built = Vec::new();
+        // 3. 整句候选：精确覆盖全部输入时同时评估多种音节切分，并把上文 prev_word 透传进 Viterbi
+        let mut built: Vec<sentence::SentenceCandidate> = Vec::new();
         if self.sentence {
             if !complete.is_empty() {
-                for (text, _) in
-                    sentence::scored_candidates_multi(dict, self.name(), &complete, limit)
+                for item in
+                    sentence::detailed_candidates_multi(dict, self.name(), &complete, prev_word, limit)
                 {
-                    if !built.contains(&text) {
-                        built.push(text);
+                    if !built.iter().any(|old| old.text == item.text) {
+                        built.push(item);
                         if built.len() >= limit {
                             break;
                         }
@@ -406,22 +470,45 @@ impl Scheme for FullPinyin {
                     self.name(),
                     &prefix,
                     &tails,
+                    prev_word,
                     limit,
                 );
             }
         }
 
-        // 精确整词 → 精确整句 → 补全词（去重），避免冷门补全词（yigexin → 以个性）压过精确整句（一个新）
+        let has_sentence = !built.is_empty();
+        // 精确整词 → 精确整句 → 补全词 → 简拼词（去重），避免冷门补全词压过精确整句，
+        // 也不让简拼抢走完整拼音（ni / xian / nihao）的位置
         let mut out = whole(input, exact_words, built);
         for text in extra_words {
             if !out.iter().any(|c| c.text == text) {
                 out.push(Candidate::whole(text, input).from_dict());
             }
         }
+
+        // 4. 全拼首字母简拼（nh → 你好、wsm → 为什么、zmy → 怎么样、jjfa → 解决方案）：
+        //    只在「整串全拼（精确词 / 整句 / 补全词）都查不到」或「只切出单字母感叹音节组合（如 nm → n m）」
+        //    时按需触发，确保正常全拼打字（zh / woz / gaiz）零简拼扫描开销，也不干扰任何正常全拼词
+        let only_interjection_split = !complete.is_empty()
+            && complete
+                .iter()
+                .all(|seq| seq.len() >= 2 && seq.iter().all(|s| s.len() == 1));
+        if (out.is_empty() || only_interjection_split)
+            && (2..=6).contains(&input.len())
+            && input.bytes().all(|b| b.is_ascii_lowercase())
+        {
+            for (text, _) in dict.abbreviations(input, limit) {
+                if !out.iter().any(|c| c.text == text) {
+                    out.push(Candidate::whole(text, input).from_dict());
+                }
+            }
+        }
+
         out.extend(prefix_candidates(
             dict,
             self.name(),
             &self.segmenter.prefix_codes(input),
+            has_sentence,
             limit,
         ));
         out.truncate(limit);
@@ -861,8 +948,14 @@ impl DoublePinyin {
     }
 
     /// 容错解码出来的整句候选：把通配音节替换成最常用的几个音节，各拼一遍整句，
-    /// 按整句分数混在一起排。返回 `(文字, 分数)`，分数高的在前
-    fn lenient_sentences(&self, dict: &Dict, input: &str, limit: usize) -> Vec<(String, f64)> {
+    /// 按整句分数混在一起排。
+    fn lenient_sentences(
+        &self,
+        dict: &Dict,
+        input: &str,
+        prev_word: Option<&str>,
+        limit: usize,
+    ) -> Vec<sentence::SentenceCandidate> {
         let Some((syllables, (slot, first), tail)) = self.decode_lenient(input) else {
             return Vec::new();
         };
@@ -890,20 +983,27 @@ impl DoublePinyin {
             .collect();
         options.sort_by_key(|(weight, _)| std::cmp::Reverse(*weight));
 
-        let mut out: Vec<(String, f64)> = Vec::new();
+        let mut out: Vec<sentence::SentenceCandidate> = Vec::new();
         for (_, syllable) in options.into_iter().take(LENIENT_ALTERNATIVES) {
             let mut seq = syllables.clone();
             seq[slot] = syllable.clone();
             let found = if tail.is_some() {
-                sentence::scored_candidates_with_tail(dict, self.name(), &seq, &tails, limit)
+                sentence::detailed_candidates_with_tail(
+                    dict,
+                    self.name(),
+                    &seq,
+                    &tails,
+                    prev_word,
+                    limit,
+                )
             } else {
-                sentence::scored_candidates(dict, self.name(), &seq, limit)
+                sentence::detailed_candidates(dict, self.name(), &seq, prev_word, limit)
             };
             out.extend(found);
         }
-        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out.sort_by(|a, b| b.score.total_cmp(&a.score));
         let mut seen = std::collections::HashSet::new();
-        out.retain(|(text, _)| seen.insert(text.clone()));
+        out.retain(|item| seen.insert(item.text.clone()));
         out.truncate(limit);
         out
     }
@@ -973,14 +1073,24 @@ impl Scheme for DoublePinyin {
     }
 
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate> {
+        self.candidates_with_context(dict, input, None, limit)
+    }
+
+    fn candidates_with_context(
+        &self,
+        dict: &Dict,
+        input: &str,
+        prev_word: Option<&str>,
+        limit: usize,
+    ) -> Vec<Candidate> {
         let codes = self.lookup_codes(input);
         let words = merge(dict, self.name(), &codes, limit);
-        // 整句候选：键正好两两解完（一组一个音节）时才有得拼
-        let mut built = Vec::new();
+        // 整句候选：键正好两两解完（一组一个音节）时才有得拼，并透传上文 prev_word
+        let mut built: Vec<sentence::SentenceCandidate> = Vec::new();
         if self.sentence {
             match self.decode_pairs(input) {
                 Some((syllables, None)) if syllables.len() >= 2 => {
-                    push_sentences(&mut built, dict, self.name(), &syllables, limit);
+                    push_sentences(&mut built, dict, self.name(), &syllables, prev_word, limit);
                 }
                 // 最后还剩一个键（`nawoxmz` 的 `z`）：每种补全都当句尾拼一次
                 Some((syllables, Some(first))) if !syllables.is_empty() => {
@@ -991,14 +1101,15 @@ impl Scheme for DoublePinyin {
                         self.name(),
                         &syllables,
                         &tails,
+                        prev_word,
                         limit,
                     );
                 }
                 // 严格解码失败（某一组解不出音节）：多半是漏打了一个键，试着容错
                 None => {
-                    for (text, _) in self.lenient_sentences(dict, input, limit) {
-                        if !built.contains(&text) {
-                            built.push(text);
+                    for item in self.lenient_sentences(dict, input, prev_word, limit) {
+                        if !built.iter().any(|old| old.text == item.text) {
+                            built.push(item);
                         }
                     }
                 }
@@ -1006,12 +1117,14 @@ impl Scheme for DoublePinyin {
             }
         }
 
+        let has_sentence = !built.is_empty();
         let mut out = whole(input, words, built);
         // 分段匹配：双拼两键一个音节，所以前缀只切在偶数位置上
         out.extend(prefix_candidates(
             dict,
             self.name(),
             &self.prefix_codes(input),
+            has_sentence,
             limit,
         ));
         out.truncate(limit);

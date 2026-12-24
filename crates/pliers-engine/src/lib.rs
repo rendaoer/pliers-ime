@@ -19,6 +19,7 @@ pub mod custom_scheme;
 pub mod dict;
 pub mod english;
 pub mod fetch;
+mod lm;
 mod pinyin;
 mod scheme;
 mod sentence;
@@ -325,6 +326,8 @@ pub struct Candidate {
     pub raw: bool,
     /// 上屏后按个人 bigram 联想出来的下一个词（`consumed = 0`，按 Del 可忘掉这条搭配）
     pub predicted: bool,
+    /// 整句候选切出来的词段（如 `["今天", "天气", "很好"]`），供引擎学习词段 bigram 与衔接尾词
+    pub segments: Vec<String>,
 }
 
 impl Candidate {
@@ -338,6 +341,7 @@ impl Candidate {
             english: false,
             raw: false,
             predicted: false,
+            segments: Vec::new(),
         }
     }
 
@@ -351,6 +355,7 @@ impl Candidate {
             english: false,
             raw: false,
             predicted: false,
+            segments: Vec::new(),
         }
     }
 
@@ -364,7 +369,14 @@ impl Candidate {
             english: false,
             raw: false,
             predicted: true,
+            segments: Vec::new(),
         }
+    }
+
+    /// 给整句候选挂上 Viterbi 切分出的词段
+    pub fn with_segments(mut self, segments: Vec<String>) -> Self {
+        self.segments = segments;
+        self
     }
 
     /// 用户自己拼出来的整句（按 Del 能删掉）
@@ -626,19 +638,50 @@ impl Engine {
         //    `hello` 的第一个候选就是 `hello`，`hel` 出 help/hello/hell。
         //    英文和中文**交错着排**，别让一排英文把中文全挤到后面（见 [`mix`]）
         let english = self.english_candidates();
-        // 3) 方案给的：整词、整句、以及"只匹配前面一段"的候选（带 consumed）
-        let mut chinese = self
-            .scheme
-            .candidates(&self.dict, &self.buffer, self.pool_size);
-        // 有上文时，把跟在 prev_word 后面的整串候选往前挪（绝不把分段候选顶到整词前面）
+        // 3) 方案给的：整词、整句、以及"只匹配前面一段"的候选（带 consumed），并透传上文词
+        let mut chinese = self.scheme.candidates_with_context(
+            &self.dict,
+            &self.buffer,
+            self.prev_word.as_deref(),
+            self.pool_size,
+        );
+        // 有上文时，按「个人 bigram 优先 + 强静态二元搭配」把匹配上文的整串候选往前挪
+        //（绝不把分段候选顶到整词前面；温和搭配不打乱正常词频）
         if let Some(prev) = self.prev_word.as_deref() {
             let buffer_chars = self.buffer.chars().count();
             let whole_end = chinese
                 .iter()
                 .take_while(|c| c.consumed >= buffer_chars)
                 .count();
-            chinese[..whole_end]
-                .sort_by_key(|c| std::cmp::Reverse(self.dict.bigram_count(prev, &c.text)));
+            chinese[..whole_end].sort_by_key(|c| {
+                let head = c
+                    .segments
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or(c.text.as_str());
+                let whole_cnt = self.dict.bigram_count(prev, &c.text);
+                let head_cnt = if head != c.text {
+                    self.dict.bigram_count(prev, head)
+                } else {
+                    0
+                };
+                let personal = whole_cnt.max(head_cnt);
+                let score = if personal > 0 {
+                    10_000 + personal.min(dict::USER_BOOST_CAP) * 100
+                } else {
+                    let static_b = lm::bigram_bonus(prev, &c.text).max(if head != c.text {
+                        lm::bigram_bonus(prev, head)
+                    } else {
+                        0.0
+                    });
+                    if static_b >= 2.8 {
+                        (static_b * 100.0) as i64
+                    } else {
+                        0
+                    }
+                };
+                std::cmp::Reverse(score)
+            });
         }
         for candidate in mix(english, chinese) {
             if !self.pool.iter().any(|old| old.text == candidate.text) {
@@ -755,12 +798,28 @@ impl Engine {
         matches!(keysym, 0xffe1..=0xffee | 0xfe03)
     }
 
-    /// 如果开了联想且库里有搭配记录，把下一个词装进候选池
+    /// 如果开了联想，把下一个词装进候选池：
+    /// 个人 `user_bigram` 优先；冷启动无个人记录时，用内置静态语言模型兜底（并过滤黑名单）
     fn load_predictions(&mut self, prev: &str) -> bool {
-        if !self.predict {
+        if !self.predict || prev.is_empty() {
             return false;
         }
-        let next = self.dict.next_words(prev, self.pool_size);
+        let personal = self.dict.next_words(prev, self.pool_size);
+        let next = if !personal.is_empty() {
+            personal
+        } else {
+            let hide_key = format!("#predict:{prev}");
+            let hidden = self.dict.hidden(&hide_key);
+            if hidden.iter().any(|item| item == "*") {
+                Vec::new()
+            } else {
+                lm::predictions(prev, self.pool_size + hidden.len())
+                    .into_iter()
+                    .filter(|word| !hidden.contains(word))
+                    .take(self.pool_size)
+                    .collect()
+            }
+        };
         if next.is_empty() {
             return false;
         }
@@ -876,11 +935,15 @@ impl Engine {
         let composing = !self.buffer.is_empty();
         let predicting = self.predicting();
 
-        // 能进组词的字符：由当前方案决定（全拼 a-z、微软双拼含 `;`、自定义码表按 alphabet）。
+        // 能进组词的字符：由当前方案决定（全拼 a-z 且组词中支持 `'` 隔音、微软双拼含 `;`、自定义码表按 alphabet）。
         // 大写有自己的去处，见下面那段
         if let Some(ch) = char::from_u32(key.keysym)
             && !ch.is_ascii_uppercase()
-            && self.scheme.accepts(ch.to_ascii_lowercase())
+            && if composing {
+                self.scheme.accepts_in_composing(ch.to_ascii_lowercase())
+            } else {
+                self.scheme.accepts(ch.to_ascii_lowercase())
+            }
         {
             self.buffer.push(ch);
             self.eat(key.keycode);
@@ -935,7 +998,11 @@ impl Engine {
                 self.clear_composing();
                 String::new()
             };
-            self.prev_word = None;
+            // 组词中直接打逗号/顿号（如 `jintian,` → 「今天，」）属于句内停顿，保留上文衔接；
+            // 联想状态下按标点或遇到句末标点则清掉上文
+            if !composing || !matches!(punctuation, "，" | "、") {
+                self.prev_word = None;
+            }
             return Action::Commit(format!("{word}{punctuation}"));
         }
 
@@ -1131,7 +1198,7 @@ impl Engine {
             if !candidate.predicted {
                 self.record_pick(&eaten, &candidate.text);
             }
-            self.note_pick(&candidate.text);
+            self.note_pick_candidate(&candidate);
         } else {
             self.prev_word = None;
         }
@@ -1139,7 +1206,11 @@ impl Engine {
         if rest.is_empty() {
             self.clear_composing();
             self.remember_phrase();
-            if !candidate.raw && self.load_predictions(&candidate.text) {
+            let predict_key = self.prev_word.clone();
+            if !candidate.raw
+                && let Some(prev) = predict_key.as_deref()
+                && self.load_predictions(prev)
+            {
                 Picked::Part {
                     text: candidate.text,
                     rest: self.preedit(),
@@ -1194,8 +1265,23 @@ impl Engine {
         }
         if candidate.predicted {
             if let Some(prev) = self.prev_word.clone() {
-                if let Err(e) = self.dict.forget_bigram(&prev, &text) {
-                    eprintln!("pliers: 删相邻词失败：{e}");
+                let removed_personal = match self.dict.forget_bigram(&prev, &text) {
+                    Ok(removed) => removed,
+                    Err(e) => {
+                        eprintln!("pliers: 删相邻词失败：{e}");
+                        false
+                    }
+                };
+                let hide_key = format!("#predict:{prev}");
+                if removed_personal {
+                    // 删掉该词下最后一条个人搭配时顺手屏蔽静态兜底，免得立刻又蹦出一堆静态词
+                    if self.dict.next_words(&prev, 1).is_empty()
+                        && let Err(e) = self.dict.hide(&hide_key, "*")
+                    {
+                        eprintln!("pliers: 记联想黑名单失败：{e}");
+                    }
+                } else if let Err(e) = self.dict.hide(&hide_key, &text) {
+                    eprintln!("pliers: 记联想黑名单失败：{e}");
                 }
                 self.clear_composing();
                 if !self.load_predictions(&prev) {
@@ -1244,7 +1330,7 @@ impl Engine {
         match picked {
             Some(candidate) => {
                 if !candidate.raw {
-                    self.note_pick(&candidate.text);
+                    self.note_pick_candidate(&candidate);
                 } else {
                     self.prev_word = None;
                 }
@@ -1293,17 +1379,37 @@ impl Engine {
         (!text.is_empty()).then_some(text)
     }
 
-    /// 用户挑了一个词：记一笔，下次它排得更靠前；有上文的话再记一笔相邻词
-    fn note_pick(&mut self, word: &str) {
+    /// 用户挑了一个候选：记用户词频；如果是整句候选，同步学习内部相邻词段 bigram，
+    /// 并把上文记忆更新为最后一个词段（而不是整句），保持跨句衔接连贯性
+    fn note_pick_candidate(&mut self, candidate: &Candidate) {
+        let word = candidate.text.as_str();
         if let Err(e) = self.dict.note_used(word) {
             eprintln!("pliers: 记用户词频失败：{e}");
         }
-        if let Some(prev) = self.prev_word.as_deref()
-            && let Err(e) = self.dict.note_bigram(prev, word)
-        {
-            eprintln!("pliers: 记相邻词失败：{e}");
+        if candidate.segments.len() >= 2 {
+            if let Some(prev) = self.prev_word.as_deref()
+                && let Err(e) = self.dict.note_bigram(prev, &candidate.segments[0])
+            {
+                eprintln!("pliers: 记相邻词失败：{e}");
+            }
+            for pair in candidate.segments.windows(2) {
+                if let Err(e) = self.dict.note_bigram(&pair[0], &pair[1]) {
+                    eprintln!("pliers: 记相邻词失败：{e}");
+                }
+            }
+            self.prev_word = candidate
+                .segments
+                .last()
+                .filter(|s| !s.is_empty())
+                .cloned();
+        } else {
+            if let Some(prev) = self.prev_word.as_deref()
+                && let Err(e) = self.dict.note_bigram(prev, word)
+            {
+                eprintln!("pliers: 记相邻词失败：{e}");
+            }
+            self.prev_word = (!word.is_empty()).then(|| word.to_string());
         }
-        self.prev_word = (!word.is_empty()).then(|| word.to_string());
     }
 }
 
@@ -1499,12 +1605,18 @@ mod tests {
 
     #[test]
     fn 两个辅音不冒英文() {
-        // `nh`、`bj` 是简拼/打错，不是英文单词的开头；以前会拿 `nhs`、`bjorn` 来补全。
-        // 现在两个字母里没有元音就不查英文词表，候选框里只留原文
+        // `nh` 是全拼简拼（你好），不该拿 `nhs` 来补全；
+        // `bj` 在测试小词库里无简拼词，且无元音，不冒英文只留原文
         let mut ime = engine();
         type_letters(&mut ime, "nh");
-        assert_eq!(ime.preedit().candidates, ["nh"]);
+        assert_eq!(ime.preedit().candidates[0], "你好", "{:?}", ime.preedit().candidates);
         assert!(!has(&ime, "nhs"), "{:?}", ime.preedit().candidates);
+
+        let mut bj = engine();
+        type_letters(&mut bj, "bj");
+        assert_eq!(bj.preedit().candidates, ["bj"]);
+        assert!(!has(&bj, "bjorn"), "{:?}", bj.preedit().candidates);
+
         // 有元音/半元音的两个字母照旧给补全（do → do/down…）。
         // 注意 `go` 不算：它是 `gou` 的半截，属于拼音的地盘
         let mut do_ = engine();
@@ -2855,5 +2967,64 @@ mod tests {
         // 删空后再打「你」就不会再弹联想了
         type_letters(&mut engine, "ni");
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你".into()));
+    }
+
+    #[test]
+    fn 整句上屏学习内部词段搭配并保留尾词为上文() {
+        let mut engine = engine();
+        // nihaoma 走 Viterbi 拼成「你好」+「吗」
+        type_letters(&mut engine, "nihaoma");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好吗".into()));
+        assert_eq!(
+            engine.dict.bigram_count("你好", "吗"),
+            1,
+            "整句上屏应学会内部词段 bigram"
+        );
+        assert_eq!(
+            engine.prev_word.as_deref(),
+            Some("吗"),
+            "上文应更新为整句最后一个词段而不是整句本身"
+        );
+    }
+
+    #[test]
+    fn 全拼组词中支持撇号隔音且句外仍打中文引号() {
+        let mut engine = engine();
+        // 未组词时 `'` 照常打中文单引号
+        assert_eq!(engine.on_key(key('\'' as u32)), Action::Commit("‘".into()));
+
+        // 组词中 `ni'hao` 吃进 buffer 并精准查「你好」
+        type_letters(&mut engine, "ni'hao");
+        assert_eq!(engine.text(), "ni'hao");
+        assert_eq!(engine.preedit().candidates[0], "你好");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
+    }
+
+    #[test]
+    fn 冷启动静态联想开箱即用且支持按_del_屏蔽单条() {
+        let dict = dict::testing::sample_dict();
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(
+            dict,
+            Box::new(scheme),
+            Settings {
+                predict: true,
+                ..Settings::default()
+            },
+        );
+        // 个人 bigram 为空时，上屏「我」立刻弹出内置静态联想
+        type_letters(&mut engine, "wo");
+        let Action::CommitAndContinue(text, rest) = engine.on_key(key(KEY_SPACE)) else {
+            panic!("冷启动开启联想后上屏「我」应弹出静态联想");
+        };
+        assert_eq!(text, "我");
+        assert!(!rest.candidates.is_empty());
+        let first = rest.candidates[0].clone();
+
+        // 按 Del 屏蔽第一条静态联想词，下一轮不再出现
+        let Action::UpdatePreedit(after) = engine.on_key(key(KEY_DELETE)) else {
+            panic!("Del 应刷新静态联想列表");
+        };
+        assert!(!after.candidates.contains(&first), "{after:?}");
     }
 }

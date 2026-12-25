@@ -17,43 +17,38 @@
 
 | 位置 | 内容 | 来源 |
 | --- | --- | --- |
-| 1 .. 1000 | 日常英语最常用的 1000 个词 | 上游词频表 |
-| 1001 .. ~1535 | 开发常用词（`config`/`stdout`/`iterator`/`kubernetes`…） | 本项目自己写的 [`tools/english-extra.txt`](../../../tools/english-extra.txt) |
-| 其余 | 上游词频表剩下的词（取到第 25000 名） | 上游词频表 |
+| 1 .. 1000 | 日常书面语最高频的 1000 个词（自动套用科技专有名词规范大小写，如 `Windows`、`Linux`、`Google`） | Google 20k 词频表 |
+| 1001 .. ~1770 | 系统 / AI / 开发 / 常用缩写分类词包（`iOS`/`macOS`/`NixOS`/`Wayland`/`Rust`/`Claude`/`Kubernetes`…） | [`packs/english/en-*.txt`](packs/english/) |
+| 其余 | Google 20k 剩余常用词（共约 20,200 词，已过滤缩写残渣与垃圾词） | Google 20k 词频表 |
 
-为什么掺一份自己写的：上游是**影视字幕**词频，口语词（`gonna`/`yeah`）排得很前，而敲代码
-最常打的那批词要么没有（`config`、`async`、`stdout`）、要么在两万名开外（`compiler`、`docker`）。
-把开发词插在"最常用的一千个词"之后，是让 `the`/`you`/`work` 这些日常词照样赢，
-剩下的位置让给开发词。
+为什么改用 Google 20k 而不是影视字幕词频：影视字幕里口语/拟声词（`gonna`/`grunts`/`sighs`）排得很前，而书面与技术场景最常打的 `software`、`security`、`network`、`Linux`、`database` 反而排在很后面甚至缺失。Google Trillion Word Web Corpus 20k（与雾凇拼音 `en_dicts` 同源）更贴合中英混输与日常办公/开发打字习惯。
 
 生成时做了这几件事（都是为了让候选干净）：
 
-* 只留纯小写字母的词 —— 输入法只认 a-z，`don't`、`café`、`hyeon-to` 匹配不上；
+* 只留纯 ASCII 字母词（支持专有名词规范大小写如 `iOS` / `macOS` / `GitHub`），匹配时不区分大小写；
 * 去掉一个字母的词：一个字母跟拼音的"首字母联想"完全分不开，运行时也不会拿它匹配英文；
-* 去掉缩写被切掉撇号之后的残渣（`don't` → `don`、`we're` → `re`、`I'll` → `ll`）——
-  它们会排到很前面（`don` 是第 31 名），给候选很奇怪。正经英文单词（`can`/`won`/`ill`/`its`/`id`）
-  不在此列。
+* 去掉缩写被切掉撇号之后的残渣（`don't` → `don`、`we're` → `re`、`I'll` → `ll`）以及网页爬虫/成人垃圾词（`xxx`/`porn`/`aaa` 等）。
 
 ## 许可
 
-* **1 .. 25000 名那份**（也就是文件里除了开发词以外的部分）：
-  [hermitdave/FrequencyWords](https://github.com/hermitdave/FrequencyWords) 的 `en_50k`，
-  词频来自 [OpenSubtitles2018](http://opus.nlpl.eu/OpenSubtitles2018.php)，内容按
-  **CC-BY-SA-4.0** 授权（仓库本身是 MIT：代码 MIT、内容 CC-BY-SA-4.0）。
-  这里是它的**衍生作品**（截取前 25000 个纯小写字母词、去掉缩写残渣），同样按 CC-BY-SA-4.0 提供。
-* **开发词那份**（`tools/english-extra.txt`）：本项目自己写的，跟代码一样 MIT OR Apache-2.0。
+* **通用书面语词频部分**：来自
+  [first20hours/google-10000-english](https://github.com/first20hours/google-10000-english) 的 `20k.txt`
+  （基于 Google Web Trillion Word Corpus），按 **MIT** 许可分发。
+* **英文分类词包部分**（`packs/english/en-{os,ai,dev,acronyms}.txt`）：本项目自维护，按 **MIT OR Apache-2.0** 分发。
 
-也就是说：这份词表（以及从它导出的 `english.db`）是 CC-BY-SA-4.0 的**数据**，而 pliers 的**代码**是 MIT/Apache-2.0，
-两者互不影响（词库资产是 GPL-3.0，又是另一回事，见 [docs/dictionary.md](../../../docs/dictionary.md)）。
+因此整份内置英文词表及导出的 `english.db.zst` 均保持纯净的 MIT / Apache-2.0 兼容许可。
 
 ## 重新生成 / 换成别的词表
 
 ```nushell
-# 默认从 GitHub 下上游词频表
+# 默认自动从 jsDelivr / GitHub 下载 Google 20k
 python3 tools/build_english_list.py
 
-# 已经有一份本地词频表（每行 `词 次数` 或只有词）
-python3 tools/build_english_list.py --source ~/en_50k.txt --limit 30000
+# 已经有一份本地词频表（每行 `词` 或 `词 次数`）
+python3 tools/build_english_list.py --source ~/20k.txt
+
+# 如需叠加第二份口语词频尾表补足到 25000 词
+python3 tools/build_english_list.py --source ~/20k.txt --secondary ~/en_50k.txt --limit 25000
 ```
 
 改完 `tools/english-extra.txt` 也要跑一次（CI 里那步就是这么干的，它还会比对仓库里这份，

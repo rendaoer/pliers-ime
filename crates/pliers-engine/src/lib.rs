@@ -1864,8 +1864,8 @@ mod tests {
         assert_eq!(candidates[0], "help", "补全按词频排：{candidates:?}");
         assert!(candidates.contains(&"hello".to_string()), "{candidates:?}");
         assert!(
-            candidates.contains(&"hell".to_string()),
-            "打到一半就该看见：{candidates:?}"
+            candidates.contains(&"held".to_string()),
+            "打到一半就该看见高频书面词：{candidates:?}"
         );
         // 空格上屏的是选中的补全（想原样上屏就按回车，或者把词打完）
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("help".into()));

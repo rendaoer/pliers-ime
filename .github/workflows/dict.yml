@@ -101,15 +101,15 @@ jobs:
           curl -fsSL -o corpus-zhwiki/zhwiki.dict.yaml "$ZHWIKI_URL"
           cargo run --release -p pliers-dict -- --rime corpus-zhwiki --out pinyin-zhwiki.db
 
-      # 英文词表：上游 en_50k（OpenSubtitles 词频）+ 我们自己那份开发词表，
+      # 英文词表：上游 Google Web Trillion Word Corpus 20k（MIT）+ 内置科技/系统/AI 分类词包，
       # 由 tools/build_english_list.py 合成，再用 pliers-dict 导成 english.db。
       # 跟拼音词库分开打包，可以单独更新
       - name: 构建英文词表
         run: |
-          curl -fsSL -o en_50k.txt \
-            "https://raw.githubusercontent.com/hermitdave/FrequencyWords/master/content/2018/en/en_50k.txt"
-          python3 tools/build_english_list.py --source en_50k.txt --out english.txt
-          test "$(grep -c '^[a-z]' english.txt)" -gt 20000
+          curl -fsSL -o google-20k.txt \
+            "https://raw.githubusercontent.com/first20hours/google-10000-english/master/20k.txt"
+          python3 tools/build_english_list.py --source google-20k.txt --out english.txt
+          test "$(grep -c '^[A-Za-z]' english.txt)" -gt 20000
           # 跟仓库里那份比一比：不一样说明上游词频表变了，提醒一句（不算失败）
           if ! diff -q english.txt crates/pliers-engine/data/english.txt >/dev/null; then
             echo "::warning::生成的词表跟仓库里那份不一样（上游数据更新了？）—— 想同步就重跑一次脚本并提交"

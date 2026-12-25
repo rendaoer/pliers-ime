@@ -19,6 +19,7 @@ pub mod custom_scheme;
 pub mod dict;
 pub mod english;
 pub mod fetch;
+pub mod key;
 mod lm;
 mod pinyin;
 mod scheme;
@@ -28,9 +29,10 @@ pub mod skin;
 pub use config::{Config, EXAMPLE as EXAMPLE_CONFIG, SchemeConfig};
 pub use dict::Dict;
 pub use english::Words;
+pub use key::{Key, KeyInput};
 pub use pinyin::SYLLABLES;
 pub use scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
-pub use skin::{PopupLayout, ResolvedSkin, SkinColors};
+pub use skin::{PopupLayout, ResolvedSkin, SkinColors, SystemColorScheme};
 
 /// 英文补全和中文候选交错着排：英文第一个打头（这串字母都不像拼音了，
 /// 英文最可能是想要的），之后中文、英文轮流 —— `hel` 排成
@@ -53,48 +55,6 @@ fn mix(english: Vec<Candidate>, chinese: Vec<Candidate>) -> Vec<Candidate> {
     }
     out
 }
-
-/// 空格（X11 keysym）
-pub const KEY_SPACE: u32 = 0x20;
-/// 退格
-pub const KEY_BACKSPACE: u32 = 0xff08;
-/// 回车
-pub const KEY_RETURN: u32 = 0xff0d;
-/// 小键盘回车
-pub const KEY_KP_ENTER: u32 = 0xff8d;
-/// Esc
-pub const KEY_ESCAPE: u32 = 0xff1b;
-/// Tab（翻下一个候选）
-pub const KEY_TAB: u32 = 0xff09;
-/// Shift+Tab：keysym 不是 Tab，而是 ISO_Left_Tab
-pub const KEY_ISO_LEFT_TAB: u32 = 0xfe20;
-/// ←
-pub const KEY_LEFT: u32 = 0xff51;
-/// ↑
-pub const KEY_UP: u32 = 0xff52;
-/// →
-pub const KEY_RIGHT: u32 = 0xff53;
-/// ↓
-pub const KEY_DOWN: u32 = 0xff54;
-/// PageUp / PageDown
-pub const KEY_PAGE_UP: u32 = 0xff55;
-pub const KEY_PAGE_DOWN: u32 = 0xff56;
-/// `,` `.` 和 `-` `=`：也是翻页键（中文输入法的老习惯，微软拼音用的是 `-` `=`）
-pub const KEY_COMMA: u32 = 0x2c;
-pub const KEY_PERIOD: u32 = 0x2e;
-pub const KEY_MINUS: u32 = 0x2d;
-pub const KEY_EQUAL: u32 = 0x3d;
-
-/// Del：把选中的候选"忘掉"（用户自己拼的句子能删，词库里的词只能清偏好）
-pub const KEY_DELETE: u32 = 0xffff;
-
-/// 数字 1..9：直接选第几个候选上屏（keysym 就是 ASCII '1'..'9'）
-const KEY_1: u32 = 0x31;
-const KEY_9: u32 = 0x39;
-/// 小键盘的数字（NumLock 开着时是 KP_1..KP_9）。用惯了数字小键盘的人
-/// 选词也会去按它 —— 不认的话这些键会漏给应用，在输入框里打出 "1"
-const KEY_KP_1: u32 = 0xffb1;
-const KEY_KP_9: u32 = 0xffb9;
 
 /// 中英文模式
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
@@ -169,6 +129,67 @@ impl ToggleKeys {
     }
 }
 
+/// 哪些按键用来在候选框里整页翻页
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PageKeys {
+    /// ↑ / ↓ 方向键
+    pub arrows: bool,
+    /// PageUp / PageDown
+    pub page: bool,
+    /// `-` / `=`（传统微软拼音习惯）
+    pub minus_equal: bool,
+    /// `[` / `]`（Rime / 开发者习惯）
+    pub bracket: bool,
+    /// `,` / `.`（关闭中文标点时生效）
+    pub comma_period: bool,
+}
+
+impl Default for PageKeys {
+    fn default() -> Self {
+        // 默认只用 ↑/↓ 和 PageUp/PageDown，把 `-` `=` 释放出来方便直接打连字符和等号
+        Self {
+            arrows: true,
+            page: true,
+            minus_equal: false,
+            bracket: false,
+            comma_period: false,
+        }
+    }
+}
+
+impl PageKeys {
+    /// 解析配置里的写法。写空数组就是不启用整页翻页键（仍可用 ←/→ 或 Tab 跨页）
+    pub fn parse(keys: &[String]) -> Result<Self, String> {
+        let mut parsed = Self {
+            arrows: false,
+            page: false,
+            minus_equal: false,
+            bracket: false,
+            comma_period: false,
+        };
+        for key in keys {
+            match key.trim().to_ascii_lowercase().as_str() {
+                "arrows" | "up+down" => parsed.arrows = true,
+                "page" | "pgup+pgdn" | "pageup+pagedown" => parsed.page = true,
+                "minus_equal" | "-=" | "-" => parsed.minus_equal = true,
+                "bracket" | "[]" => parsed.bracket = true,
+                "comma_period" | ",." => parsed.comma_period = true,
+                other => {
+                    return Err(format!(
+                        "不认识的翻页键 {other:?}：可选 \"arrows\"（↑/↓）、\"page\"（PageUp/PageDown）、\"minus_equal\"（-/=）、\"bracket\"（[/]）、\"comma_period\"（,/.）"
+                    ));
+                }
+            }
+        }
+        Ok(parsed)
+    }
+}
+
+/// 英文/代码词里常见的连接符号：在英文或非拼音串后输入它们时直接并入原文，不触发中文上屏
+fn is_code_connector(ch: char) -> bool {
+    matches!(ch, '-' | '_' | '.' | '/' | ':' | '@' | '+')
+}
+
 /// 引擎的行为开关（都来自配置文件）
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -182,6 +203,8 @@ pub struct Settings {
     pub pool: usize,
     /// 用哪些键切中英文
     pub toggle_keys: ToggleKeys,
+    /// 用哪些键在候选框里整页翻页
+    pub page_keys: PageKeys,
     /// 启动时是中文还是英文
     pub start_mode: Mode,
     /// 切换模式时在光标处弹一下"中/英"
@@ -199,11 +222,12 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            limit: 9,
+            limit: 7,
             chinese_punctuation: true,
             predict: false,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
+            page_keys: PageKeys::default(),
             start_mode: Mode::Chinese,
             indicator: true,
             english: true,
@@ -215,68 +239,36 @@ impl Default for Settings {
 }
 
 /// 中文标点：中文模式下这些半角符号打成全角（搜狗/fcitx 的常规映射）。
-/// 没列进来的（`-` `=` `@` `#` `%` `&` `*` `/` 之类）照旧原样，
-/// 其中 `-` `=` 还是翻页键
-const CHINESE_PUNCTUATION: &[(u32, &str)] = &[
-    (0x2c, "，"),
-    (0x2e, "。"),
-    (0x3f, "？"),
-    (0x21, "！"),
-    (0x3b, "；"),
-    (0x3a, "："),
-    (0x28, "（"),
-    (0x29, "）"),
-    (0x5b, "【"),
-    (0x5d, "】"),
-    (0x7b, "「"),
-    (0x7d, "」"),
-    (0x3c, "《"),
-    (0x3e, "》"),
-    (0x22, "“"),
-    (0x27, "‘"),
-    (0x5c, "、"),
-    (0x5f, "——"),
-    (0x5e, "……"),
-    (0x24, "￥"),
-    (0x7e, "～"),
+/// `"` 与 `'` 由 `Engine::map_chinese_punctuation` 按开闭状态成对交替输出 `“`/`”`、`‘`/`’`；
+/// 没列进来的（`-` `=` `@` `#` `%` `&` `*` `/` 之类）照旧原样
+const CHINESE_PUNCTUATION: &[(char, &str)] = &[
+    (',', "，"),
+    ('.', "。"),
+    ('?', "？"),
+    ('!', "！"),
+    (';', "；"),
+    (':', "："),
+    ('(', "（"),
+    (')', "）"),
+    ('[', "【"),
+    (']', "】"),
+    ('{', "「"),
+    ('}', "」"),
+    ('<', "《"),
+    ('>', "》"),
+    ('\\', "、"),
+    ('_', "——"),
+    ('^', "……"),
+    ('$', "￥"),
+    ('~', "～"),
 ];
 
-/// 这个 keysym 对应的中文标点（没有就是 None）
-fn chinese_punctuation(keysym: u32) -> Option<&'static str> {
+/// 这个字符对应的中文标点（没有就是 None）
+fn chinese_punctuation(ch: char) -> Option<&'static str> {
     CHINESE_PUNCTUATION
         .iter()
-        .find(|(code, _)| *code == keysym)
+        .find(|(code, _)| *code == ch)
         .map(|(_, text)| *text)
-}
-
-/// Shift 的 keysym（左右两个）
-fn is_shift(keysym: u32) -> bool {
-    keysym == 0xffe1 || keysym == 0xffe2
-}
-
-/// 这个 keysym 是不是"能打出一个可见半角字符"的键（字母、数字、符号都算）。
-/// 只看 0x20..=0x7e 这一段：符号（/ ; ' [ ] 0）和**大写字母**都在里面，
-/// 而 F1、Home、方向键、以及 Shift_L(0xffe1)/Caps_Lock 这些**功能键**
-/// 都在外面 —— 它们不该把正在组的词提前上屏
-fn is_printable(keysym: u32) -> bool {
-    (0x20..=0x7e).contains(&keysym)
-}
-
-/// 协议层翻译好的一个按键事件（keycode + keysym + 修饰键状态）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KeyInput {
-    /// 物理按键编号（Linux evdev），记着它是为了把按下和抬起配上对
-    pub keycode: u32,
-    /// 字符编号（X11 keysym）：按键在**当前修饰键状态**下对应的字符，
-    /// 所以 Shift/Caps Lock 打出来的大写在这里就是 'A'（0x41）
-    pub keysym: u32,
-    pub pressed: bool,
-    /// Ctrl/Alt/Super 之一按着：这是快捷键，不能拿去组词
-    pub shortcut: bool,
-    /// 具体是 Ctrl 按着（用来认 Ctrl+空格；Alt+空格得留给应用）
-    pub ctrl: bool,
-    /// 现在有输入框在用吗（没有的话按键只能原样转发）
-    pub active: bool,
 }
 
 /// 组词状态的一份快照 = 候选框要显示的全部内容。
@@ -452,6 +444,8 @@ pub struct Engine {
     mode: Mode,
     /// 切换键
     toggle: ToggleKeys,
+    /// 候选框整页翻页键
+    page_keys: PageKeys,
     /// 切换时要不要弹提示（协议层问它）
     indicator: bool,
     /// 中文标点：中文模式下把 `,` `.` `?` 这些打成 `，` `。` `？`
@@ -466,6 +460,13 @@ pub struct Engine {
     english_limit: usize,
     /// Shift 按下之后还没抬起来，且中间没按别的键（"轻按 Shift"用）
     shift_tap: bool,
+    /// 中文双引号 / 单引号配对状态（false = 下次出左引号“/‘，true = 下次出右引号”/’）
+    double_quote_open: bool,
+    single_quote_open: bool,
+    /// 紧邻上一键若刚上屏了中文引号，记下种类，方便立刻按退格删除时回滚开闭状态
+    last_quote: Option<QuoteKind>,
+    /// 紧邻上一键在非组词态下敲了半角数字：紧随其后的 `.` / `:` 保持半角（`3.14`、`0.8.1`、`12:30`）
+    after_digit: bool,
 
     /// 攒着的东西：要么是拼音（全小写），要么是英文原文（混进了大写字母）
     buffer: String,
@@ -483,6 +484,12 @@ pub struct Engine {
     picked_parts: usize,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum QuoteKind {
+    Double,
+    Single,
+}
+
 impl Engine {
     pub fn new(dict: Dict, scheme: Box<dyn Scheme>, settings: Settings) -> Self {
         Self {
@@ -496,6 +503,7 @@ impl Engine {
             picked_parts: 0,
             mode: settings.start_mode,
             toggle: settings.toggle_keys,
+            page_keys: settings.page_keys,
             indicator: settings.indicator,
             chinese_punctuation: settings.chinese_punctuation,
             predict: settings.predict,
@@ -510,6 +518,10 @@ impl Engine {
             }),
             english_limit: settings.english_limit,
             shift_tap: false,
+            double_quote_open: false,
+            single_quote_open: false,
+            last_quote: None,
+            after_digit: false,
             buffer: String::new(),
             cursor: 0,
             consumed: Vec::new(),
@@ -519,6 +531,15 @@ impl Engine {
     /// 按配置文件建引擎：打开词库、装上方案
     pub fn from_config(config: &Config) -> dict::Result<Self> {
         let (dict, scheme) = config.build_engine_parts()?;
+        Ok(Self::new(dict, scheme, config.settings()?))
+    }
+
+    /// 按配置文件建引擎，但显式指定用户数据文件路径（供 `pliers lookup` 挂临时副本只读试打）
+    pub fn from_config_with_user_path(
+        config: &Config,
+        user_path: &std::path::Path,
+    ) -> dict::Result<Self> {
+        let (dict, scheme) = config.build_engine_parts_with_user_path(user_path)?;
         Ok(Self::new(dict, scheme, config.settings()?))
     }
 
@@ -608,10 +629,26 @@ impl Engine {
         self.page() * self.limit
     }
 
-    /// 这串是不是"英文原文"：里面混着用户按 Shift / Caps Lock 敲出来的大写字母。
-    /// 是的话就不查词了 —— 空格/回车原样上屏，一个候选都不出
+    /// 这串是不是"英文/代码原文"：里面混着大写字母或连接符号（`- _ . / : @ +` 等）。
+    /// 是的话不再匹配中文拼音，但会把原文（以及纯字母时的大小写感知英文补全）保留在选词框内，
+    /// 避免选词框突然消失；默认选中原文，空格/回车直接上屏
     fn literal(&self) -> bool {
-        self.buffer.chars().any(|c| c.is_ascii_uppercase())
+        self.buffer
+            .chars()
+            .any(|c| c.is_ascii_uppercase() || is_code_connector(c))
+    }
+
+    /// 当前组词缓冲是否处于英文/代码上下文（不像拼音，或当前选中候选已经是英文/原文）
+    fn english_or_code_buffer(&self) -> bool {
+        if self.buffer.is_empty() {
+            return false;
+        }
+        if !self.scheme.looks_pinyin(&self.buffer) {
+            return true;
+        }
+        self.pool
+            .get(self.cursor)
+            .is_some_and(|c| c.english || c.raw)
     }
 
     /// 问方案要候选。查一次库，把候选池灌满（只在输入变了的时候调 ——
@@ -621,10 +658,14 @@ impl Engine {
     /// 这样候选框始终有东西显示 —— 在终端这类不画预编辑的应用里，
     /// 空候选框看起来就像"输入法没反应"；空格照样把原文交出去
     fn refresh_pool(&mut self) {
-        if self.buffer.is_empty() || self.literal() {
-            // 空串没什么好查的；带大写的串是英文原文（`nN`、`NIHAO`），
-            // 更不能拿去匹配拼音 —— "打 NIHC 也蹦出词"就是这么来的
+        if self.buffer.is_empty() {
             self.pool.clear();
+            return;
+        }
+        if self.literal() {
+            // 带大写的串（`nN`、`heL`、`nixOS`）不再匹配中文拼音，
+            // 但保留原文在选词框首位（并附带大小写感知的英文补全），不让选词框消失
+            self.pool = self.literal_candidates();
             return;
         }
         // 1) 用户自己拼过的整串（分段挑出来的句子）：这是他自己的选择，排最前
@@ -645,8 +686,9 @@ impl Engine {
             self.prev_word.as_deref(),
             self.pool_size,
         );
-        // 有上文时，按「个人 bigram 优先 + 强静态二元搭配」把匹配上文的整串候选往前挪
-        //（绝不把分段候选顶到整词前面；温和搭配不打乱正常词频）
+        // 有上文时，按「个人整词 bigram 优先 + 强静态二元搭配」把匹配上文的整串候选往前挪
+        //（绝不把分段候选顶到整词前面；也不按整句首字 `segments[0]` 抢位，避免「的 → 是」
+        // 把单字拆出的「是后/是见」顶到「时候/时间」前面 —— 整句首词衔接已由 Viterbi 内部处理）
         if let Some(prev) = self.prev_word.as_deref() {
             let buffer_chars = self.buffer.chars().count();
             let whole_end = chinese
@@ -654,26 +696,11 @@ impl Engine {
                 .take_while(|c| c.consumed >= buffer_chars)
                 .count();
             chinese[..whole_end].sort_by_key(|c| {
-                let head = c
-                    .segments
-                    .first()
-                    .map(String::as_str)
-                    .unwrap_or(c.text.as_str());
                 let whole_cnt = self.dict.bigram_count(prev, &c.text);
-                let head_cnt = if head != c.text {
-                    self.dict.bigram_count(prev, head)
+                let score = if whole_cnt > 0 {
+                    10_000 + whole_cnt.min(dict::USER_BOOST_CAP) * 100
                 } else {
-                    0
-                };
-                let personal = whole_cnt.max(head_cnt);
-                let score = if personal > 0 {
-                    10_000 + personal.min(dict::USER_BOOST_CAP) * 100
-                } else {
-                    let static_b = lm::bigram_bonus(prev, &c.text).max(if head != c.text {
-                        lm::bigram_bonus(prev, head)
-                    } else {
-                        0.0
-                    });
+                    let static_b = lm::bigram_bonus(prev, &c.text);
                     if static_b >= 2.8 {
                         (static_b * 100.0) as i64
                     } else {
@@ -756,6 +783,49 @@ impl Engine {
             .collect()
     }
 
+    /// 大小写混合串的选词框候选：原文稳居第 1 项（空格直接原样上屏），
+    /// 若为纯字母且开启英文补全，附加大小写感知的英文词表补全。
+    fn literal_candidates(&mut self) -> Vec<Candidate> {
+        let mut out = vec![Candidate::whole(self.buffer.clone(), &self.buffer).as_raw()];
+        if self.buffer.len() < 2 || !self.buffer.bytes().all(|b| b.is_ascii_alphabetic()) {
+            return out;
+        }
+        let Some(words) = &self.english else {
+            return out;
+        };
+        let lower = self.buffer.to_ascii_lowercase();
+        let hidden = self.dict.hidden(dict::ENGLISH_HIDE_KEY);
+        let mut hits: Vec<(String, i64)> = words
+            .candidates(&lower, self.english_limit + hidden.len())
+            .into_iter()
+            .filter(|word| !hidden.contains(word))
+            .map(|word| (word, 0))
+            .collect();
+        hits.truncate(self.english_limit);
+        if hits.is_empty() {
+            return out;
+        }
+        let texts: Vec<String> = hits.iter().map(|(word, _)| word.clone()).collect();
+        let boosts = self.dict.boosts(&texts);
+        for (word, count) in &mut hits {
+            *count = boosts.get(word).copied().unwrap_or(0);
+        }
+        hits.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+
+        let all_upper = self.buffer.bytes().all(|b| b.is_ascii_uppercase());
+        for (word, _) in hits {
+            let styled = if all_upper {
+                word.to_ascii_uppercase()
+            } else {
+                format!("{}{}", self.buffer, &word[self.buffer.len()..])
+            };
+            if !out.iter().any(|c| c.text == styled) {
+                out.push(Candidate::whole(styled, &self.buffer).english());
+            }
+        }
+        out
+    }
+
     /// 记下"这一次按下被我们吃掉了"：它的抬起也得吃掉，不然应用会收到一个
     /// 没按下过的抬起。同一个键只记一笔 —— 长按重复会把同一个键喂很多次，
     /// 记成一堆没有意义（抬起时本来就一次清光）
@@ -772,6 +842,33 @@ impl Engine {
         self.prev_word = None;
         self.consumed.clear();
         self.shift_tap = false;
+        self.double_quote_open = false;
+        self.single_quote_open = false;
+        self.last_quote = None;
+        self.after_digit = false;
+    }
+
+    /// 映射中文标点：双引号 `"` 与单引号 `'` 成对交替输出 `“`/`”` 和 `‘`/`’`，其余查固定映射表
+    fn map_chinese_punctuation(&mut self, ch: char) -> Option<&'static str> {
+        match ch {
+            '"' => {
+                let out = if self.double_quote_open { "”" } else { "“" };
+                self.double_quote_open = !self.double_quote_open;
+                self.last_quote = Some(QuoteKind::Double);
+                Some(out)
+            }
+            '\'' => {
+                let out = if self.single_quote_open { "’" } else { "‘" };
+                self.single_quote_open = !self.single_quote_open;
+                self.last_quote = Some(QuoteKind::Single);
+                Some(out)
+            }
+            other => {
+                let out = chinese_punctuation(other)?;
+                self.last_quote = None;
+                Some(out)
+            }
+        }
     }
 
     /// 切中英文：正在组的词不能被丢掉，交出来让调用方上屏（返回 Some(原始拼音)）。
@@ -779,6 +876,8 @@ impl Engine {
     fn switch_mode(&mut self) -> Option<String> {
         self.mode = self.mode.toggle();
         self.prev_word = None;
+        self.last_quote = None;
+        self.after_digit = false;
         self.take_raw()
     }
 
@@ -791,11 +890,6 @@ impl Engine {
     fn dismiss_prediction(&mut self) {
         self.clear_composing();
         self.prev_word = None;
-    }
-
-    /// 是不是修饰键（Shift/Ctrl/Alt/Super 等）：单独按下它不打断上文或联想
-    fn is_modifier(keysym: u32) -> bool {
-        matches!(keysym, 0xffe1..=0xffee | 0xfe03)
     }
 
     /// 如果开了联想，把下一个词装进候选池：
@@ -876,7 +970,7 @@ impl Engine {
         // 组词当中切模式的话，打了一半的字母要上屏（见下面 tapped）
         let mut tapped: Option<String> = None;
         if self.toggle.shift_tap {
-            if is_shift(key.keysym) {
+            if key.key == Key::Shift {
                 if key.pressed {
                     self.shift_tap = true;
                 } else if std::mem::take(&mut self.shift_tap) {
@@ -889,7 +983,7 @@ impl Engine {
 
         // Ctrl+空格：切换模式，这个键谁都不给（它是输入法的热键）。
         // 注意必须认准 Ctrl：Alt+空格在很多应用里是窗口菜单
-        if key.pressed && self.toggle.ctrl_space && key.ctrl && key.keysym == KEY_SPACE {
+        if key.pressed && self.toggle.ctrl_space && key.ctrl && key.key == Key::SPACE {
             let leftover = self.switch_mode();
             self.eat(key.keycode);
             // 组词当中按了切换键：先把打了一半的字母上屏，别让它们凭空消失
@@ -920,10 +1014,10 @@ impl Engine {
         }
 
         // Ctrl/Alt/Super 按着的都是快捷键（Ctrl+A 全选、Ctrl+C 中断、Alt+F 菜单），
-        // 一律原样转发。注意 key_get_one_sym() **不做** Control 变换：按住 Ctrl 时 'a'
-        // 解出来还是 0x61（只有 key_get_utf8() 才给 \x01），光看 keysym 分不出来，
-        // 只能靠协议层给的 shortcut 标志
+        // 一律原样转发。平台前端负责告知 shortcut 标志
         if key.shortcut {
+            self.last_quote = None;
+            self.after_digit = false;
             if self.predicting() {
                 self.dismiss_prediction();
                 return Action::CommitAndForward(String::new());
@@ -935,9 +1029,44 @@ impl Engine {
         let composing = !self.buffer.is_empty();
         let predicting = self.predicting();
 
+        // 紧跟在引号后的退格（非组词/非联想）：用户删掉了刚打出的左/右引号，同步回滚开闭状态，
+        // 避免删掉 `“` 后再按 `"` 直接蹦出右引号 `”`
+        if !composing && !predicting && key.key == Key::Backspace {
+            if let Some(kind) = self.last_quote.take() {
+                match kind {
+                    QuoteKind::Double => self.double_quote_open = !self.double_quote_open,
+                    QuoteKind::Single => self.single_quote_open = !self.single_quote_open,
+                }
+            }
+            self.after_digit = false;
+            self.prev_word = None;
+            return Action::Forward;
+        }
+
+        // 只要按了非修饰键，上一键的"刚打完引号"标记就失效（新引号由下面重新写入）；
+        // "刚打完数字"标志先取出来供下面的智能小数点/冒号判断使用
+        let was_after_digit = self.after_digit;
+        if !key.key.is_modifier() {
+            self.last_quote = None;
+            self.after_digit = false;
+        }
+
+        // 数字后的 `.` 和 `:` 在非组词中文模式下保持半角（`3.14`、`0.8.1`、`12:30`）
+        if !composing
+            && was_after_digit
+            && matches!(key.key, Key::Char('.' | ':'))
+        {
+            if predicting {
+                self.dismiss_prediction();
+                return Action::CommitAndForward(String::new());
+            }
+            self.prev_word = None;
+            return Action::Forward;
+        }
+
         // 能进组词的字符：由当前方案决定（全拼 a-z 且组词中支持 `'` 隔音、微软双拼含 `;`、自定义码表按 alphabet）。
         // 大写有自己的去处，见下面那段
-        if let Some(ch) = char::from_u32(key.keysym)
+        if let Key::Char(ch) = key.key
             && !ch.is_ascii_uppercase()
             && if composing {
                 self.scheme.accepts_in_composing(ch.to_ascii_lowercase())
@@ -964,7 +1093,7 @@ impl Engine {
         // 都是用户想打的英文原文。原样并进 buffer，整串不再匹配中文，
         // 空格/回车时原样上屏（nihao 之后按 Shift+A 就是 nihaoA）
         if composing
-            && let Some(ch) = char::from_u32(key.keysym)
+            && let Key::Char(ch) = key.key
             && ch.is_ascii_uppercase()
         {
             self.buffer.push(ch);
@@ -972,24 +1101,53 @@ impl Engine {
             return self.changed();
         }
 
-        // 已经在打英文原文了（buffer 里混进了大写）：后面敲的字母、数字、符号
+        // 已经在打英文/代码原文了（buffer 里混进了大写或连接符）：后面敲的字母、数字、符号
         // 也一起并进来 —— 不然它们会被当成"野生字符"插到预编辑前面，
         // 数字更是会被当成选词直接吃掉。空格/回车才收尾
         if self.literal()
-            && key.keysym != KEY_SPACE
-            && is_printable(key.keysym)
-            && let Some(ch) = char::from_u32(key.keysym)
+            && key.key != Key::SPACE
+            && key.key.is_printable()
+            && let Key::Char(ch) = key.key
         {
             self.buffer.push(ch);
             self.eat(key.keycode);
             return self.changed();
         }
 
-        // 中文标点：中文模式下 `,` `.` `?` 这些直接打成全角。
+        // 智能区分英文/代码连接符：当前缓冲不像拼音（或已选中英文/原文候选）时，
+        // 敲 `- _ . / : @ +` 直接并入原文留在选词框（如 `pliers-ime`、`foo_bar`、`config.toml`、`src/main.rs`），
+        // 不触发中文上屏、不转全角标点、也不被翻页键抢走
+        if composing
+            && let Key::Char(ch) = key.key
+            && is_code_connector(ch)
+            && self.english_or_code_buffer()
+        {
+            self.buffer.push(ch);
+            self.eat(key.keycode);
+            return self.changed();
+        }
+
+        // 若显式启用了 `[` / `]` 翻页，组词中优先翻页（没在组词时仍按中文标点输出「【】」）
+        if composing && self.page_keys.bracket {
+            match key.key {
+                Key::Char('[') => {
+                    self.eat(key.keycode);
+                    return self.step(-(self.limit as i32));
+                }
+                Key::Char(']') => {
+                    self.eat(key.keycode);
+                    return self.step(self.limit as i32);
+                }
+                _ => {}
+            }
+        }
+
+        // 中文标点：中文模式下 `,` `.` `?` 这些直接打成全角，`"` / `'` 成对交替输出左右引号。
         // 组词当中还要先把候选上屏（`nihao,` → 「你好，」），一步到位 ——
         // 走的是 commit_string，不用转发原键，所以应用收到的一定是全角那个
         if self.chinese_punctuation
-            && let Some(punctuation) = chinese_punctuation(key.keysym)
+            && let Key::Char(ch) = key.key
+            && let Some(punctuation) = self.map_chinese_punctuation(ch)
         {
             self.eat(key.keycode);
             let word = if composing {
@@ -1006,13 +1164,13 @@ impl Engine {
             return Action::Commit(format!("{word}{punctuation}"));
         }
 
-        match key.keysym {
+        match key.key {
             // 空格：把选中的候选交给应用（nihao → 你好）；没在组词就当普通空格
-            KEY_SPACE if composing || predicting => self.commit_candidate(key.keycode),
+            Key::SPACE if composing || predicting => self.commit_candidate(key.keycode),
 
             // 回车：把还没转换的内容原样提交，不把回车交给应用
             //（否则表单会被顺手提交掉）
-            KEY_RETURN | KEY_KP_ENTER if composing => {
+            Key::Enter if composing => {
                 self.eat(key.keycode);
                 let text = std::mem::take(&mut self.buffer);
                 self.abandon();
@@ -1021,7 +1179,7 @@ impl Engine {
             }
 
             // Esc：取消这次组词/退掉联想，这个键谁也不给（否则会顺手退出全屏、关掉弹窗）
-            KEY_ESCAPE if composing || predicting => {
+            Key::Escape if composing || predicting => {
                 self.eat(key.keycode);
                 self.abandon();
                 self.prev_word = None;
@@ -1030,13 +1188,13 @@ impl Engine {
 
             // Del：把选中的候选"忘掉" —— 用户自己拼出来的整句能删掉；
             // 词库里真有的词只能清掉"我用过它"的偏好（词条是导入的，不该被删）
-            KEY_DELETE if composing || predicting => {
+            Key::Delete if composing || predicting => {
                 self.eat(key.keycode);
                 self.forget()
             }
 
             // 退格：删掉一个字符（候选列表跟着重算，选中回到第一个）
-            KEY_BACKSPACE if composing => {
+            Key::Backspace if composing => {
                 self.eat(key.keycode);
                 self.buffer.pop();
                 self.changed()
@@ -1044,54 +1202,64 @@ impl Engine {
 
             // 候选框是**横排**的，所以方向键按"沿着这一行"和"换一行"分：
             //   ←→ 在候选之间挪（挪出这一页会自动翻页，页是算出来的）
-            //   ↑↓ 整页翻（跟 , . / - = / PgUp PgDn 一样）
+            //   ↑↓ / PgUp PgDn（及可选的 - = / [ ] / , .）整页翻
             // 组词当中方向键一律不去动输入框里的光标
-            KEY_RIGHT if composing => {
+            Key::Right if composing => {
                 self.eat(key.keycode);
                 self.step(1)
             }
-            KEY_TAB if composing || predicting => {
+            Key::Tab if composing || predicting => {
                 self.eat(key.keycode);
                 self.step(1)
             }
 
-            KEY_LEFT if composing => {
+            Key::Left if composing => {
                 self.eat(key.keycode);
                 self.step(-1)
             }
-            KEY_ISO_LEFT_TAB if composing || predicting => {
+            Key::BackTab if composing || predicting => {
                 self.eat(key.keycode);
                 self.step(-1)
             }
 
-            // ↑ / , / - / PageUp：上一页；↓ / . / = / PageDown：下一页。
-            // 一页一页翻，页内位置保持（光标 ±整页，取模绕圈）
-            KEY_UP | KEY_COMMA if composing => {
+            // 整页翻页键（由 `engine.page_keys` 控制，默认只开 arrows + page，释放 - =）
+            Key::Up if composing && self.page_keys.arrows => {
                 self.eat(key.keycode);
                 self.step(-(self.limit as i32))
             }
-            KEY_MINUS | KEY_PAGE_UP if composing || predicting => {
-                self.eat(key.keycode);
-                self.step(-(self.limit as i32))
-            }
-
-            KEY_DOWN | KEY_PERIOD if composing => {
+            Key::Down if composing && self.page_keys.arrows => {
                 self.eat(key.keycode);
                 self.step(self.limit as i32)
             }
-            KEY_EQUAL | KEY_PAGE_DOWN if composing || predicting => {
+            Key::PageUp if (composing || predicting) && self.page_keys.page => {
+                self.eat(key.keycode);
+                self.step(-(self.limit as i32))
+            }
+            Key::PageDown if (composing || predicting) && self.page_keys.page => {
+                self.eat(key.keycode);
+                self.step(self.limit as i32)
+            }
+            Key::Char('-') if (composing || predicting) && self.page_keys.minus_equal => {
+                self.eat(key.keycode);
+                self.step(-(self.limit as i32))
+            }
+            Key::Char('=') if (composing || predicting) && self.page_keys.minus_equal => {
+                self.eat(key.keycode);
+                self.step(self.limit as i32)
+            }
+            Key::Char(',') if composing && self.page_keys.comma_period => {
+                self.eat(key.keycode);
+                self.step(-(self.limit as i32))
+            }
+            Key::Char('.') if composing && self.page_keys.comma_period => {
                 self.eat(key.keycode);
                 self.step(self.limit as i32)
             }
 
             // 数字 1-9（主键盘和小键盘）：直接选第几个候选上屏
             //（拼音里的数字没法组词，吃掉不亏）
-            keysym @ (KEY_1..=KEY_9 | KEY_KP_1..=KEY_KP_9) if composing || predicting => {
-                let index = if keysym >= KEY_KP_1 {
-                    (keysym - KEY_KP_1) as usize
-                } else {
-                    (keysym - KEY_1) as usize
-                };
+            k if (composing || predicting) && k.selection_digit().is_some() => {
+                let index = k.selection_digit().unwrap();
                 // 数字选的是**这一页**的第几个：超出一页（`limit`）或者这一页没那么多个，
                 // 组词中就吞掉；联想状态下按到空位就收掉联想把数字放给应用
                 if index < self.limit && self.pool.get(self.page_start() + index).is_some() {
@@ -1110,15 +1278,15 @@ impl Engine {
             // 组词当中敲了别的字符（/ ; ' [ ] 0 ! ? 之类，以及大写字母 A-Z；
             // `,` `.` `-` `=` 被翻页占了）：先把选中的候选上屏，再把字符交给应用。
             // 顺序反了的话，符号会插在还没上屏的拼音前面 —— nihao, 会变成 ",你好"
-            _ if composing && is_printable(key.keysym) => {
+            k if composing && k.is_printable() => {
                 let text = self.take_whole();
                 self.prev_word = None;
                 Action::CommitAndForward(text)
             }
 
             // 联想状态下敲了别的键：修饰键放行，其余键退掉联想并把按键放给应用
-            _ if predicting => {
-                if Self::is_modifier(key.keysym) {
+            k if predicting => {
+                if k.is_modifier() {
                     Action::Forward
                 } else {
                     self.dismiss_prediction();
@@ -1126,10 +1294,13 @@ impl Engine {
                 }
             }
 
-            // 其他按键（F1、Home……）都交给应用
-            _ => {
-                if !Self::is_modifier(key.keysym) {
+            // 其他按键（F1、Home、非组词态下的数字等）都交给应用
+            k => {
+                if !k.is_modifier() {
                     self.prev_word = None;
+                    if matches!(k, Key::Char('0'..='9') | Key::KeypadDigit(_)) {
+                        self.after_digit = true;
+                    }
                 }
                 Action::Forward
             }
@@ -1250,12 +1421,13 @@ impl Engine {
         };
         let text = candidate.text.clone();
         // 英文候选是"补全"，同一个词在 `con`/`conf`/`confi` 上都会冒出来 ——
-        // 所以黑名单按**词**记（键固定用 `#english`），不是按当前这串字母
+        // 所以黑名单按**词**（小写归一化）记（键固定用 `#english`），不是按当前这串字母
         if candidate.english {
-            if let Err(e) = self.dict.hide(dict::ENGLISH_HIDE_KEY, &text) {
+            let canonical = text.to_ascii_lowercase();
+            if let Err(e) = self.dict.hide(dict::ENGLISH_HIDE_KEY, &canonical) {
                 eprintln!("pliers: 记黑名单失败：{e}");
             }
-            if let Err(e) = self.dict.forget_boost(&text) {
+            if let Err(e) = self.dict.forget_boost(&canonical) {
                 eprintln!("pliers: 清偏好失败：{e}");
             }
             // 列表按新的库重排，选中回到第一个，然后**把候选框贴回来**（那个词已经没了）
@@ -1292,15 +1464,61 @@ impl Engine {
             }
             return Action::UpdatePreedit(self.preedit());
         }
-        if !candidate.learned {
-            return Action::Notice(format!("「{text}」不是自己拼的，删不了"));
+        if candidate.raw {
+            return Action::Notice("没有能删的候选".to_string());
+        }
+        if candidate.learned {
+            if let Err(e) = self.dict.forget_phrase(&self.buffer, &text) {
+                eprintln!("pliers: 删整句失败：{e}");
+            }
+            if let Err(e) = self.dict.forget_boost(&text) {
+                eprintln!("pliers: 清偏好失败：{e}");
+            }
+            if let Err(e) = self.dict.hide(&self.buffer, &text) {
+                eprintln!("pliers: 记黑名单失败：{e}");
+            }
+            self.refresh_pool();
+            self.cursor = 0;
+            return Action::UpdatePreedit(self.preedit());
+        }
+        if candidate.from_dict {
+            // 词库词本身删不掉，但如果用户曾误选过它（在 user_word 里留了调频，
+            // 或与当前上文留了个人 bigram），按 Del 一并清掉并立刻重排，恢复词库默认顺序
+            let cleared_boost = match self.dict.forget_boost(&text) {
+                Ok(removed) => removed,
+                Err(e) => {
+                    eprintln!("pliers: 清偏好失败：{e}");
+                    false
+                }
+            };
+            let cleared_bigram = if let Some(prev) = self.prev_word.as_deref() {
+                match self.dict.forget_bigram(prev, &text) {
+                    Ok(removed) => removed,
+                    Err(e) => {
+                        eprintln!("pliers: 删相邻词失败：{e}");
+                        false
+                    }
+                }
+            } else {
+                false
+            };
+            if !cleared_boost && !cleared_bigram {
+                return Action::Notice(format!("「{text}」是词库词且无个人调频，删不了"));
+            }
+            self.refresh_pool();
+            self.cursor = 0;
+            return Action::UpdatePreedit(self.preedit());
         }
 
-        if let Err(e) = self.dict.forget_phrase(&self.buffer, &text) {
-            eprintln!("pliers: 删整句失败：{e}");
-        }
+        // 非词库整句候选（如单字拼出的「是后」）：清掉个人调频与内部词段 bigram，
+        // 并按当前键位加入黑名单，下次不再拼出来干扰选词
         if let Err(e) = self.dict.forget_boost(&text) {
             eprintln!("pliers: 清偏好失败：{e}");
+        }
+        for pair in candidate.segments.windows(2) {
+            if let Err(e) = self.dict.forget_bigram(&pair[0], &pair[1]) {
+                eprintln!("pliers: 删相邻词失败：{e}");
+            }
         }
         if let Err(e) = self.dict.hide(&self.buffer, &text) {
             eprintln!("pliers: 记黑名单失败：{e}");
@@ -1449,19 +1667,19 @@ mod mix_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::key::xkb::{
+        BACKSPACE as KEY_BACKSPACE, COMMA as KEY_COMMA, DELETE as KEY_DELETE, DOWN as KEY_DOWN,
+        EQUAL as KEY_EQUAL, ESCAPE as KEY_ESCAPE, ISO_LEFT_TAB as KEY_ISO_LEFT_TAB,
+        LEFT as KEY_LEFT, MINUS as KEY_MINUS, PAGE_DOWN as KEY_PAGE_DOWN, PAGE_UP as KEY_PAGE_UP,
+        PERIOD as KEY_PERIOD, RETURN as KEY_RETURN, RIGHT as KEY_RIGHT, SPACE as KEY_SPACE,
+        TAB as KEY_TAB, UP as KEY_UP,
+    };
 
     /// 造一个"有输入框、没按修饰键"的按键。
     /// keycode 直接拿 keysym 顶替 —— 测试里只要求"不同的键有不同的 keycode"，
     /// 好把按下和抬起配上对
     fn key(keysym: u32) -> KeyInput {
-        KeyInput {
-            keycode: keysym,
-            keysym,
-            pressed: true,
-            shortcut: false,
-            ctrl: false,
-            active: true,
-        }
+        KeyInput::from_xkb(keysym, keysym, true, false, false, true)
     }
 
     /// 小词库 + 全拼方案
@@ -1486,7 +1704,7 @@ mod tests {
     /// 造一个 Ctrl+空格（中英文切换键）
     fn ctrl_space() -> KeyInput {
         KeyInput {
-            keysym: KEY_SPACE,
+            key: Key::SPACE,
             ctrl: true,
             shortcut: true,
             ..key(KEY_SPACE)
@@ -1662,13 +1880,26 @@ mod tests {
     }
 
     #[test]
-    fn 大写原文不掺英文() {
-        // 混进大写 = 在打英文原文（Shift/Caps Lock）：一个候选都不出，空格原样上屏
+    fn 大写混合保留在选词框且带英文补全() {
+        // 混进大写时不让选词框消失：原文稳居第一位，空格默认上屏原文，
+        // 同时给出保留大小写前缀的英文补全供切换选用
         let mut engine = engine();
         type_letters(&mut engine, "he");
         type_letters(&mut engine, "L");
-        assert!(engine.preedit().candidates.is_empty());
+        let cands = engine.preedit().candidates;
+        assert_eq!(cands[0], "heL", "原文应保留在选词框第一位：{cands:?}");
+        assert!(
+            cands.contains(&"heLlo".to_string()),
+            "应包含保留大小写前缀的英文补全：{cands:?}"
+        );
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("heL".into()));
+
+        // 也可切到英文补全上屏
+        type_letters(&mut engine, "heL");
+        engine.on_key(key(KEY_RIGHT));
+        let picked = engine.preedit().current().unwrap().to_string();
+        assert!(picked.starts_with("heL") && picked.len() > 3, "{picked}");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit(picked));
     }
 
     #[test]
@@ -2062,7 +2293,7 @@ mod tests {
         let mut engine = engine();
         type_letters(&mut engine, "ni");
         // 候选框是横排的：上下 = 换一行 = 整页翻，页内位置保持
-        assert_eq!(engine.preedit().candidates.len(), 9, "一页 9 个");
+        assert_eq!(engine.preedit().candidates.len(), 7, "一页 7 个");
         engine.on_key(key(KEY_DOWN));
         let preedit = engine.preedit();
         assert_eq!(preedit.page, 1, "↓ 直接到第 2 页");
@@ -2071,7 +2302,7 @@ mod tests {
         assert_eq!(
             engine.preedit().page,
             2,
-            "再 ↓ 到第 3 页（最后一页只剩 2 个）"
+            "再 ↓ 到第 3 页（最后一页剩 6 个）"
         );
         engine.on_key(key(KEY_DOWN));
         assert_eq!(engine.preedit().page, 0, "翻到头绕回第 1 页");
@@ -2102,7 +2333,7 @@ mod tests {
         let mut engine = engine();
         type_letters(&mut engine, "ni");
         let preedit = engine.preedit();
-        assert_eq!(preedit.candidates.len(), 9, "一页 9 个");
+        assert_eq!(preedit.candidates.len(), 7, "一页 7 个");
         assert_eq!(preedit.page, 0);
         assert_eq!(preedit.pages, 3, "词库里 ni 有 20 个候选 → 3 页");
     }
@@ -2113,8 +2344,8 @@ mod tests {
         let mut fresh = engine();
         let mut engine = engine();
         type_letters(&mut engine, "ni");
-        // 按 9 次 → 正好跨到第 2 页的第一个
-        for _ in 0..9 {
+        // 按 7 次 → 正好跨到第 2 页的第一个
+        for _ in 0..7 {
             engine.on_key(key(KEY_RIGHT));
         }
         let preedit = engine.preedit();
@@ -2124,35 +2355,61 @@ mod tests {
         type_letters(&mut fresh, "ni");
         fresh.on_key(key(KEY_LEFT));
         let preedit = fresh.preedit();
-        assert_eq!(preedit.page, 2, "20 个候选、每页 9 个 → 最后一页是第 3 页");
-        assert_eq!(preedit.candidates.len(), 2, "最后一页剩 2 个");
-        assert_eq!(preedit.selected, 1, "绕回来选的是最后一个");
+        assert_eq!(preedit.page, 2, "20 个候选、每页 7 个 → 最后一页是第 3 页");
+        assert_eq!(preedit.candidates.len(), 6, "最后一页剩 6 个");
+        assert_eq!(preedit.selected, 5, "绕回来选的是最后一个");
     }
 
     #[test]
-    fn 逗号句号整页翻() {
-        // 中文标点关掉时 `,` `.` 才是翻页键（打开时它们是标点，见另一个测试）
-        let mut engine = no_punct_engine();
-        type_letters(&mut engine, "ni");
-        let first = engine.preedit().candidates[0].clone();
-        // `.` 下一页，页内位置保持（都停在第 1 个）
+    fn 翻页键默认只用方向键和_page_并支持自定义配置() {
+        // 默认只启用 ↑/↓ 和 PageUp/PageDown，不占用 `-` `=` 和 `,` `.`
+        let mut default_engine = engine();
+        type_letters(&mut default_engine, "ni");
+        for (pressed, want_page) in [
+            (KEY_PAGE_DOWN, 1),
+            (KEY_PAGE_UP, 0),
+            (KEY_DOWN, 1),
+            (KEY_UP, 0),
+        ] {
+            default_engine.on_key(key(pressed));
+            assert_eq!(default_engine.preedit().page, want_page);
+        }
+        // 默认下 `-` 不翻页（交给正常符号逻辑）
+        let first = default_engine.preedit().candidates[0].clone();
+        assert_eq!(
+            default_engine.on_key(key(KEY_MINUS)),
+            Action::CommitAndForward(first)
+        );
+
+        // 显式开启全部翻页键（含 -/=、[ / ]、,/.）后全部可用
+        let mut custom = engine_with(Settings {
+            chinese_punctuation: false,
+            page_keys: PageKeys::parse(&[
+                "arrows".into(),
+                "page".into(),
+                "minus_equal".into(),
+                "bracket".into(),
+                "comma_period".into(),
+            ])
+            .unwrap(),
+            ..Settings::default()
+        });
+        type_letters(&mut custom, "ni");
+        let first = custom.preedit().candidates[0].clone();
         assert!(matches!(
-            engine.on_key(key(KEY_PERIOD)),
+            custom.on_key(key(KEY_PERIOD)),
             Action::UpdatePreedit(_)
         ));
-        let preedit = engine.preedit();
-        assert_eq!(preedit.page, 1);
-        assert_eq!(preedit.selected, 0);
-        assert_ne!(preedit.candidates[0], first);
-        // `,` 翻回去
-        engine.on_key(key(KEY_COMMA));
-        assert_eq!(engine.preedit().page, 0);
+        assert_eq!(custom.preedit().page, 1);
+        assert_ne!(custom.preedit().candidates[0], first);
+        custom.on_key(key(KEY_COMMA));
+        assert_eq!(custom.preedit().page, 0);
 
-        // 这几个键都是翻页：↑↓、- = （微软拼音的习惯）、, . 、PgUp/PgDn。
-        // 从第 0 页开始，一路按下来应该这么走
         for (pressed, want_page) in [
             (KEY_EQUAL, 1),
             (KEY_MINUS, 0),
+            (b']' as u32, 1),
+            (b'[' as u32, 0),
             (KEY_PAGE_DOWN, 1),
             (KEY_PAGE_UP, 0),
             (KEY_PERIOD, 1),
@@ -2160,9 +2417,9 @@ mod tests {
             (KEY_DOWN, 1),
             (KEY_UP, 0),
         ] {
-            engine.on_key(key(pressed));
+            custom.on_key(key(pressed));
             assert_eq!(
-                engine.preedit().page,
+                custom.preedit().page,
                 want_page,
                 "按 {} 之后该在第 {} 页",
                 pressed,
@@ -2172,11 +2429,146 @@ mod tests {
     }
 
     #[test]
+    fn 英文和代码串中的连接符并入原文留在选词框() {
+        // 默认释放 `-` `=` 且智能识别非拼音英文/代码串：连字符/下划线/点/斜杠不自动上屏中文
+        for sample in [
+            "pliers-ime",
+            "foo_bar",
+            "config.toml",
+            "src/main.rs",
+            "user@example.com",
+        ] {
+            let mut engine = engine();
+            for ch in sample.chars() {
+                let action = engine.on_key(KeyInput::press(Key::Char(ch)));
+                assert!(
+                    matches!(action, Action::UpdatePreedit(_)),
+                    "输入 {sample:?} 的 {ch:?} 不该提前上屏，实际 {action:?}"
+                );
+            }
+            assert_eq!(engine.text(), sample);
+            assert_eq!(engine.preedit().candidates, [sample]);
+            assert_eq!(
+                engine.on_key(KeyInput::press(Key::SPACE)),
+                Action::Commit(sample.into())
+            );
+        }
+
+        // 中文拼音后打中文句读标点依然流畅连打上屏
+        let mut engine = engine();
+        type_letters(&mut engine, "nihao");
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char(','))),
+            Action::Commit("你好，".into())
+        );
+    }
+
+    #[test]
+    fn 高频整句压过冷门词库词且选整句能公平调频() {
+        // 复现真实词库 `uima`（shi ma）场景：词库里只有权重极低的「事妈」(52)，
+        // 而「是」(800万) + 「吗」(100万) 拼出的整句「是吗」应天然排在前面；
+        // 且即便用户曾误选过冷门词，连续选择整句候选后「是吗」也能公平翻回第一。
+        let dict = dict::testing::sample_dict_with(&[("shi ma", "事妈", 52)]);
+        let scheme = DoublePinyin::new(Layout::preset("flypy").unwrap(), dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+
+        // 1) 冷启动：「是吗」直接排在「事妈」前面
+        type_letters(&mut engine, "uima");
+        let cands = engine.preedit().candidates;
+        assert_eq!(cands[0], "是吗", "高频自然整句应压过权重 52 的冷门词：{cands:?}");
+        assert!(cands.contains(&"事妈".to_string()), "{cands:?}");
+
+        // 2) 模拟误选了 2 次「事妈」，它会暂时顶到第一
+        let idx_shma = cands.iter().position(|c| c == "事妈").unwrap();
+        engine.on_key(KeyInput::press(Key::Char((b'1' + idx_shma as u8) as char)));
+        type_letters(&mut engine, "uima");
+        let idx_shma = engine
+            .preedit()
+            .candidates
+            .iter()
+            .position(|c| c == "事妈")
+            .unwrap();
+        engine.on_key(KeyInput::press(Key::Char((b'1' + idx_shma as u8) as char)));
+
+        type_letters(&mut engine, "uima");
+        assert_eq!(engine.preedit().candidates[0], "事妈");
+
+        // 3) 连续选 2 次「是吗」后，「是吗」凭 user_word + 等效权重重新稳压「事妈」
+        for _ in 0..2 {
+            let idx = engine
+                .preedit()
+                .candidates
+                .iter()
+                .position(|c| c == "是吗")
+                .unwrap();
+            engine.on_key(KeyInput::press(Key::Char((b'1' + idx as u8) as char)));
+            type_letters(&mut engine, "uima");
+        }
+        assert_eq!(
+            engine.preedit().candidates[0],
+            "是吗",
+            "连续选「是吗」后应排回第一：{:?}",
+            engine.preedit().candidates
+        );
+    }
+
+    #[test]
+    fn 高频单字与个人bigram不锁死常见双字词() {
+        // 复现真实词库 `uihz`（shi hou）批量回归场景：
+        // 词库里有正常高频词「时候」(150k) 与「事后」(27.5k)，
+        // 用户日常打字积累了大量单字「是」(20次)、「的→是」(8次)、「是→后」(8次)
+        // 以及多次误选「是后」(7次) 和主动选「时候」(12次)。
+        let dict = dict::testing::sample_dict_with(&[
+            ("de", "的", 80_000_000),
+            ("hou", "后", 1_443_420),
+            ("shi hou", "时候", 150_054),
+            ("shi hou", "事后", 27_529),
+        ]);
+        for _ in 0..20 {
+            dict.note_used("是").unwrap();
+        }
+        for _ in 0..8 {
+            dict.note_bigram("的", "是").unwrap();
+            dict.note_bigram("是", "后").unwrap();
+        }
+        for _ in 0..7 {
+            dict.note_used("是后").unwrap();
+        }
+        for _ in 0..12 {
+            dict.note_used("时候").unwrap();
+        }
+
+        let scheme = DoublePinyin::new(Layout::preset("flypy").unwrap(), dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+
+        // 1) 无上文打 uihz：「时候」(12次 + 150k) 必须稳压「是后」(7次 + 纯语料3.7k)
+        type_letters(&mut engine, "uihz");
+        assert_eq!(
+            engine.preedit().candidates[0],
+            "时候",
+            "单字 bigram 不得把「是后」膨胀到 8000 万锁死「时候」：{:?}",
+            engine.preedit().candidates
+        );
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 2) 上文是「的」再打 uihz（……的时候）：不得被 `segments[0] == "是"` 的「的→是」劫持
+        type_letters(&mut engine, "de");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("的".into()));
+        type_letters(&mut engine, "uihz");
+        assert_eq!(
+            engine.preedit().candidates[0],
+            "时候",
+            "上文「的」后打 uihz 不该被「的→是」劫持成「是后」：{:?}",
+            engine.preedit().candidates
+        );
+    }
+
+    #[test]
     fn 数字选的是这一页的第几个() {
-        let mut engine = no_punct_engine();
+        let mut engine = engine();
         type_letters(&mut engine, "ni");
         let first_page_first = engine.preedit().candidates[0].clone();
-        engine.on_key(key(KEY_PERIOD)); // 翻到第 2 页
+        engine.on_key(key(KEY_DOWN)); // 翻到第 2 页
         let second_page_first = engine.preedit().candidates[0].clone();
         assert_ne!(first_page_first, second_page_first);
         // 按 1 上屏的是这一页的第 1 个，不是整池子的第 1 个
@@ -2291,9 +2683,10 @@ mod tests {
     }
 
     #[test]
-    fn 组词中敲大写不上屏而是并进预编辑() {
-        // 回归：以前 `n` 之后按 Shift+N 会先上屏「你」再补个 N，变成"你N"。
-        // 那半截拼音跟这个 N 都是英文原文，该原样待在预编辑里
+    fn 组词中敲大写不上屏而是留在选词框里() {
+        // 回归：以前 `n` 之后按 Shift+N 会先上屏「你」再补个 N，变成"你N"；
+        // 后来改成并进预编辑但清空候选导致选词框消失。
+        // 现在应把原文留在选词框里（不出中文候选），空格原样上屏
         let mut engine = engine();
         assert_eq!(text_of(engine.on_key(key(0x6e))).unwrap(), "n");
         let action = engine.on_key(key(0x4e)); // Shift 或 Caps Lock 打出来的 N
@@ -2302,9 +2695,10 @@ mod tests {
             "nN",
             "大写并进预编辑，不当候选上屏"
         );
-        assert!(
-            engine.preedit().candidates.is_empty(),
-            "掺了大写就是英文原文，一个候选都不许出"
+        assert_eq!(
+            engine.preedit().candidates,
+            ["nN"],
+            "掺了大写应在选词框保留原文，不消失也不出中文"
         );
         // 空格把这串原样上屏，不做任何转换
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("nN".into()));
@@ -2312,14 +2706,14 @@ mod tests {
     }
 
     #[test]
-    fn 英文原文串里后面的字符也并进预编辑() {
+    fn 英文原文串里后面的字符也并进预编辑和选词框() {
         let mut engine = engine();
         for keysym in [0x6e, 0x4e, 0x32, 0x2f] {
             // n N 2 /
             engine.on_key(key(keysym));
         }
         assert_eq!(engine.text(), "nN2/");
-        assert!(engine.preedit().candidates.is_empty());
+        assert_eq!(engine.preedit().candidates, ["nN2/"]);
         assert_eq!(
             engine.on_key(key(KEY_SPACE)),
             Action::Commit("nN2/".into()),
@@ -2328,13 +2722,17 @@ mod tests {
     }
 
     #[test]
-    fn 大写之后接着打小写也还是英文原文() {
+    fn 大写之后接着打小写也保持原文显示在选词框() {
         let mut engine = engine();
         for ch in "nNihao".chars() {
             engine.on_key(key(ch as u32));
         }
         assert_eq!(engine.text(), "nNihao");
-        assert!(engine.preedit().candidates.is_empty(), "不再回头匹配中文");
+        assert_eq!(
+            engine.preedit().candidates,
+            ["nNihao"],
+            "不再回头匹配中文，但选词框持续显示原文"
+        );
         assert_eq!(
             engine.on_key(key(KEY_SPACE)),
             Action::Commit("nNihao".into())
@@ -2460,7 +2858,7 @@ mod tests {
         let mut engine = engine();
         type_letters(&mut engine, "nihao");
         let shift_up = KeyInput {
-            keysym: 0xffe1,
+            key: Key::Shift,
             pressed: false,
             ..key(0)
         };
@@ -2589,13 +2987,188 @@ mod tests {
     }
 
     #[test]
+    fn 中文双引号和单引号成对交替输出() {
+        let mut engine = engine();
+        // 连续双引号：左 → 右 → 左 → 右
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("“".into())
+        );
+        type_letters(&mut engine, "nihao");
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("你好”".into())
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("“".into())
+        );
+        // 中途切到英文打字再切回中文，引号配对状态保持不断
+        engine.on_key(ctrl_space());
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('a'))),
+            Action::Forward
+        );
+        engine.on_key(ctrl_space());
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("”".into())
+        );
+
+        // 连续单引号：左 → 右
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('\''))),
+            Action::Commit("‘".into())
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('\''))),
+            Action::Commit("’".into())
+        );
+
+        // 失焦重置后从左引号重新开始
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("“".into())
+        );
+        engine.reset();
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("“".into())
+        );
+
+        // 刚打出左引号立刻按退格删除：状态应回滚，下次仍出左引号
+        assert_eq!(engine.on_key(key(KEY_BACKSPACE)), Action::Forward);
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("“".into())
+        );
+        // 中间打了字再按退格不回滚，正常配对出右引号
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
+        assert_eq!(engine.on_key(key(KEY_BACKSPACE)), Action::Forward);
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('"'))),
+            Action::Commit("”".into())
+        );
+    }
+
+    #[test]
+    fn 中文模式下数字后的点与冒号保持半角() {
+        let mut engine = engine();
+        // 0.8.1
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('0'))),
+            Action::Forward
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('.'))),
+            Action::Forward
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('8'))),
+            Action::Forward
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('.'))),
+            Action::Forward
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('1'))),
+            Action::Forward
+        );
+
+        // 12:30
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('2'))),
+            Action::Forward
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char(':'))),
+            Action::Forward
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('3'))),
+            Action::Forward
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('0'))),
+            Action::Forward
+        );
+
+        // 普通中文上屏后的 `.` 和 `:` 仍正常转全角句号/冒号
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('.'))),
+            Action::Commit("。".into())
+        );
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char(':'))),
+            Action::Commit("：".into())
+        );
+    }
+
+    #[test]
+    fn del_可清掉词库词的个人调频并屏蔽非词库整句() {
+        // 1) 词库词被误选顶到首位后，按 Del 清掉 user_word 偏好，立刻恢复默认顺序
+        let mut engine = engine();
+        for _ in 0..4 {
+            type_letters(&mut engine, "nihao");
+            let idx = engine
+                .preedit()
+                .candidates
+                .iter()
+                .position(|c| c == "妮好")
+                .unwrap();
+            engine.on_key(KeyInput::press(Key::Char((b'1' + idx as u8) as char)));
+        }
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.preedit().candidates[0], "妮好");
+        let Action::UpdatePreedit(after) = engine.on_key(key(KEY_DELETE)) else {
+            panic!("有个人调频的词库词按 Del 应清掉偏好并刷新候选");
+        };
+        assert_eq!(after.candidates[0], "你好", "{after:?}");
+        // 再按一次 Del（此时「你好」无个人调频）：仍提示删不了
+        assert!(matches!(engine.on_key(key(KEY_DELETE)), Action::Notice(_)));
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 2) 非词库整句候选（如「是后」）：按 Del 清调频 + 内部 bigram + 当前码拉黑
+        let dict = dict::testing::sample_dict_with(&[
+            ("hou", "后", 1_443_420),
+            ("shi hou", "时候", 150_054),
+        ]);
+        dict.note_used("是后").unwrap();
+        dict.note_bigram("是", "后").unwrap();
+        let scheme = DoublePinyin::new(Layout::preset("flypy").unwrap(), dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+        type_letters(&mut engine, "uihz");
+        let idx = engine
+            .preedit()
+            .candidates
+            .iter()
+            .position(|c| c == "是后")
+            .expect("候选中应有整句「是后」");
+        for _ in 0..idx {
+            engine.on_key(key(KEY_RIGHT));
+        }
+        let Action::UpdatePreedit(after) = engine.on_key(key(KEY_DELETE)) else {
+            panic!("非词库整句按 Del 应立刻屏蔽并刷新候选");
+        };
+        assert!(!after.candidates.contains(&"是后".to_string()), "{after:?}");
+        assert_eq!(engine.dict.bigram_count("是", "后"), 0);
+        assert_eq!(engine.dict.hidden("uihz"), ["是后"]);
+    }
+
+    #[test]
     fn 关掉中文标点就还是半角() {
         let settings = Settings {
             chinese_punctuation: false,
+            page_keys: PageKeys::parse(&["arrows".into(), "page".into(), "comma_period".into()])
+                .unwrap(),
             ..Default::default()
         };
         let mut engine = engine_with(settings);
-        // 组词中 `,` 还是翻页键
+        // 组词中且开启 comma_period 时 `,` 是翻页键
         type_letters(&mut engine, "nihao");
         assert!(matches!(engine.on_key(key(0x2c)), Action::UpdatePreedit(_)));
         // 没组词时标点原样转发

@@ -9,7 +9,7 @@
 
 use std::time::Instant;
 
-use pliers_engine::{Action, Config, Engine, KeyInput};
+use pliers_engine::{Action, Config, Engine, Key, KeyInput};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
@@ -41,14 +41,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for ch in input.chars() {
         typed.push(ch);
         let t0 = Instant::now();
-        let action = engine.on_key(KeyInput {
-            keycode: 0,
-            keysym: ch as u32,
-            pressed: true,
-            shortcut: false,
-            ctrl: false,
-            active: true,
-        });
+        let action = engine.on_key(KeyInput::press(Key::Char(ch)));
         let spent = t0.elapsed();
         worst = worst.max(spent);
 
@@ -72,14 +65,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     // 空格上屏第一个
-    let action = engine.on_key(KeyInput {
-        keycode: 57,
-        keysym: pliers_engine::KEY_SPACE,
-        pressed: true,
-        shortcut: false,
-        ctrl: false,
-        active: true,
-    });
+    let action = engine.on_key(KeyInput::press(Key::SPACE));
     println!("\n空格 → {action:?}");
     println!("最慢的一次按键 {worst:.2?}（每次按键都是一个完整状态机 + 若干次查库）");
     Ok(())

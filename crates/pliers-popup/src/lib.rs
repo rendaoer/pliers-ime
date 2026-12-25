@@ -15,8 +15,11 @@
 mod font;
 mod paint;
 
+#[cfg(unix)]
 use std::fs::File;
+#[cfg(unix)]
 use std::io;
+#[cfg(unix)]
 use std::os::unix::fs::FileExt;
 
 // 候选框要显示的就是引擎给的那份组词状态，原样重导出一份，
@@ -778,14 +781,16 @@ fn estimate_width(text: &str, size: f32) -> f32 {
         .sum()
 }
 
-/// 把一帧像素写进共享内存文件的 `offset` 处
+/// 把一帧像素写进共享内存文件的 `offset` 处（Wayland `wl_shm` 专用）
+#[cfg(unix)]
 pub fn write(file: &File, offset: u64, image: &Image) -> io::Result<()> {
     file.write_all_at(&image.pixels, offset)
 }
 
-/// 建一块共享内存文件当 wl_shm pool 的后备存储。
+/// 建一块共享内存文件当 wl_shm pool 的后备存储（Unix / Wayland 专用）。
 /// `/dev/shm` 是 tmpfs，性能最好；沙箱/容器里没有就退回临时目录。
 /// 返回的 fd 一直开着，所以路径当场就删掉了，不会留垃圾文件。
+#[cfg(unix)]
 pub fn shm_file(size: usize) -> io::Result<File> {
     let name = format!("pliers-popup-{}", std::process::id());
     let mut last_err = None;
@@ -1022,6 +1027,7 @@ mod tests {
         assert!(right > 20, "右下角该有页码，实际 {right} 个像素");
     }
 
+    #[cfg(unix)]
     #[test]
     fn 能写进共享内存文件() {
         let image = Painter::new().render(&preedit(&["你好"], 0), 1);

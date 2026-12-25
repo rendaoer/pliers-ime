@@ -3,14 +3,51 @@
 //! 不连接 Wayland 合成器、不抢键盘，按当前配置打开词库并逐键模拟敲击，
 //! 打印每一步的候选列表与单键耗时，支持 `--scheme` / `--layout` / `--limit` / `--json`。
 
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use pliers_engine::{Action, Config, Engine, KeyInput};
+use pliers_engine::{Action, Config, Engine, Key, KeyInput};
 
 use crate::args::{FlagSpec, Parsed};
 use crate::{help, pick, ui};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+/// 试打专用的临时 `user.db` 副本：继承真实个人词频/bigram，但退出时自动清理，绝不写脏线上用户库。
+struct TempUserDb {
+    path: PathBuf,
+}
+
+impl TempUserDb {
+    fn clone_from(source: &Path) -> Result<Self> {
+        static SEQ: AtomicU64 = AtomicU64::new(0);
+        let id = SEQ.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!(
+            "pliers-lookup-{}-{id}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        if source.exists() {
+            std::fs::copy(source, &path)?;
+        }
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+impl Drop for TempUserDb {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = PathBuf::from(format!("{}{suffix}", self.path.display()));
+            let _ = std::fs::remove_file(sidecar);
+        }
+    }
+}
 
 const SPECS: &[FlagSpec] = &[
     FlagSpec::value("scheme", Some('s')),
@@ -68,8 +105,9 @@ pub fn command(args: &[String]) -> Result<()> {
         config.set("dict.max_candidates", limit)?;
     }
 
+    let temp_user = TempUserDb::clone_from(&config.user_path())?;
     let started = Instant::now();
-    let mut engine = Engine::from_config(&config)?;
+    let mut engine = Engine::from_config_with_user_path(&config, temp_user.path())?;
     let open_elapsed = started.elapsed();
     let json = parsed.has("json");
 
@@ -80,14 +118,7 @@ pub fn command(args: &[String]) -> Result<()> {
     for ch in input.chars() {
         typed.push(ch);
         let t0 = Instant::now();
-        let action = engine.on_key(KeyInput {
-            keycode: 0,
-            keysym: ch as u32,
-            pressed: true,
-            shortcut: false,
-            ctrl: false,
-            active: true,
-        });
+        let action = engine.on_key(KeyInput::press(Key::Char(ch)));
         let spent = t0.elapsed();
         worst = worst.max(spent);
 
@@ -109,14 +140,7 @@ pub fn command(args: &[String]) -> Result<()> {
         }
     }
 
-    let commit_action = engine.on_key(KeyInput {
-        keycode: 57,
-        keysym: pliers_engine::KEY_SPACE,
-        pressed: true,
-        shortcut: false,
-        ctrl: false,
-        active: true,
-    });
+    let commit_action = engine.on_key(KeyInput::press(Key::SPACE));
     let committed = match &commit_action {
         Action::Commit(text) | Action::CommitAndForward(text) => Some(text.as_str()),
         Action::CommitAndContinue(text, _) => Some(text.as_str()),
@@ -220,5 +244,34 @@ fn format_us(us: u128) -> String {
         format!("{:.2}ms", us as f64 / 1000.0)
     } else {
         format!("{us}µs")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 试打临时用户库复制原库且退出后清理不污染源文件() {
+        let dir = std::env::temp_dir().join(format!("pliers-lookup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("user.db");
+        std::fs::write(&src, b"original-user-db").unwrap();
+
+        let cloned_path = {
+            let guard = TempUserDb::clone_from(&src).unwrap();
+            assert_eq!(std::fs::read(guard.path()).unwrap(), b"original-user-db");
+            std::fs::write(guard.path(), b"mutated-in-lookup").unwrap();
+            guard.path().to_path_buf()
+        };
+
+        assert!(!cloned_path.exists(), "退出后临时副本应自动删除");
+        assert_eq!(
+            std::fs::read(&src).unwrap(),
+            b"original-user-db",
+            "源 user.db 不应被试打污染"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

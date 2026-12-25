@@ -42,7 +42,7 @@ use xkbcommon::xkb;
 use control::Control;
 use keyboard::Keyboard;
 use pliers_engine::skin::SystemColorScheme;
-use pliers_engine::{Action, Config, Engine, KeyInput, Mode, Preedit};
+use pliers_engine::{Action, Config, Engine, Key, KeyInput, Mode, Preedit};
 use pliers_popup::Painter;
 use popup::PopupSurface;
 use repeat::Repeat;
@@ -701,6 +701,7 @@ impl State {
             format!("candidates={}", config.dict.max_candidates),
             format!("pool={}", config.dict.pool_size),
             format!("toggle={}", config.engine.toggle_keys.join(",")),
+            format!("page_keys={}", config.engine.page_keys.join(",")),
             format!(
                 "start={}",
                 match config.engine.start_mode {
@@ -778,17 +779,17 @@ impl State {
 
     // ---- 把引擎的决定翻译成协议请求 ----------------------------------------
 
-    /// 处理一个已经翻译好的按键：问引擎该干什么，然后照做
+    /// 处理一个已经翻译好的按键：在 Wayland 边界转为平台无关的 [`Key`]，问引擎该干什么，然后照做
     fn handle_key(&mut self, keycode: u32, keysym: u32, pressed: bool) {
         // 先把修饰键状态读出来，再借引擎（不然同时可变+不可变借用同一个 self）
-        let input = KeyInput {
+        let input = KeyInput::from_xkb(
             keycode,
             keysym,
             pressed,
-            shortcut: self.shortcut_mods,
-            ctrl: self.ctrl_held,
-            active: self.active,
-        };
+            self.shortcut_mods,
+            self.ctrl_held,
+            self.active,
+        );
         let mode_before = self.engine().mode();
         let action = self.engine().on_key(input);
         if self.debug {
@@ -1188,27 +1189,22 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
 /// 这个键值不值得重复。修饰键（Shift/Ctrl/Alt/Super/Caps）不重复，
 /// 输入法自己的切换键（Ctrl+空格）也不重复 —— 它是"切一下"，不是"按着不放"
 fn repeatable(state: &State, keysym: u32) -> bool {
-    if is_modifier(keysym) {
+    let key = Key::from_xkb_keysym(keysym);
+    if key.is_modifier() {
         return false;
     }
-    if keysym == pliers_engine::KEY_SPACE
+    if key == Key::SPACE
         && state.ctrl_held
         && state
             .config
             .engine
             .toggle_keys
             .iter()
-            .any(|key| key == "ctrl+space")
+            .any(|toggle| toggle == "ctrl+space")
     {
         return false;
     }
     true
-}
-
-/// X11 里的修饰键 keysym：Shift_L(0xffe1)…Hyper_R(0xffee)，外加 ISO_Level3_Shift(0xfe03)。
-/// 真键盘按住 Shift 也不会重复
-fn is_modifier(keysym: u32) -> bool {
-    (0xffe1..=0xffee).contains(&keysym) || keysym == 0xfe03
 }
 
 impl Dispatch<grab::ZwpInputMethodKeyboardGrabV2, ()> for State {
@@ -1431,7 +1427,7 @@ mod tests {
         state.repeat.set_info(25, 10);
         state.repeat.key(
             14,
-            pliers_engine::KEY_BACKSPACE,
+            pliers_engine::key::xkb::BACKSPACE,
             true,
             true,
             std::time::Instant::now(),
@@ -1458,8 +1454,8 @@ mod tests {
             ctrl_held: true,
             ..State::default()
         };
-        assert!(!repeatable(&ctrl, pliers_engine::KEY_SPACE));
+        assert!(!repeatable(&ctrl, pliers_engine::key::xkb::SPACE));
         // 没按 Ctrl 的空格照旧重复（组词完了按住空格就是一直打空格）
-        assert!(repeatable(&state, pliers_engine::KEY_SPACE));
+        assert!(repeatable(&state, pliers_engine::key::xkb::SPACE));
     }
 }

@@ -10,7 +10,7 @@
 //!
 //! [dict]
 //! path = "~/.local/share/pliers/pinyin.db"
-//! max_candidates = 9
+//! max_candidates = 7
 //! ```
 
 use std::collections::BTreeMap;
@@ -22,7 +22,7 @@ use crate::custom_scheme::{self, CustomSchemeFile};
 use crate::dict::{Dict, Result};
 use crate::scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
 use crate::skin::{self, ColorOverrides, PopupLayout, ResolvedSkin, SystemColorScheme};
-use crate::{Mode, Settings, ToggleKeys};
+use crate::{Mode, PageKeys, Settings, ToggleKeys};
 
 /// 默认配置文件路径（找不到就用内置默认值）
 pub fn config_path() -> PathBuf {
@@ -283,6 +283,11 @@ pub struct EngineConfig {
     /// 中英文切换键，可以写多个：`"ctrl+space"`、`"shift"`。空数组 = 不要切换键
     #[serde(default = "default_toggle_keys")]
     pub toggle_keys: Vec<String>,
+    /// 候选框整页翻页键，默认 `["arrows", "page"]`（释放 `-` `=`）；
+    /// 可选：`"arrows"`（↑/↓）、`"page"`（PageUp/PageDown）、`"minus_equal"`（-/=）、
+    /// `"bracket"`（[/]）、`"comma_period"`（,/.，关中文标点时生效）
+    #[serde(default = "default_page_keys")]
+    pub page_keys: Vec<String>,
     /// 启动时用哪种模式：`"chinese"` / `"english"`
     #[serde(default)]
     pub start_mode: Mode,
@@ -301,6 +306,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             toggle_keys: default_toggle_keys(),
+            page_keys: default_page_keys(),
             start_mode: Mode::default(),
             indicator: true,
             chinese_punctuation: true,
@@ -311,6 +317,10 @@ impl Default for EngineConfig {
 
 fn default_toggle_keys() -> Vec<String> {
     vec!["ctrl+space".to_string()]
+}
+
+fn default_page_keys() -> Vec<String> {
+    vec!["arrows".to_string(), "page".to_string()]
 }
 
 fn default_true() -> bool {
@@ -446,7 +456,7 @@ fn default_user() -> String {
 }
 
 fn default_max_candidates() -> usize {
-    9
+    7
 }
 
 fn default_pool_size() -> usize {
@@ -622,6 +632,7 @@ impl Config {
             chinese_punctuation: self.engine.chinese_punctuation,
             predict: self.engine.predict,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
+            page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
             indicator: self.engine.indicator,
             english: self.english.enabled,
@@ -635,6 +646,15 @@ impl Config {
     ///
     /// 纯内联/纯文本自定义方案无需任何 `.db` 文件，直接以内存空库 + `user.db` 启动。
     pub fn build_engine_parts(&self) -> Result<(Dict, Box<dyn Scheme>)> {
+        self.build_engine_parts_with_user_path(&self.user_path())
+    }
+
+    /// 同 [`Config::build_engine_parts`]，但显式指定用户数据文件路径
+    ///（供 `pliers lookup` 等只读试打工具挂载临时副本，避免写脏真实 `user.db`）。
+    pub fn build_engine_parts_with_user_path(
+        &self,
+        user_path: &Path,
+    ) -> Result<(Dict, Box<dyn Scheme>)> {
         match &self.scheme {
             SchemeConfig::Custom { name } => {
                 if name.trim().is_empty() {
@@ -642,7 +662,7 @@ impl Config {
                 }
                 let (file, path) = custom_scheme::load(name)?;
                 if file.is_standalone_table(&path) {
-                    let dict = Dict::open_user_only(&self.user_path())?;
+                    let dict = Dict::open_user_only(user_path)?;
                     let scheme = build_custom_scheme(&file, &path, name, dict.syllables())?;
                     return Ok((dict, scheme));
                 }
@@ -661,14 +681,14 @@ impl Config {
                     )
                     .into());
                 }
-                let dict = Dict::open(&db_path, &self.user_path())?;
+                let dict = Dict::open(&db_path, user_path)?;
                 let scheme = build_custom_scheme(&file, &path, name, dict.syllables())?;
                 return Ok((dict, scheme));
             }
             SchemeConfig::Wubi {
                 dict: Some(raw), ..
             } if !raw.trim().is_empty() && !custom_scheme::is_sqlite_path(&expand(raw)) => {
-                let dict = Dict::open_user_only(&self.user_path())?;
+                let dict = Dict::open_user_only(user_path)?;
                 let scheme = self.build_scheme(&dict)?;
                 return Ok((dict, scheme));
             }
@@ -698,7 +718,7 @@ impl Config {
             }
             .into());
         }
-        let dict = Dict::open(&path, &self.user_path())?;
+        let dict = Dict::open(&path, user_path)?;
         let scheme = self.build_scheme(&dict)?;
         Ok((dict, scheme))
     }
@@ -929,6 +949,16 @@ impl Config {
                     .collect();
                 ToggleKeys::parse(&keys)?; // 先验一遍，报错信息它写得更清楚
                 self.engine.toggle_keys = keys;
+            }
+            "engine.page_keys" => {
+                let keys: Vec<String> = value
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|k| !k.is_empty())
+                    .map(str::to_string)
+                    .collect();
+                PageKeys::parse(&keys)?;
+                self.engine.page_keys = keys;
             }
             "engine.start_mode" => {
                 self.engine.start_mode = match value {
@@ -1182,7 +1212,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
             Some(flag) => toml_edit::value(flag),
             None => toml_edit::value(value),
         },
-        "engine.toggle_keys" | "scheme.fuzzy" => {
+        "engine.toggle_keys" | "engine.page_keys" | "scheme.fuzzy" => {
             let mut array = toml_edit::Array::new();
             for key in value.split(',').map(str::trim).filter(|k| !k.is_empty()) {
                 array.push(key);
@@ -1261,9 +1291,12 @@ mod tests {
         assert!(config_is_read_only(&readonly));
 
         // 符号链接（Nix/Hjem 生成的配置就是指向只读 store 的 symlink）
-        let link = dir.join("link.toml");
-        std::os::unix::fs::symlink(&writable, &link).unwrap();
-        assert!(config_is_read_only(&link));
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.toml");
+            std::os::unix::fs::symlink(&writable, &link).unwrap();
+            assert!(config_is_read_only(&link));
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1389,7 +1422,7 @@ mod tests {
                 .contains("不认识的配置项")
         );
         // 报错的那几项都没生效
-        assert_eq!(config.dict.max_candidates, 9);
+        assert_eq!(config.dict.max_candidates, 7);
         assert_eq!(config.dict.pool_size, 90);
     }
 
@@ -1523,7 +1556,8 @@ mod tests {
     fn 默认就是全拼() {
         let config = Config::parse("").unwrap();
         assert!(matches!(config.scheme, SchemeConfig::FullPinyin { .. }));
-        assert_eq!(config.dict.max_candidates, 9);
+        assert_eq!(config.dict.max_candidates, 7);
+        assert_eq!(config.popup.theme, "auto");
     }
 
     #[test]
@@ -1814,11 +1848,7 @@ no = ["✗"]
 
         let press = |ch: char| crate::KeyInput {
             keycode: ch as u32,
-            keysym: ch as u32,
-            pressed: true,
-            shortcut: false,
-            ctrl: false,
-            active: true,
+            ..crate::KeyInput::press(crate::Key::Char(ch))
         };
         let first = engine.on_key(press('o'));
         assert!(matches!(first, crate::Action::UpdatePreedit(ref p) if p.candidates == ["✓"]));

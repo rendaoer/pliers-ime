@@ -5,7 +5,7 @@
 //! * 加 `--config-only` → 只写带注释的配置模板（等同于 `pliers config init`）
 
 use crate::args::{FlagSpec, Parsed};
-use crate::{config_cmd, dict, help, ui, wizard};
+use crate::{config_cmd, dict, dict_cmd, help, ui, wizard};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -146,14 +146,89 @@ fn run_wizard() -> Result<()> {
             "\n五笔库没有现成的下载：{}",
             ui::command("pliers build wubi <码表.txt>")
         );
-    } else if wizard::confirm("现在下载拼音词库和英文词表吗？（约 27 MB，断了可续传）", true)? {
-        dict::init_with(false, false, None, None)?;
     } else {
-        println!("\n之后想装：{}", ui::command("pliers fetch all"));
+        let cn_specs: Vec<_> = pliers_engine::packs::CATALOG
+            .iter()
+            .filter(|s| s.kind == pliers_engine::packs::PackKind::Pinyin)
+            .collect();
+        let cn_options: Vec<(&str, String, bool)> = cn_specs
+            .iter()
+            .map(|s| (s.id, format!("{} — {}（{}）", s.title, s.desc, s.size_hint), s.default_selected))
+            .collect();
+        let cn_ref: Vec<(&str, &str, bool)> = cn_options
+            .iter()
+            .map(|(id, note, on)| (*id, note.as_str(), *on))
+            .collect();
+        let cn_picked = wizard::choose_many("选择要下载的中文分类词包（空格勾选，回车确认）：", &cn_ref)?
+            .ok_or_else(wizard::cancelled)?;
+
+        let en_specs: Vec<_> = pliers_engine::packs::CATALOG
+            .iter()
+            .filter(|s| s.kind == pliers_engine::packs::PackKind::English)
+            .collect();
+        let mut en_options: Vec<(&str, String, bool)> = vec![(
+            "en-common",
+            "通用英语词表 — 约 2.5 万高频日常英语（约 500 KB）".to_string(),
+            true,
+        )];
+        en_options.extend(en_specs.iter().map(|s| {
+            (
+                s.id,
+                format!("{} — {}（{}）", s.title, s.desc, s.size_hint),
+                s.default_selected,
+            )
+        }));
+        let en_ref: Vec<(&str, &str, bool)> = en_options
+            .iter()
+            .map(|(id, note, on)| (*id, note.as_str(), *on))
+            .collect();
+        let en_picked = wizard::choose_many("选择要下载的英文分类词包（空格勾选，回车确认）：", &en_ref)?
+            .ok_or_else(wizard::cancelled)?;
+
+        let cfg = pliers_engine::Config::load().unwrap_or_default();
+        let mut enabled_cn = Vec::new();
+        for idx in cn_picked {
+            let id = cn_specs[idx].id;
+            if let Err(e) = dict_cmd::install_pack_for_init(&cfg, id, false, false, None) {
+                eprintln!("pliers: 安装 {id} 失败：{e}");
+            } else {
+                enabled_cn.push(id.to_string());
+            }
+        }
+        let mut enabled_en = Vec::new();
+        for idx in en_picked {
+            let id = en_options[idx].0;
+            if let Err(e) = dict_cmd::install_pack_for_init(&cfg, id, false, false, None) {
+                eprintln!("pliers: 安装 {id} 失败：{e}");
+            } else if id != "en-common" {
+                enabled_en.push(id.to_string());
+            }
+        }
+
+        if !pliers_engine::config::config_is_read_only(&path) {
+            if !enabled_cn.is_empty() {
+                pliers_engine::config::write_setting(&path, "dict.packs", &enabled_cn.join(","))?;
+            }
+            if !enabled_en.is_empty() {
+                pliers_engine::config::write_setting(
+                    &path,
+                    "english.packs",
+                    &enabled_en.join(","),
+                )?;
+            }
+        }
+        if enabled_cn.is_empty() && !cfg.dict_path().is_file() {
+            println!(
+                "\n未安装中文词包，之后随时可用：{} 或 {}",
+                ui::command("pliers dict install cn-base cn-ext"),
+                ui::command("pliers fetch pinyin")
+            );
+        }
     }
 
     println!(
-        "\n下一步：{} 自检，{} 启动输入法",
+        "\n下一步：{} 查看词包，{} 自检，{} 启动输入法",
+        ui::command("pliers dict list"),
         ui::command("pliers doctor"),
         ui::command("pliers")
     );

@@ -21,6 +21,7 @@ pub mod english;
 pub mod fetch;
 pub mod key;
 mod lm;
+pub mod packs;
 mod pinyin;
 mod scheme;
 mod sentence;
@@ -217,6 +218,8 @@ pub struct Settings {
     pub english_path: Option<std::path::PathBuf>,
     /// 自己额外加的英文词（`[english] extra`），排在最前面
     pub english_extra: Option<std::path::PathBuf>,
+    /// 启用的英文分类词包文件列表（`packs/english/*.txt`）
+    pub english_packs: Vec<std::path::PathBuf>,
     /// 一次最多给几个英文候选
     pub english_limit: usize,
 }
@@ -236,6 +239,7 @@ impl Default for Settings {
             english: true,
             english_path: None,
             english_extra: None,
+            english_packs: Vec::new(),
             english_limit: 5,
         }
     }
@@ -520,9 +524,10 @@ impl Engine {
             // 词表在这里一次性读进内存（外部文件，读不了就用二进制里那份兜底）。
             // 英文候选关掉的话连读都不读
             english: settings.english.then(|| {
-                english::Words::load(
+                english::Words::load_with_packs(
                     settings.english_path.as_deref(),
                     settings.english_extra.as_deref(),
+                    &settings.english_packs,
                 )
             }),
             english_limit: settings.english_limit,

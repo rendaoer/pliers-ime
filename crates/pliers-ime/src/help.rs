@@ -18,6 +18,7 @@ pub const VERBS: &[&str] = &[
     "fetch",
     "update",
     "build",
+    "dict",
     "path",
     "mode",
     "toggle",
@@ -83,6 +84,7 @@ pub fn top() -> String {
         ("pliers fetch [种类|all]", "下载预构建词库（pinyin / english / all）"),
         ("pliers update [种类|all]", "按 sha256 增量更新词库"),
         ("pliers build <种类> [文件]", "本地构建词库（pinyin / wubi / english）"),
+        ("pliers dict [子命令]", "管理中英文分类词包（list / install / enable / disable / remove / import）"),
         ("pliers user [子命令]", "查看、裁剪或清理个人学习数据（stats / prune / clear）"),
         ("pliers path [名字]", "打印配置/词库/socket 路径（支持 --json）"),
         ("pliers completions <shell>", "生成补全脚本（bash | zsh | fish | nu）"),
@@ -314,6 +316,25 @@ pub fn subcommand(cmd: &str) -> String {
             out.push_str("  pliers user                          # 查看当前隐私与词频统计\n");
             out.push_str("  pliers user clear bigrams --yes      # 仅清空相邻词搭配（保留常用词频）\n");
             out.push_str("  pliers config set engine.learn false # 开启隐私模式（暂停写入 user.db）\n");
+        }
+        "dict" => {
+            out.push_str(&format!("{}\n\n", ui::bold("pliers dict [子命令] [参数]")));
+            out.push_str("管理本地中英文分类词包（目录：`~/.local/share/pliers/packs/{pinyin,english}/`）。\n\n");
+            out.push_str(&ui::heading("子命令"));
+            out.push('\n');
+            out.push_str(&line_cmd("pliers dict [list] [--json]", "列出全部官方词包与本地自定义词包状态"));
+            out.push_str(&line_cmd("pliers dict install [包名...]", "下载安装词包并启用（支持 all / cn / en / --offline / --force）"));
+            out.push_str(&line_cmd("pliers dict enable <包名...>", "启用已安装的本地词包并热重载"));
+            out.push_str(&line_cmd("pliers dict disable <包名...>", "停用词包（保留本地文件）并热重载"));
+            out.push_str(&line_cmd("pliers dict remove <包名...> [-y]", "删除本地词包文件并从启用列表移除"));
+            out.push_str(&line_cmd("pliers dict import <文件> -k <类型>", "导入自定义词包（--kind pinyin|english --name <包名>）"));
+            out.push_str(&line_cmd("pliers dict update [包名...|all]", "更新已安装的官方词包"));
+            out.push_str(&line_cmd("pliers dict dir", "打印本地词包目录路径"));
+            out.push('\n');
+            out.push_str(&ui::heading("官方词包"));
+            out.push('\n');
+            out.push_str("  中文：cn-base（基础）| cn-ext（扩展）| cn-tencent（腾讯大库）| cn-others（补充）\n");
+            out.push_str("  英文：en-os（系统/硬件）| en-dev（编程/运维）| en-ai（AI/平台）| en-acronyms（缩写）\n");
         }
         "completions" => {
             out.push_str(&format!(

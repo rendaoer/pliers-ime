@@ -356,7 +356,10 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// 词库
 pub struct Dict {
+    /// 主词库连接（挂着 `user` 库）；仅用分类词包时为内存空库
     conn: Connection,
+    /// 额外的只读分类词包连接（`packs/pinyin/*.db`），按需合并查询
+    extra_dbs: Vec<Connection>,
     /// 用户数据那个文件（`user` 库）。换词库/重建词库都不碰它
     user_path: std::path::PathBuf,
     /// 合法音节表（从库里读出来，412 个）
@@ -402,6 +405,7 @@ impl Dict {
         restrict_private_permissions(user_path);
         let mut dict = Self {
             conn,
+            extra_dbs: Vec::new(),
             user_path: user_path.to_path_buf(),
             syllables: Vec::new(),
             complained: std::cell::Cell::new(false),
@@ -443,6 +447,7 @@ impl Dict {
             .collect();
         let dict = Self {
             conn,
+            extra_dbs: Vec::new(),
             user_path: user_path.to_path_buf(),
             syllables,
             complained: std::cell::Cell::new(false),
@@ -451,6 +456,57 @@ impl Dict {
         };
         let _ = dict.prune_stale();
         dict.load_bigrams()?;
+        Ok(dict)
+    }
+
+    /// 打开主词库（可选）+ 多个只读分类词包（`packs/pinyin/*.db`）+ 用户数据文件。
+    ///
+    /// * `primary` 为 `Some(p)` 且存在时作为主库打开；否则主库为内存空库，完全由 `packs` 供词；
+    /// * 每个分类词包以只读模式打开，互不阻塞，支持随时增删启停而无需重建整库。
+    pub fn open_with_packs(
+        primary: Option<&Path>,
+        packs: &[std::path::PathBuf],
+        user_path: &Path,
+    ) -> Result<Self> {
+        let mut dict = match primary {
+            Some(p) if p.exists() => Self::open(p, user_path)?,
+            _ => {
+                if packs.iter().all(|p| !p.exists()) {
+                    return Err(
+                        "找不到任何可用的拼音词库或分类词包\n\
+                         运行 `pliers init` 选择下载，或 `pliers dict install cn-base`"
+                            .into(),
+                    );
+                }
+                Self::open_user_only(user_path)?
+            }
+        };
+        let mut syl_set: std::collections::BTreeSet<String> =
+            dict.syllables.iter().cloned().collect();
+        for pack in packs {
+            if !pack.exists() {
+                continue;
+            }
+            let conn = Connection::open_with_flags(
+                pack,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            )
+            .map_err(|e| format!("打不开词包 {}：{e}", pack.display()))?;
+            if let Ok(mut stmt) = conn.prepare("SELECT syl FROM syllable")
+                && let Ok(mut rows) = stmt.query(())
+            {
+                while let Ok(Some(row)) = rows.next() {
+                    if let Ok(syl) = row.get::<_, String>(0) {
+                        syl_set.insert(syl);
+                    }
+                }
+            }
+            dict.extra_dbs.push(conn);
+        }
+        if !syl_set.is_empty() {
+            dict.syllables = syl_set.into_iter().collect();
+        }
         Ok(dict)
     }
 
@@ -543,37 +599,86 @@ impl Dict {
     /// 返回 `(词, 分数)`：一次输入可能对应好几个码（`xian` 既是「先」也是「西安」），
     /// 要把它们并起来重新排序，所以分数得一起带出来
     pub fn exact(&self, scheme: &str, code: &str, limit: usize) -> Vec<(String, i64)> {
-        let now = now_unix_secs();
-        self.query(
-            "SELECT w.text,
-                    w.weight
-                    + MIN(COALESCE(u.count, 0), ?3) * ?4
-                    + CASE
-                        WHEN COALESCE(u.count, 0) > 0 AND COALESCE(u.last_used, 0) > 0 THEN
-                            CASE
-                                WHEN (?6 - u.last_used) BETWEEN 0 AND 600 THEN ?7
-                                WHEN (?6 - u.last_used) BETWEEN 601 AND 3600 THEN ?8
-                                WHEN (?6 - u.last_used) BETWEEN 3601 AND 86400 THEN ?9
-                                ELSE 0
-                            END
-                        ELSE 0
-                      END AS score
-             FROM word w LEFT JOIN user.user_word u ON u.text = w.text
-             WHERE w.scheme = ?1 AND w.code = ?2
-             ORDER BY score DESC
-             LIMIT ?5",
-            &[
-                scheme.to_string().into(),
-                code.to_string().into(),
-                USER_BOOST_CAP.into(),
-                USER_BOOST.into(),
-                (limit as i64).into(),
-                now.into(),
-                RECENCY_10M.into(),
-                RECENCY_1H.into(),
-                RECENCY_24H.into(),
-            ],
-        )
+        if self.extra_dbs.is_empty() {
+            let now = now_unix_secs();
+            return self.query(
+                "SELECT w.text,
+                        w.weight
+                        + MIN(COALESCE(u.count, 0), ?3) * ?4
+                        + CASE
+                            WHEN COALESCE(u.count, 0) > 0 AND COALESCE(u.last_used, 0) > 0 THEN
+                                CASE
+                                    WHEN (?6 - u.last_used) BETWEEN 0 AND 600 THEN ?7
+                                    WHEN (?6 - u.last_used) BETWEEN 601 AND 3600 THEN ?8
+                                    WHEN (?6 - u.last_used) BETWEEN 3601 AND 86400 THEN ?9
+                                    ELSE 0
+                                END
+                            ELSE 0
+                          END AS score
+                 FROM word w LEFT JOIN user.user_word u ON u.text = w.text
+                 WHERE w.scheme = ?1 AND w.code = ?2
+                 ORDER BY score DESC
+                 LIMIT ?5",
+                &[
+                    scheme.to_string().into(),
+                    code.to_string().into(),
+                    USER_BOOST_CAP.into(),
+                    USER_BOOST.into(),
+                    (limit as i64).into(),
+                    now.into(),
+                    RECENCY_10M.into(),
+                    RECENCY_1H.into(),
+                    RECENCY_24H.into(),
+                ],
+            );
+        }
+
+        // 多词包模式：各库按基础权重取 top，按词取最大权重，再统一叠加一次 user_word 调频与近期分
+        let per_db = (limit.saturating_mul(2) + 12) as i64;
+        let merged = self.collect_exact_weights(scheme, code, per_db);
+        if merged.is_empty() {
+            return Vec::new();
+        }
+        let texts: Vec<String> = merged.keys().cloned().collect();
+        let boosts = self.user_boost_scores(&texts);
+        let mut out: Vec<(String, i64)> = merged
+            .into_iter()
+            .map(|(text, weight)| {
+                let boost = boosts.get(&text).copied().unwrap_or(0);
+                (text, weight.saturating_add(boost))
+            })
+            .collect();
+        out.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        out.truncate(limit);
+        out
+    }
+
+    /// 跨主库 + 所有分类词包收集 `scheme/code` 命中的词及最大基础权重
+    fn collect_exact_weights(
+        &self,
+        scheme: &str,
+        code: &str,
+        per_db: i64,
+    ) -> std::collections::HashMap<String, i64> {
+        let mut merged: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
+        let sql = "SELECT text, weight FROM word WHERE scheme = ?1 AND code = ?2 ORDER BY weight DESC LIMIT ?3";
+        for conn in std::iter::once(&self.conn).chain(self.extra_dbs.iter()) {
+            let Ok(mut stmt) = conn.prepare(sql) else {
+                continue;
+            };
+            let Ok(mut rows) = stmt.query(rusqlite::params![scheme, code, per_db]) else {
+                continue;
+            };
+            while let Ok(Some(row)) = rows.next() {
+                if let (Ok(text), Ok(weight)) = (row.get::<_, String>(0), row.get::<_, i64>(1)) {
+                    merged
+                        .entry(text)
+                        .and_modify(|old| *old = (*old).max(weight))
+                        .or_insert(weight);
+                }
+            }
+        }
+        merged
     }
 
     /// 全拼首字母简拼查询（`nh` → 你好、`wsm` → 为什么、`srf` → 输入法）。
@@ -627,53 +732,55 @@ impl Dict {
     fn build_abbr_index(&self) -> std::collections::HashMap<String, Vec<(String, i64)>> {
         let mut map: std::collections::HashMap<String, Vec<(String, i64)>> =
             std::collections::HashMap::new();
-        let Ok(mut stmt) = self.conn.prepare(
-            "SELECT code, text, weight
-             FROM word
-             WHERE scheme = 'pinyin' AND weight >= ?1 AND code LIKE '% %'",
-        ) else {
-            return map;
-        };
-        let Ok(mut rows) = stmt.query(rusqlite::params![ABBR_MIN_WEIGHT]) else {
-            return map;
-        };
-        while let Ok(Some(row)) = rows.next() {
-            let Ok(code) = row.get::<_, String>(0) else {
+        for conn in std::iter::once(&self.conn).chain(self.extra_dbs.iter()) {
+            let Ok(mut stmt) = conn.prepare(
+                "SELECT code, text, weight
+                 FROM word
+                 WHERE scheme = 'pinyin' AND weight >= ?1 AND code LIKE '% %'",
+            ) else {
                 continue;
             };
-            let Ok(text) = row.get::<_, String>(1) else {
+            let Ok(mut rows) = stmt.query(rusqlite::params![ABBR_MIN_WEIGHT]) else {
                 continue;
             };
-            let Ok(weight) = row.get::<_, i64>(2) else {
-                continue;
-            };
-            let mut key = String::with_capacity(6);
-            let mut valid = true;
-            for syl in code.split(' ') {
-                let Some(first) = syl.bytes().next() else {
-                    valid = false;
-                    break;
+            while let Ok(Some(row)) = rows.next() {
+                let Ok(code) = row.get::<_, String>(0) else {
+                    continue;
                 };
-                if !first.is_ascii_lowercase() {
-                    valid = false;
-                    break;
+                let Ok(text) = row.get::<_, String>(1) else {
+                    continue;
+                };
+                let Ok(weight) = row.get::<_, i64>(2) else {
+                    continue;
+                };
+                let mut key = String::with_capacity(6);
+                let mut valid = true;
+                for syl in code.split(' ') {
+                    let Some(first) = syl.bytes().next() else {
+                        valid = false;
+                        break;
+                    };
+                    if !first.is_ascii_lowercase() {
+                        valid = false;
+                        break;
+                    }
+                    key.push(first as char);
+                    if key.len() > 6 {
+                        valid = false;
+                        break;
+                    }
                 }
-                key.push(first as char);
-                if key.len() > 6 {
-                    valid = false;
-                    break;
+                if !valid || key.len() < 2 {
+                    continue;
                 }
-            }
-            if !valid || key.len() < 2 {
-                continue;
-            }
-            let list = map.entry(key).or_default();
-            if let Some(existing) = list.iter_mut().find(|(old, _)| *old == text) {
-                if weight > existing.1 {
-                    existing.1 = weight;
+                let list = map.entry(key).or_default();
+                if let Some(existing) = list.iter_mut().find(|(old, _)| *old == text) {
+                    if weight > existing.1 {
+                        existing.1 = weight;
+                    }
+                } else {
+                    list.push((text, weight));
                 }
-            } else {
-                list.push((text, weight));
             }
         }
         for list in map.values_mut() {
@@ -721,22 +828,42 @@ impl Dict {
     /// 单字/整词的候选可以选一次就调频；整句是"这串音节怎么切词"的问题，
     /// 一次误选不该把之后的切法带偏。`count` 超过门槛之后照常按 [`USER_BOOST`] 加分。
     pub fn exact_sentence(&self, scheme: &str, code: &str, limit: usize) -> Vec<(String, i64)> {
-        self.query(
-            "SELECT w.text,
-                    w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?5 AS score
-             FROM word w LEFT JOIN user.user_word u ON u.text = w.text
-             WHERE w.scheme = ?1 AND w.code = ?2
-             ORDER BY score DESC
-             LIMIT ?6",
-            &[
-                scheme.to_string().into(),
-                code.to_string().into(),
-                USER_BOOST_CAP.into(),
-                SENTENCE_BOOST_AFTER.into(),
-                USER_BOOST.into(),
-                (limit as i64).into(),
-            ],
-        )
+        if self.extra_dbs.is_empty() {
+            return self.query(
+                "SELECT w.text,
+                        w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?5 AS score
+                 FROM word w LEFT JOIN user.user_word u ON u.text = w.text
+                 WHERE w.scheme = ?1 AND w.code = ?2
+                 ORDER BY score DESC
+                 LIMIT ?6",
+                &[
+                    scheme.to_string().into(),
+                    code.to_string().into(),
+                    USER_BOOST_CAP.into(),
+                    SENTENCE_BOOST_AFTER.into(),
+                    USER_BOOST.into(),
+                    (limit as i64).into(),
+                ],
+            );
+        }
+        let per_db = (limit.saturating_mul(2) + 8) as i64;
+        let merged = self.collect_exact_weights(scheme, code, per_db);
+        if merged.is_empty() {
+            return Vec::new();
+        }
+        let texts: Vec<String> = merged.keys().cloned().collect();
+        let stats = self.user_word_stats(&texts);
+        let mut out: Vec<(String, i64)> = merged
+            .into_iter()
+            .map(|(text, weight)| {
+                let count = stats.get(&text).map_or(0, |(c, _)| *c);
+                let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
+                (text, weight.saturating_add(excess.saturating_mul(USER_BOOST)))
+            })
+            .collect();
+        out.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        out.truncate(limit);
+        out
     }
 
     /// 整句 Viterbi 专用的查词：把**纯词库基础权重** `w.weight` 与**用户词频次数** `u.count`
@@ -748,45 +875,75 @@ impl Dict {
         code: &str,
         limit: usize,
     ) -> Vec<(String, i64, i64)> {
-        let sql = "SELECT w.text,
-                          w.weight,
-                          COALESCE(u.count, 0) AS ucount
-                   FROM word w LEFT JOIN user.user_word u ON u.text = w.text
-                   WHERE w.scheme = ?1 AND w.code = ?2
-                   ORDER BY CASE
-                              WHEN length(w.text) = 1 THEN
-                                  w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?6
-                              ELSE
-                                  w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?5
-                            END DESC
-                   LIMIT ?7";
-        let params: [rusqlite::types::Value; 7] = [
-            scheme.to_string().into(),
-            code.to_string().into(),
-            USER_BOOST_CAP.into(),
-            SENTENCE_BOOST_AFTER.into(),
-            USER_BOOST.into(),
-            SINGLE_CHAR_SENTENCE_BOOST.into(),
-            (limit as i64).into(),
-        ];
-        let result = (|| -> Result<Vec<(String, i64, i64)>> {
-            let mut stmt = self.conn.prepare(sql)?;
-            let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
-            let mut out = Vec::new();
-            while let Some(row) = rows.next()? {
-                out.push((row.get(0)?, row.get(1)?, row.get(2)?));
-            }
-            Ok(out)
-        })();
-        match result {
-            Ok(rows) => rows,
-            Err(e) => {
-                if !self.complained.replace(true) {
-                    eprintln!("pliers: 查词库失败：{e}");
+        if self.extra_dbs.is_empty() {
+            let sql = "SELECT w.text,
+                              w.weight,
+                              COALESCE(u.count, 0) AS ucount
+                       FROM word w LEFT JOIN user.user_word u ON u.text = w.text
+                       WHERE w.scheme = ?1 AND w.code = ?2
+                       ORDER BY CASE
+                                  WHEN length(w.text) = 1 THEN
+                                      w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?6
+                                  ELSE
+                                      w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?5
+                                END DESC
+                       LIMIT ?7";
+            let params: [rusqlite::types::Value; 7] = [
+                scheme.to_string().into(),
+                code.to_string().into(),
+                USER_BOOST_CAP.into(),
+                SENTENCE_BOOST_AFTER.into(),
+                USER_BOOST.into(),
+                SINGLE_CHAR_SENTENCE_BOOST.into(),
+                (limit as i64).into(),
+            ];
+            let result = (|| -> Result<Vec<(String, i64, i64)>> {
+                let mut stmt = self.conn.prepare(sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    out.push((row.get(0)?, row.get(1)?, row.get(2)?));
                 }
-                Vec::new()
-            }
+                Ok(out)
+            })();
+            return match result {
+                Ok(rows) => rows,
+                Err(e) => {
+                    if !self.complained.replace(true) {
+                        eprintln!("pliers: 查词库失败：{e}");
+                    }
+                    Vec::new()
+                }
+            };
         }
+
+        let per_db = (limit.saturating_mul(2) + 8) as i64;
+        let merged = self.collect_exact_weights(scheme, code, per_db);
+        if merged.is_empty() {
+            return Vec::new();
+        }
+        let texts: Vec<String> = merged.keys().cloned().collect();
+        let stats = self.user_word_stats(&texts);
+        let mut scored: Vec<(String, i64, i64, i64)> = merged
+            .into_iter()
+            .map(|(text, weight)| {
+                let count = stats.get(&text).map_or(0, |(c, _)| *c);
+                let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
+                let unit = if text.chars().count() == 1 {
+                    SINGLE_CHAR_SENTENCE_BOOST
+                } else {
+                    USER_BOOST
+                };
+                let rank = weight.saturating_add(excess.saturating_mul(unit));
+                (text, weight, count, rank)
+            })
+            .collect();
+        scored.sort_by_key(|(_, _, _, rank)| std::cmp::Reverse(*rank));
+        scored.truncate(limit);
+        scored
+            .into_iter()
+            .map(|(text, weight, count, _)| (text, weight, count))
+            .collect()
     }
 
     /// 前缀查询：码表类方案（五笔等码长只有几位）用。
@@ -1059,14 +1216,44 @@ impl Dict {
             // 更老的布局（用户数据也混在词库里那种）：老老实实扫一遍
             None => self.scan_schemes()?,
         };
-        let words = match words {
+        let mut words = match words {
             Some(words) => words,
             None => count("SELECT count(*) FROM word")?,
         };
-        let singles = match singles {
+        let mut singles = match singles {
             Some(singles) => singles,
             None => count("SELECT count(*) FROM word WHERE length(text) = 1")?,
         };
+        for extra in &self.extra_dbs {
+            let extra_words = extra
+                .query_row("SELECT value FROM meta WHERE key = 'words'", (), |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .unwrap_or_else(|| {
+                    extra
+                        .query_row("SELECT count(*) FROM word", (), |r| r.get::<_, i64>(0))
+                        .unwrap_or(0)
+                });
+            let extra_singles = extra
+                .query_row("SELECT value FROM meta WHERE key = 'singles'", (), |r| {
+                    r.get::<_, String>(0)
+                })
+                .ok()
+                .and_then(|s| s.trim().parse::<i64>().ok())
+                .unwrap_or_else(|| {
+                    extra
+                        .query_row(
+                            "SELECT count(*) FROM word WHERE length(text) = 1",
+                            (),
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .unwrap_or(0)
+                });
+            words += extra_words;
+            singles += extra_singles;
+        }
         Ok(Stats {
             words,
             singles,
@@ -1575,6 +1762,29 @@ mod tests {
             let mode = std::fs::metadata(&user_path).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o600);
         }
+    }
+
+    #[test]
+    fn 多个分类中文词包可独立挂载并合并查词与调频() {
+        let dir = temp_dir("multipack");
+        let packs_dir = dir.join("packs");
+        let user_path = dir.join("user.db");
+
+        let p1 = dir.join("base.txt");
+        std::fs::write(&p1, "你\tni\t2000000\n好\thao\t1000000\n你好\tni hao\t3000000\n").unwrap();
+        let p2 = dir.join("ext.txt");
+        std::fs::write(&p2, "钳子\tqian zi\t50000\n你好\tni hao\t500\n").unwrap();
+
+        let (db1, _) = crate::packs::import_pinyin_pack(&packs_dir, "cn-base", &[p1]).unwrap();
+        let (db2, _) = crate::packs::import_pinyin_pack(&packs_dir, "cn-ext", &[p2]).unwrap();
+
+        // 无需整库 pinyin.db，直接挂载两个分类词包即可查词、算整句和记用户调频
+        let dict = Dict::open_with_packs(None, &[db1, db2], &user_path).unwrap();
+        assert_eq!(dict.exact("pinyin", "ni hao", 5)[0], ("你好".into(), 3_000_000));
+        assert_eq!(dict.exact("pinyin", "qian zi", 5)[0].0, "钳子");
+        dict.note_used("钳子").unwrap();
+        assert!(dict.exact("pinyin", "qian zi", 5)[0].1 > 1_000_000);
+        assert_eq!(dict.stats().unwrap().words, 5);
     }
 
     #[test]

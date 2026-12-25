@@ -122,10 +122,19 @@ impl Words {
     }
 
     /// `main_db`（`english.db`，没有/读不了就用二进制里那份兜底）
-    /// + `extra`（自己额外加的文本词表，排前面）。
-    ///
-    /// 两个都读不了都不该让输入法起不来：库读不了 → 退回兜底那份；`extra` 读不了 → 吼一句
+    /// + `extra`（自己额外加的文本词表，排最前面）。
     pub fn load(main_db: Option<&Path>, extra: Option<&Path>) -> Self {
+        Self::load_with_packs(main_db, extra, &[])
+    }
+
+    /// 加载英文词表：`extra`（最高优）→ 启用的英文分类词包（`packs/english/*.txt`）→ `main_db`（或内置兜底）。
+    ///
+    /// 按小写去重保留首次出现位置与规范大小写；任一文件缺失或读不了都不会阻塞输入法启动。
+    pub fn load_with_packs(
+        main_db: Option<&Path>,
+        extra: Option<&Path>,
+        packs: &[std::path::PathBuf],
+    ) -> Self {
         let (base, source) = match main_db {
             Some(path) if path.exists() => match read_db(path) {
                 Ok(words) if !words.is_empty() => (words, Source::Db(path.to_path_buf())),
@@ -147,14 +156,32 @@ impl Words {
             _ => (parse_list(BUILTIN), Source::Builtin),
         };
 
-        let mut words = Vec::with_capacity(base.len() + 512);
+        let mut words = Vec::with_capacity(base.len() + 1024);
+        let mut seen = std::collections::HashSet::with_capacity(base.len() + 1024);
+        let mut push_unique = |iter: Vec<String>| {
+            for word in iter {
+                let key = word.to_ascii_lowercase();
+                if seen.insert(key) {
+                    words.push(word);
+                }
+            }
+        };
         if let Some(path) = extra {
             match std::fs::read_to_string(path) {
-                Ok(text) => words.extend(parse_list(&text)),
+                Ok(text) => push_unique(parse_list(&text)),
                 Err(e) => eprintln!("pliers: 读不了自己加的英文词 {}：{e}", path.display()),
             }
         }
-        words.extend(base);
+        for pack in packs {
+            if !pack.exists() {
+                continue;
+            }
+            match std::fs::read_to_string(pack) {
+                Ok(text) => push_unique(parse_list(&text)),
+                Err(e) => eprintln!("pliers: 读不了英文词包 {}：{e}", pack.display()),
+            }
+        }
+        push_unique(base);
         Self { words, source }
     }
 
@@ -409,5 +436,22 @@ mod tests {
         // cargo test --release -p pliers-engine 扫描够快 -- --nocapture 能看到实际数字
         eprintln!("扫一遍 {} 个词：{each:?}", words.len());
         assert!(each.as_micros() < 2000, "扫一遍要 {each:?}，太慢了");
+    }
+
+    #[test]
+    fn 加载英文分类词包并保持规范大小写优先级() {
+        let dir = std::env::temp_dir().join(format!("pliers-en-packs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let pack1 = dir.join("en-os.txt");
+        let pack2 = dir.join("en-custom.txt");
+        std::fs::write(&pack1, "iOS\nLinux\nmacOS\n").unwrap();
+        std::fs::write(&pack2, "MyCustomApp\nlinux\n").unwrap();
+
+        let words = Words::load_with_packs(None, None, &[pack1, pack2]);
+        assert_eq!(words.candidates("ios", 1), ["iOS"]);
+        assert_eq!(words.candidates("linu", 1), ["Linux"]);
+        assert_eq!(words.candidates("mycu", 1), ["MyCustomApp"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

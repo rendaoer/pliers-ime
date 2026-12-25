@@ -86,7 +86,11 @@ kind = "full-pinyin"
 
 # 自己加的英文词表：一行一个词，`#` 注释。里面的词排在**内置词表前面** ——
 # 项目名、内部术语、你常打的那些词放这儿（内置词表里没有的词也能加）。
-# path = "~/.config/pliers/words.txt"
+# extra = "~/.config/pliers/words.txt"
+
+# 启用的英文分类词包（位于 packs/english/；留空 = 自动加载全部已装英文词包）
+# 可用 `pliers dict install en-os en-dev en-ai en-acronyms` 安装或 `enable/disable` 启停
+# packs = ["en-os", "en-dev", "en-ai", "en-acronyms"]
 
 # ---- 词库 -------------------------------------------------------------------
 [dict]
@@ -105,6 +109,11 @@ kind = "full-pinyin"
 # 想让输入法"忘掉你的习惯"就删掉这个文件（词库不用动）。
 # 拼音和码表**共用这一份**：记的是"你选过哪个词"，跟用哪套码无关
 # user_path = "~/.local/share/pliers/user.db"
+
+# 分类词包目录与启用的中文分类词包（留空 = 自动加载 pinyin.db 及 packs/pinyin/ 下全部已装词包）
+# 可用 `pliers dict list` / `pliers dict install cn-base cn-ext` 管理
+# packs_dir = "~/.local/share/pliers/packs"
+# packs = ["cn-base", "cn-ext"]
 
 # 候选框一页显示几个（数字键 1-9 选的是这一页的第几个，默认 7）
 # max_candidates = 7

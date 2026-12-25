@@ -1,0 +1,9 @@
+# 英文分类词包：AI / 科技平台 / 常用产品
+# 保留专有名词规范大小写，顺序即优先级
+
+OpenAI ChatGPT Claude Anthropic Gemini DeepMind Google Microsoft Meta Amazon
+GitHub GitLab Bitbucket Cloudflare Vercel Netlify Supabase Firebase Stripe
+Notion Linear Figma Slack Discord Telegram WhatsApp WeChat
+Bilibili YouTube Twitter Reddit Wikipedia Spotify Netflix Steam
+Tailscale WireGuard Clash Singbox Obsidian Zotero Anki Bitwarden KeePass
+Jujutsu Homebrew Flatpak AppImage Snap

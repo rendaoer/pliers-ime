@@ -1,0 +1,8 @@
+# 英文分类词包：操作系统 / 桌面环境 / 硬件
+# 保留专有名词规范大小写，顺序即优先级
+
+Linux macOS iOS iPadOS watchOS visionOS Windows Android HarmonyOS NixOS
+Ubuntu Debian Fedora Arch Gentoo Alpine Manjaro openSUSE FreeBSD OpenBSD
+Wayland Xorg XWayland Hyprland Sway Niri GNOME KDE Plasma
+iPhone iPad MacBook iMac AirPods Apple Intel AMD NVIDIA ARM RISCV
+WiFi Bluetooth NVMe SSD HDMI USB OLED HiDPI Thunderbolt MagSafe

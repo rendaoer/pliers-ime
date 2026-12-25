@@ -84,6 +84,7 @@ impl SettingSpec {
             "dict.path" => config.dict_path().display().to_string(),
             "dict.wubi_path" => config.wubi_path().display().to_string(),
             "dict.user_path" => config.user_path().display().to_string(),
+            "dict.packs" => config.dict.packs.join(","),
             "dict.max_candidates" => config.dict.max_candidates.to_string(),
             "dict.pool_size" => config.dict.pool_size.to_string(),
             "engine.toggle_keys" => config.engine.toggle_keys.join(","),
@@ -100,6 +101,7 @@ impl SettingSpec {
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
             "english.extra" => config.english.extra.clone(),
+            "english.packs" => config.english.packs.join(","),
             "tray.menu" => config.tray.menu.clone(),
             "popup.theme" => config.popup.theme.clone(),
             "popup.layout" => config
@@ -346,6 +348,22 @@ pub const SETTINGS: &[SettingSpec] = &[
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "是否将选词词频与搭配写入 user.db（false 即隐私模式，只读不写）",
     },
+    SettingSpec {
+        key: "dict.packs",
+        label: "中文分类词包",
+        group: "词库",
+        status_field: "dict_packs",
+        kind: ValueKind::Text,
+        desc: "启用的中文分类词包（逗号分隔，如 cn-base,cn-ext；留空自动加载全部）",
+    },
+    SettingSpec {
+        key: "english.packs",
+        label: "英文分类词包",
+        group: "英文",
+        status_field: "english_packs",
+        kind: ValueKind::Text,
+        desc: "启用的英文分类词包（逗号分隔，如 en-os,en-dev,en-ai,en-acronyms；留空自动加载全部）",
+    },
 ];
 
 /// 按键名查找配置项
@@ -387,6 +405,8 @@ mod tests {
                     "dict.pool_size" => "100",
                     "popup.font_size" => "20",
                     "scheme.fuzzy" => "zh=z,in=ing",
+                    "dict.packs" => "cn-base,cn-ext",
+                    "english.packs" => "en-os,en-dev",
                     "english.extra" | "popup.font" => "",
                     _ => "/tmp/test",
                 },

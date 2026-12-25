@@ -209,6 +209,52 @@ pub fn install(
     fetch_one(asset, url.as_deref(), &mirror, &config, force)
 }
 
+/// 按镜像策略把任意单个资产（支持 `.zst` 自动解压与 `.sha256` 校验）下载安装到 `dest`。
+pub fn download_url(
+    official_url: &str,
+    dest: &Path,
+    explicit: Option<&str>,
+    mirror: Option<&str>,
+) -> Result<(), String> {
+    let mirror_arg = mirror
+        .map(str::to_string)
+        .or_else(|| std::env::var("PLIERS_MIRROR").ok());
+    let mirror = parse_mirror(mirror_arg.as_deref())?;
+    let urls = if let Some(url) = explicit {
+        vec![url.to_string()]
+    } else {
+        match &mirror {
+            Mirror::Official => vec![official_url.to_string()],
+            Mirror::Prefix(prefix) => vec![format!("{prefix}{official_url}"), official_url.to_string()],
+            Mirror::Auto => {
+                let mut list = vec![official_url.to_string()];
+                list.extend(
+                    MIRRORS
+                        .iter()
+                        .map(|(_, prefix)| format!("{prefix}{official_url}")),
+                );
+                list
+            }
+        }
+    };
+    let sha = remote_sha_any(&urls);
+    let mut last_error = String::new();
+    for url in &urls {
+        match pliers_engine::fetch::install_checked(url, dest, sha.as_deref()) {
+            Ok(()) => {
+                if let Some(sha) = &sha {
+                    write_marker(dest, sha);
+                }
+                return Ok(());
+            }
+            Err(e) => {
+                last_error = e;
+            }
+        }
+    }
+    Err(last_error)
+}
+
 /// `pliers update [pinyin|english|all] [--force] [--mirror ...]`
 pub fn update(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     const SPECS: &[FlagSpec] = &[

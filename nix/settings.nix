@@ -144,6 +144,21 @@ let
           description = "用户词频/自造词数据库路径。";
         };
 
+        packs_dir = mkOpt {
+          type = lib.types.str;
+          example = "~/.local/share/pliers/packs";
+          description = "本地中英文分类词包目录路径。";
+        };
+
+        packs = mkOpt {
+          type = lib.types.listOf lib.types.str;
+          example = [
+            "cn-base"
+            "cn-ext"
+          ];
+          description = "启用的中文分类词包名列表（留空则自动加载主库及全部已安装中文词包）。";
+        };
+
         max_candidates = mkOpt {
           type = lib.types.int;
           example = 7;
@@ -232,6 +247,17 @@ let
           type = lib.types.str;
           example = "~/.config/pliers/my-words.txt";
           description = "额外自定义英文词表路径（一行一个词，优先级最高）。";
+        };
+
+        packs = mkOpt {
+          type = lib.types.listOf lib.types.str;
+          example = [
+            "en-os"
+            "en-dev"
+            "en-ai"
+            "en-acronyms"
+          ];
+          description = "启用的英文分类词包名列表（留空则自动加载全部已安装英文词包）。";
         };
 
         limit = mkOpt {

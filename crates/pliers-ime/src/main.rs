@@ -12,6 +12,7 @@ mod client;
 mod completions;
 mod config_cmd;
 mod dict;
+mod dict_cmd;
 mod doctor;
 mod english;
 mod fetch;
@@ -102,8 +103,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("reload") => client::reload_command(&args[1..]),
         Some("lookup") => lookup::command(&args[1..]),
         Some("user") => user_cmd::command(&args[1..]),
+        Some("dict") => dict_cmd::command(&args[1..]),
         Some("completions") => completions::command(&args[1..]),
-        Some("dict") => Err(retired("pliers dict", &args[1..])),
         Some("english") => Err(retired("pliers english", &args[1..])),
         Some(other) => {
             let trimmed = other.trim_start_matches('-');

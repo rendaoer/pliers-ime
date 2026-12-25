@@ -1,0 +1,93 @@
+# 英文分类词包：编程开发 / 工具链 / 数据库 / 运维
+# 保留专有名词规范大小写，顺序即优先级
+
+# ---- 版本控制 ----
+git commit commits branch merge rebase checkout clone fork
+push pull fetch remote upstream downstream origin stash tag diff patch
+conflict resolve revert reset gitignore submodule review changelog
+
+# ---- 命令行 / 终端 ----
+shell bash zsh fish nushell terminal console command commands subcommand
+argument arguments flag flags option options parameter parameters
+stdin stdout stderr pipe pipeline redirect exit script executable binary
+environment env export alias sudo chmod chown symlink wildcard glob regex
+verbose debug trace warning error fatal exception stacktrace backtrace
+install uninstall update upgrade downgrade download upload
+tmux kitty alacritty ghostty WezTerm foot starship ripgrep fzf curl wget
+systemd journalctl OpenSSH GPG
+
+# ---- 文件 / 目录 ----
+directory directories filename filenames extension basename dirname
+filesystem folder read write open close create append overwrite
+remove rename move copy delete
+
+# ---- 语言 / 框架 / 编辑器 ----
+Python TypeScript JavaScript Golang Java Kotlin Swift Dart Flutter
+React Vue Svelte Angular Nextjs Nuxt Vite Webpack Nodejs Deno Bun
+npm pnpm yarn pip conda uv nix flake flakes HomeManager
+CMake LLVM Clang GCC GDB LLDB
+Vim Neovim Helix VSCode Zed Emacs JetBrains Xcode
+Wasm WebAssembly WebGPU Vulkan OpenGL CUDA
+PyTorch TensorFlow ONNX vLLM Ollama Llama HuggingFace LangChain
+
+# ---- Rust ----
+cargo crate crates Rust rustc trait impl enum struct fn mod pub
+mutable immutable borrow ownership lifetime closure iterator iterate
+generics generic derive macro rustfmt clippy serde tokio async await
+unwrap panic assert match option result
+compile compiler linker lint refactor benchmark
+
+# ---- 通用编程 ----
+function functions method methods class classes object objects instance
+interface inheritance polymorphism abstraction encapsulation variable
+constant constants parameter return value values type types typedef
+pointer reference array arrays vector tuple dictionary set stack heap queue
+tree graph node edge algorithm recursion sort sorted search binary bitwise
+operator expression statement syntax semantic interpreter assembler bytecode
+loop loops break continue yield init initialize constructor destructor
+null none optional variant pattern union
+runtime virtual machine thread threads concurrency concurrent parallel
+asynchronous synchronous blocking nonblocking deadlock race lock mutex
+rwlock semaphore atomic memory buffer allocation garbage overflow underflow
+assertion debugging debugger breakpoint profiling coverage mock stub fixture
+regression integration testing unittest deprecated backwards compatible
+breaking versioning semver release releases dependency dependencies
+transitive string integer number length size capacity count input output
+result success failure valid invalid
+
+# ---- 配置 / 格式 ----
+config configuration configure settings preference default custom override
+markdown template boilerplate scaffold placeholder
+snippet autocomplete completion suggestion highlight indentation whitespace
+newline escape unicode hex decimal hexadecimal octal byte bytes bit
+field record payload stream chunk batch offset cursor pagination distinct
+aggregate mapping binding handler listener dispatcher router route controller
+component widget layout responsive
+
+# ---- 网络 / 服务 ----
+header headers body request requests response responses
+status cookie session token auth authentication authorization
+endpoint rest GraphQL OpenAPI Swagger gRPC Protobuf websocket socket proxy
+firewall port host domain server servers client backend frontend middleware
+Nginx Caddy Traefik HAProxy
+cache Redis Kafka RabbitMQ NATS queue message publish subscribe worker daemon service
+microservice timeout retry throttle ratelimit connect connection protocol
+
+# ---- 数据 / 数据库 ----
+database databases SQLite PostgreSQL postgres MySQL MongoDB DuckDB ClickHouse Elasticsearch
+table tables column columns row rows index indexes schema schemas migration migrations
+query queries select insert update delete join transaction transactions
+rollback backup restore replica sharding partition primary foreign constraint
+unique nullable boolean integer float blob timestamp datetime hash
+encryption encrypt decrypt encoding decode encode serialize deserialize
+parse parser format formatter convert transform validation validate
+
+# ---- 部署 / 运维 ----
+container containers docker Podman kubernetes kubectl cluster node pod pods ingress
+volume image registry deploy deployment rollout helm ansible terraform cloud
+AWS Azure GCP artifact repository repositories pipeline build rebuild
+monitoring metrics logging logger dashboard incident outage latency uptime
+
+# ---- 文档 / 协作 ----
+documentation docs readme license copyright author contributor maintainer
+issue issues ticket milestone sprint backlog roadmap example examples sample

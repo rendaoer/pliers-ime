@@ -59,6 +59,11 @@ pub fn default_english_path() -> PathBuf {
     data_dir().join("english.db")
 }
 
+/// 默认的**分类词包目录**（`~/.local/share/pliers/packs/`，下分 `pinyin/` 与 `english/`）
+pub fn default_packs_dir() -> PathBuf {
+    data_dir().join("packs")
+}
+
 fn data_dir() -> PathBuf {
     std::env::var_os("XDG_DATA_HOME")
         .map(PathBuf::from)
@@ -151,6 +156,10 @@ pub struct EnglishConfig {
     /// （项目名、内部术语、词表里没有的怪词放这儿）。空 = 不加
     #[serde(default)]
     pub extra: String,
+    /// 启用的英文分类词包列表（如 `["en-os", "en-dev", "en-ai", "en-acronyms"]`）；
+    /// 为空时自动加载 `packs/english/` 下全部已安装词包
+    #[serde(default)]
+    pub packs: Vec<String>,
     /// 一次最多给几个英文候选
     #[serde(default = "default_english_limit")]
     pub limit: usize,
@@ -162,6 +171,7 @@ impl Default for EnglishConfig {
             enabled: true,
             path: default_english(),
             extra: String::new(),
+            packs: Vec::new(),
             limit: default_english_limit(),
         }
     }
@@ -427,6 +437,13 @@ pub struct DictConfig {
     /// 跟词库**分开存**：换词库不会丢它。两种库共用这一份（记的是"你选过哪个词"）
     #[serde(default = "default_user")]
     pub user_path: String,
+    /// 分类词包根目录（默认 `~/.local/share/pliers/packs`）
+    #[serde(default = "default_packs")]
+    pub packs_dir: String,
+    /// 启用的中文分类词包列表（如 `["cn-base", "cn-ext"]`）；
+    /// 为空时默认自动加载主词库 `pinyin.db` 及 `packs/pinyin/` 下全部已安装词包
+    #[serde(default)]
+    pub packs: Vec<String>,
     /// 候选框一页显示几个
     #[serde(default = "default_max_candidates")]
     pub max_candidates: usize,
@@ -441,10 +458,16 @@ impl Default for DictConfig {
             path: default_dict(),
             wubi_path: default_wubi(),
             user_path: default_user(),
+            packs_dir: default_packs(),
+            packs: Vec::new(),
             max_candidates: default_max_candidates(),
             pool_size: default_pool_size(),
         }
     }
+}
+
+fn default_packs() -> String {
+    default_packs_dir().to_string_lossy().into_owned()
 }
 
 fn default_dict() -> String {
@@ -570,6 +593,32 @@ impl Config {
         }
     }
 
+    /// 分类词包根目录（展开过 `~`）。`PLIERS_PACKS_DIR` 优先级最高
+    pub fn packs_dir(&self) -> PathBuf {
+        match std::env::var_os("PLIERS_PACKS_DIR") {
+            Some(path) => PathBuf::from(path),
+            None => expand(&self.dict.packs_dir),
+        }
+    }
+
+    /// 当前启用的中文分类词包路径列表
+    pub fn active_pinyin_packs(&self) -> Vec<PathBuf> {
+        crate::packs::active_pack_paths(
+            &self.packs_dir(),
+            crate::packs::PackKind::Pinyin,
+            &self.dict.packs,
+        )
+    }
+
+    /// 当前启用的英文分类词包路径列表
+    pub fn active_english_packs(&self) -> Vec<PathBuf> {
+        crate::packs::active_pack_paths(
+            &self.packs_dir(),
+            crate::packs::PackKind::English,
+            &self.english.packs,
+        )
+    }
+
     /// 英文词表文件路径（`PLIERS_ENGLISH` 优先，跟词库/用户数据一个规矩）
     pub fn english_path(&self) -> PathBuf {
         match std::env::var_os("PLIERS_ENGLISH") {
@@ -643,6 +692,7 @@ impl Config {
             english: self.english.enabled,
             english_path: (!self.english.path.is_empty()).then(|| self.english_path()),
             english_extra: (!self.english.extra.is_empty()).then(|| expand(&self.english.extra)),
+            english_packs: self.active_english_packs(),
             english_limit: self.english.limit,
         })
     }
@@ -701,6 +751,25 @@ impl Config {
         }
 
         let path = self.active_dict_path();
+        let is_pinyin_scheme = matches!(
+            self.scheme,
+            SchemeConfig::FullPinyin { .. } | SchemeConfig::DoublePinyin { .. }
+        );
+        if is_pinyin_scheme {
+            let pinyin_packs = self.active_pinyin_packs();
+            let primary = if !self.dict.packs.is_empty() && !pinyin_packs.is_empty() {
+                None
+            } else if path.exists() {
+                Some(path.as_path())
+            } else {
+                None
+            };
+            if primary.is_some() || !pinyin_packs.is_empty() {
+                let dict = Dict::open_with_packs(primary, &pinyin_packs, user_path)?;
+                let scheme = self.build_scheme(&dict)?;
+                return Ok((dict, scheme));
+            }
+        }
         if !path.exists() {
             return Err(match &self.scheme {
                 SchemeConfig::Wubi { .. } => format!(
@@ -713,9 +782,10 @@ impl Config {
                 ),
                 _ => format!(
                     "词库不存在：{}\n\
-                     装一份（写配置 + 下载词库）：\n\
+                     装一份（交互式选择分类词包并下载）：\n\
                      \x20 pliers init\n\
-                     也可以用你自己的词表构建：pliers build pinyin\n\
+                     也可以单独安装词包：pliers dict install cn-base cn-ext\n\
+                     或本地构建整库：pliers build pinyin\n\
                      （五笔这类码表用的是另一个文件：{}）",
                     path.display(),
                     self.wubi_path().display()
@@ -878,6 +948,9 @@ impl Config {
                 }
                 self.dict.user_path = value.to_string();
             }
+            "dict.packs" => {
+                self.dict.packs = parse_pack_list(value)?;
+            }
             "dict.max_candidates" => {
                 let count: usize = value
                     .parse()
@@ -1005,6 +1078,9 @@ impl Config {
                 // 空串是合法的：回到"不加自己的词"
                 self.english.extra = value.trim().to_string();
             }
+            "english.packs" => {
+                self.english.packs = parse_pack_list(value)?;
+            }
             other => {
                 return Err(format!(
                     "不认识的配置项 {other:?}（能改的：scheme.kind / scheme.layout / \
@@ -1030,6 +1106,17 @@ impl Config {
 }
 
 /// 组装双拼方案并检查韵母完整性
+fn parse_pack_list(raw: &str) -> std::result::Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        crate::packs::validate_id(item).map_err(|e| e.to_string())?;
+        if !out.iter().any(|old| old == item) {
+            out.push(item.to_string());
+        }
+    }
+    Ok(out)
+}
+
 fn build_double_pinyin(
     layout: &str,
     keys: &BTreeMap<String, String>,
@@ -1221,7 +1308,11 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
             Some(flag) => toml_edit::value(flag),
             None => toml_edit::value(value),
         },
-        "engine.toggle_keys" | "engine.page_keys" | "scheme.fuzzy" => {
+        "engine.toggle_keys"
+        | "engine.page_keys"
+        | "scheme.fuzzy"
+        | "dict.packs"
+        | "english.packs" => {
             let mut array = toml_edit::Array::new();
             for key in value.split(',').map(str::trim).filter(|k| !k.is_empty()) {
                 array.push(key);

@@ -27,6 +27,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 EXTRA = ROOT / "tools" / "english-extra.txt"
+PACKS_DIR = ROOT / "crates" / "pliers-engine" / "data" / "packs" / "english"
+PACK_ORDER = ["en-os.txt", "en-ai.txt", "en-dev.txt", "en-acronyms.txt"]
 OUT = ROOT / "crates" / "pliers-engine" / "data" / "english.txt"
 SOURCE_URL = (
     "https://raw.githubusercontent.com/hermitdave/FrequencyWords"
@@ -64,15 +66,19 @@ def read_list(text: str) -> list[str]:
 
 
 def read_extra(path: Path) -> list[str]:
-    """自己写的那份开发/科技词表：`#` 注释，保留专有名词规范大小写，顺序就是优先级"""
+    """优先从分类词包目录读取，回退读取 tools/english-extra.txt；保留专有名词规范大小写"""
+    files = [PACKS_DIR / name for name in PACK_ORDER if (PACKS_DIR / name).is_file()]
+    if not files:
+        files = [path]
     words = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-        for word in line.split():
-            if EXTRA_WORD.match(word) and len(word) >= MIN_LEN and word.lower() not in STEMS:
-                words.append(word)
+    for file in files:
+        for line in file.read_text(encoding="utf-8").splitlines():
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            for word in line.split():
+                if EXTRA_WORD.match(word) and len(word) >= MIN_LEN and word.lower() not in STEMS:
+                    words.append(word)
     return words
 
 

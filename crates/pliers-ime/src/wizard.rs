@@ -25,6 +25,110 @@ pub fn choose(title: &str, options: &[(&str, &str)], start: usize) -> Result<Opt
     Ok(picker.run()?)
 }
 
+/// 多选勾选器：`options` 是 `(值, 说明, 默认勾选)`；
+/// `↑↓/jk` 移动、`空格` 勾选/取消、`a` 全选/全不选、`Enter` 确认、`Esc/q/Ctrl+C` 取消返回 None
+pub fn choose_many(
+    title: &str,
+    options: &[(&str, &str, bool)],
+) -> Result<Option<Vec<usize>>> {
+    use std::io::Write;
+    if options.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    let mut checked: Vec<bool> = options.iter().map(|(_, _, on)| *on).collect();
+    let mut cursor: usize = 0;
+    let _raw = RawMode::enable()?;
+    let mut out = io::stdout();
+    let mut rendered_lines = 0usize;
+
+    let draw = |out: &mut io::Stdout,
+                checked: &[bool],
+                cursor: usize,
+                rendered_lines: &mut usize|
+     -> io::Result<()> {
+        if *rendered_lines > 0 {
+            write!(out, "\x1b[{}A\x1b[J", *rendered_lines)?;
+        }
+        let mut lines = vec![format!(
+            "{} {}",
+            crate::ui::style("?", "1;36"),
+            crate::ui::style(title, "1")
+        )];
+        for (i, (value, note, _)) in options.iter().enumerate() {
+            let arrow = if i == cursor {
+                crate::ui::style("❯", "1;36")
+            } else {
+                " ".to_string()
+            };
+            let box_mark = if checked[i] {
+                crate::ui::style("[x]", "32")
+            } else {
+                crate::ui::style("[ ]", "2")
+            };
+            let label = pick::pad(value, 14);
+            let label = if i == cursor {
+                crate::ui::style(&label, "1")
+            } else {
+                label
+            };
+            let detail = crate::ui::style(note, "2");
+            lines.push(format!("{arrow} {box_mark} {label} {detail}"));
+        }
+        lines.push(crate::ui::style(
+            "  ↑↓/jk 移动 · 空格 勾选 · a 全选/取消 · Enter 确认 · q 取消",
+            "2",
+        ));
+        for line in &lines {
+            write!(out, "{line}\r\n")?;
+        }
+        out.flush()?;
+        *rendered_lines = lines.len();
+        Ok(())
+    };
+
+    let clear = |out: &mut io::Stdout, rendered_lines: usize| -> io::Result<()> {
+        if rendered_lines > 0 {
+            write!(out, "\x1b[{rendered_lines}A\x1b[J")?;
+            out.flush()?;
+        }
+        Ok(())
+    };
+
+    draw(&mut out, &checked, cursor, &mut rendered_lines)?;
+    loop {
+        match pick::read_key()? {
+            pick::Key::Up | pick::Key::Char('k') => {
+                cursor = cursor.checked_sub(1).unwrap_or(options.len() - 1);
+            }
+            pick::Key::Down | pick::Key::Char('j') => {
+                cursor = (cursor + 1) % options.len();
+            }
+            pick::Key::Char(' ') => {
+                checked[cursor] = !checked[cursor];
+            }
+            pick::Key::Char('a') | pick::Key::Char('A') => {
+                let all_on = checked.iter().all(|&on| on);
+                checked.fill(!all_on);
+            }
+            pick::Key::Enter => {
+                clear(&mut out, rendered_lines)?;
+                let picked: Vec<usize> = checked
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, &on)| on.then_some(i))
+                    .collect();
+                return Ok(Some(picked));
+            }
+            pick::Key::Escape | pick::Key::Char('q') | pick::Key::Ctrl('c') => {
+                clear(&mut out, rendered_lines)?;
+                return Ok(None);
+            }
+            _ => continue,
+        }
+        draw(&mut out, &checked, cursor, &mut rendered_lines)?;
+    }
+}
+
 /// 是/否确认（默认项由 `default_yes` 决定）
 pub fn confirm(title: &str, default_yes: bool) -> Result<bool> {
     let options = [("是", ""), ("否", "")];

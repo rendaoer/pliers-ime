@@ -66,7 +66,18 @@ jobs:
           echo "CORPUS_SHA=$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/gaboolic/rime-frost/commits/master | jq -r .sha)" >> "$GITHUB_ENV"
 
       - name: 构建
-        run: cargo run --release -p pliers-dict -- --rime corpus --out pinyin.db
+        run: |
+          cargo run --release -p pliers-dict -- --rime corpus --out pinyin.db
+          # 同时按分类拆分 4 个独立中文词包，支持按需下载与启停
+          mkdir -p corpus-base corpus-ext corpus-tencent corpus-others
+          cp corpus/8105.dict.yaml corpus/41448.dict.yaml corpus/base.dict.yaml corpus-base/
+          cp corpus/ext.dict.yaml corpus-ext/
+          cp corpus/tencent.dict.yaml corpus-tencent/
+          cp corpus/others.dict.yaml corpus-others/
+          cargo run --release -p pliers-dict -- --rime corpus-base --out pinyin-base.db
+          cargo run --release -p pliers-dict -- --rime corpus-ext --out pinyin-ext.db
+          cargo run --release -p pliers-dict -- --rime corpus-tencent --out pinyin-tencent.db
+          cargo run --release -p pliers-dict -- --rime corpus-others --out pinyin-others.db
 
       # 英文词表：上游 en_50k（OpenSubtitles 词频）+ 我们自己那份开发词表，
       # 由 tools/build_english_list.py 合成，再用 pliers-dict 导成 english.db。
@@ -113,12 +124,19 @@ jobs:
             exit 1
           fi
           rm -f pinyin.db-wal pinyin.db-shm english.db-wal english.db-shm
-          zstd -19 -T0 pinyin.db -o pinyin.db.zst
-          zstd -19 -T0 english.db -o english.db.zst
-          sha256sum pinyin.db.zst > pinyin.db.zst.sha256
-          sha256sum english.db.zst > english.db.zst.sha256
-          ls -l pinyin.db pinyin.db.zst english.db english.db.zst
-          cat pinyin.db.zst.sha256 english.db.zst.sha256
+          for db in pinyin.db pinyin-base.db pinyin-ext.db pinyin-tencent.db pinyin-others.db english.db; do
+            sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);"
+            rm -f "${db}-wal" "${db}-shm"
+            zstd -19 -T0 "$db" -o "${db}.zst"
+            sha256sum "${db}.zst" > "${db}.zst.sha256"
+          done
+          # 英文分类词包直接发布纯文本 + sha256
+          for pack in en-os.txt en-dev.txt en-ai.txt en-acronyms.txt; do
+            cp "crates/pliers-engine/data/packs/english/$pack" "$pack"
+            sha256sum "$pack" > "${pack}.sha256"
+          done
+          ls -lh *.zst en-*.txt
+          cat *.sha256
 
       # 许可：词库是从 GPL-3.0 的语料构建出来的衍生作品，发出来就得随附许可和来源
       #（来源就是 rime-frost 仓库本身 + 这个工作流，谁都拿得到）
@@ -171,8 +189,24 @@ jobs:
           files: |
             pinyin.db.zst
             pinyin.db.zst.sha256
+            pinyin-base.db.zst
+            pinyin-base.db.zst.sha256
+            pinyin-ext.db.zst
+            pinyin-ext.db.zst.sha256
+            pinyin-tencent.db.zst
+            pinyin-tencent.db.zst.sha256
+            pinyin-others.db.zst
+            pinyin-others.db.zst.sha256
             english.db.zst
             english.db.zst.sha256
+            en-os.txt
+            en-os.txt.sha256
+            en-dev.txt
+            en-dev.txt.sha256
+            en-ai.txt
+            en-ai.txt.sha256
+            en-acronyms.txt
+            en-acronyms.txt.sha256
 
       # 拼音词库以前叫 dict.db（跟 wubi.db / english.db 不齐），现在统一成 pinyin.db。
       # 老名字那两个资产留在 Release 上的话会跟新的混着（有人照着旧文档下），顺手删掉

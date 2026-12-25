@@ -814,8 +814,14 @@ impl Engine {
             let lower = boosts.get(&word.to_ascii_lowercase()).copied().unwrap_or(0);
             *count = exact.max(lower);
         }
-        // 稳定排序：同样"用过几次"的保持词频顺序
-        hits.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        // 精确匹配最优先（如打 `nix` 时 `nix` 始终排在 `NixOS` 前面，即使之前选过多次 `NixOS`）；
+        // 其余前缀补全按用户使用次数优先，同次数保持词频顺序
+        hits.sort_by_key(|(word, count)| {
+            (
+                !word.eq_ignore_ascii_case(&self.buffer),
+                std::cmp::Reverse(*count),
+            )
+        });
         hits.into_iter()
             .map(|(word, _)| Candidate::whole(word, &self.buffer).english())
             .collect()
@@ -857,7 +863,12 @@ impl Engine {
             let low = boosts.get(&word.to_ascii_lowercase()).copied().unwrap_or(0);
             *count = exact.max(low);
         }
-        hits.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+        hits.sort_by_key(|(word, count)| {
+            (
+                !word.eq_ignore_ascii_case(&lower),
+                std::cmp::Reverse(*count),
+            )
+        });
 
         let all_upper = self.buffer.bytes().all(|b| b.is_ascii_uppercase());
         for (word, _) in hits {
@@ -1880,6 +1891,24 @@ mod tests {
         assert_eq!(
             engine.on_key(key(KEY_SPACE)),
             Action::Commit("hello".into())
+        );
+
+        // 即使先选过多次 NixOS，再打 `nix` 时精确匹配的 `nix` 仍排在 `NixOS` 前面
+        for _ in 0..3 {
+            type_letters(&mut engine, "nixo");
+            assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("NixOS".into()));
+        }
+        type_letters(&mut engine, "nix");
+        assert_eq!(
+            engine.preedit().candidates[0],
+            "nix",
+            "精确匹配 nix 应排在 NixOS 前面：{:?}",
+            engine.preedit().candidates
+        );
+        assert!(
+            engine.preedit().candidates.contains(&"NixOS".to_string()),
+            "{:?}",
+            engine.preedit().candidates
         );
     }
 

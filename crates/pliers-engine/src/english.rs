@@ -200,26 +200,53 @@ impl Words {
     }
 
     /// 以 `prefix` 开头的词（大小写不敏感匹配，返回词表中的规范大小写如 `iOS`、`Linux`），
-    /// 最多 `limit` 个，按优先级从高到低。
+    /// 最多 `limit` 个。
     ///
-    /// 就是顺着词表扫一遍。词表已经按词频排好，所以"先扫到的就是更常用的"，
-    /// 不需要再排序；每个词只做零分配的 ASCII 大小写无关前缀比较，实测几十微秒
+    /// 排序规则：**精确匹配优先**（例如输入 `nix` 时 `nix` 一定排在 `NixOS` 前面，
+    /// 输入 `win` 时 `win` 排在 `Windows` 前面），其余前缀补全按词表词频顺序排列。
+    /// 只需一次线性扫描（零中间分配），命中精确词且前缀槽位已满即提前结束，实测几十到百微秒。
     pub fn candidates(&self, prefix: &str, limit: usize) -> Vec<String> {
         let mut out: Vec<String> = Vec::with_capacity(limit);
         if prefix.len() < MIN_LEN || limit == 0 {
             return out;
         }
         let prefix_bytes = prefix.as_bytes();
+        let mut exact: Option<&str> = None;
+        let mut prefixes: Vec<&str> = Vec::with_capacity(limit);
+
         for word in &self.words {
-            if word.len() >= prefix_bytes.len()
-                && word.as_bytes()[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
-                && !out.iter().any(|old| old.eq_ignore_ascii_case(word))
+            if word.len() < prefix_bytes.len()
+                || !word.as_bytes()[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
             {
-                out.push(word.clone());
-                if out.len() >= limit {
+                continue;
+            }
+            if word.len() == prefix_bytes.len() {
+                if exact.is_none() {
+                    exact = Some(word.as_str());
+                    if prefixes.len() >= limit.saturating_sub(1) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if prefixes.len() < limit
+                && !prefixes.iter().any(|old| old.eq_ignore_ascii_case(word))
+            {
+                prefixes.push(word.as_str());
+                if exact.is_some() && prefixes.len() >= limit.saturating_sub(1) {
                     break;
                 }
             }
+        }
+
+        if let Some(hit) = exact {
+            out.push(hit.to_string());
+        }
+        for word in prefixes {
+            if out.len() >= limit {
+                break;
+            }
+            out.push(word.to_string());
         }
         out
     }
@@ -293,6 +320,14 @@ mod tests {
         assert!(hits.contains(&"hello".to_string()), "{hits:?}");
         // 打全了就是精确匹配那一个
         assert_eq!(words.candidates("hello", 5), ["hello"]);
+        // 精确匹配永远排在更长前缀补全前面（即使更长词在词表里排得更靠前）
+        let nix_hits = words.candidates("nix", 5);
+        assert_eq!(nix_hits[0], "nix", "打 nix 应优先出 nix 而不是 NixOS：{nix_hits:?}");
+        assert!(nix_hits.contains(&"NixOS".to_string()), "{nix_hits:?}");
+        let win_hits = words.candidates("win", 5);
+        assert_eq!(win_hits[0], "win", "打 win 应优先出 win 而不是 Windows：{win_hits:?}");
+        let mac_hits = words.candidates("mac", 5);
+        assert_eq!(mac_hits[0], "mac", "打 mac 应优先出 mac 而不是 macOS：{mac_hits:?}");
         // 打了一半也有（这就是"智能匹配"）
         assert!(
             words
@@ -408,8 +443,10 @@ mod tests {
         assert_eq!(words.candidates("hel", 3)[0], "hello");
         // 同一个词在两份表里都有，只出一个（dedup）
         assert_eq!(words.candidates("hello", 9), ["hello"]);
-        // 自己那份的词照样参与前缀补全，而且排在前面
-        assert_eq!(words.candidates("conf", 9)[0], "config");
+        // 自己那份的词照样参与前缀补全，且在前缀补全里排在主词表前面
+        assert_eq!(words.candidates("confi", 9)[0], "config");
+        // 若输入本身正好是词表中的精确词（`conf`），精确匹配排第 1，自定义词紧随其后
+        assert_eq!(words.candidates("conf", 9)[..2], ["conf", "config"]);
         // 脏数据被丢掉：不是纯 a-z、或者只有一个字母
         assert!(words.candidates("工具", 9).is_empty());
     }

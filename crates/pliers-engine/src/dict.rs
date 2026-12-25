@@ -354,12 +354,44 @@ pub const ENGLISH_HIDE_KEY: &str = "#english";
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// 检测某个只读中文词包是否需要运行时权重封顶：
+///
+/// 1. 抽样前 500 行若所有词条权重完全相同且 > 5000（典型如旧版 `pliers-dict` 把无权重 `zhwiki`
+///    整张表错误放大到 8000 万），自动封顶到 500，确保冷门百科词条不会碾压主词库日常词；
+/// 2. 非独立主词库（不含完整单字表的纯扩展包，如 `cn-ext` / `cn-tencent`）若最大权重被误放大到
+///    >= 5000 万，则封顶到 20 万，避免压过主词库核心常用词。
+fn detect_pack_weight_cap(pack: &Path, conn: &Connection) -> Option<i64> {
+    let sample: std::result::Result<(Option<i64>, Option<i64>, i64), _> = conn.query_row(
+        "SELECT MIN(weight), MAX(weight), COUNT(*) FROM (SELECT weight FROM word LIMIT 500)",
+        (),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    );
+    if let Ok((Some(min_w), Some(max_w), count)) = sample {
+        if count >= 2 && min_w == max_w && max_w > 5_000 {
+            return Some(500);
+        }
+        if max_w >= 50_000_000
+            && !crate::packs::has_standalone_base_pack(std::slice::from_ref(&pack.to_path_buf()))
+        {
+            return Some(200_000);
+        }
+    }
+    None
+}
+
+/// 只读分类词包连接及运行时权重封顶
+struct ExtraDb {
+    conn: Connection,
+    /// 非空时，该词包查出的词条基础权重会被封顶（防止无权重百科词包或旧版误放大扩展包压垮主词库常用词）
+    weight_cap: Option<i64>,
+}
+
 /// 词库
 pub struct Dict {
     /// 主词库连接（挂着 `user` 库）；仅用分类词包时为内存空库
     conn: Connection,
     /// 额外的只读分类词包连接（`packs/pinyin/*.db`），按需合并查询
-    extra_dbs: Vec<Connection>,
+    extra_dbs: Vec<ExtraDb>,
     /// 用户数据那个文件（`user` 库）。换词库/重建词库都不碰它
     user_path: std::path::PathBuf,
     /// 合法音节表（从库里读出来，412 个）
@@ -502,7 +534,8 @@ impl Dict {
                     }
                 }
             }
-            dict.extra_dbs.push(conn);
+            let weight_cap = detect_pack_weight_cap(pack, &conn);
+            dict.extra_dbs.push(ExtraDb { conn, weight_cap });
         }
         if !syl_set.is_empty() {
             dict.syllables = syl_set.into_iter().collect();
@@ -662,7 +695,9 @@ impl Dict {
     ) -> std::collections::HashMap<String, i64> {
         let mut merged: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         let sql = "SELECT text, weight FROM word WHERE scheme = ?1 AND code = ?2 ORDER BY weight DESC LIMIT ?3";
-        for conn in std::iter::once(&self.conn).chain(self.extra_dbs.iter()) {
+        let dbs = std::iter::once((&self.conn, None))
+            .chain(self.extra_dbs.iter().map(|e| (&e.conn, e.weight_cap)));
+        for (conn, cap) in dbs {
             let Ok(mut stmt) = conn.prepare(sql) else {
                 continue;
             };
@@ -670,7 +705,8 @@ impl Dict {
                 continue;
             };
             while let Ok(Some(row)) = rows.next() {
-                if let (Ok(text), Ok(weight)) = (row.get::<_, String>(0), row.get::<_, i64>(1)) {
+                if let (Ok(text), Ok(raw_weight)) = (row.get::<_, String>(0), row.get::<_, i64>(1)) {
+                    let weight = cap.map_or(raw_weight, |c| raw_weight.min(c));
                     merged
                         .entry(text)
                         .and_modify(|old| *old = (*old).max(weight))
@@ -732,7 +768,13 @@ impl Dict {
     fn build_abbr_index(&self) -> std::collections::HashMap<String, Vec<(String, i64)>> {
         let mut map: std::collections::HashMap<String, Vec<(String, i64)>> =
             std::collections::HashMap::new();
-        for conn in std::iter::once(&self.conn).chain(self.extra_dbs.iter()) {
+        let dbs = std::iter::once((&self.conn, None))
+            .chain(self.extra_dbs.iter().map(|e| (&e.conn, e.weight_cap)));
+        for (conn, cap) in dbs {
+            // 温和封顶低于简拼阈值的无权重百科词包（如 zhwiki）直接跳过，避免百万冷门词条拖慢并污染简拼
+            if cap.is_some_and(|c| c < ABBR_MIN_WEIGHT) {
+                continue;
+            }
             let Ok(mut stmt) = conn.prepare(
                 "SELECT code, text, weight
                  FROM word
@@ -750,9 +792,10 @@ impl Dict {
                 let Ok(text) = row.get::<_, String>(1) else {
                     continue;
                 };
-                let Ok(weight) = row.get::<_, i64>(2) else {
+                let Ok(raw_weight) = row.get::<_, i64>(2) else {
                     continue;
                 };
+                let weight = cap.map_or(raw_weight, |c| raw_weight.min(c));
                 let mut key = String::with_capacity(6);
                 let mut valid = true;
                 for syl in code.split(' ') {
@@ -1225,31 +1268,30 @@ impl Dict {
             None => count("SELECT count(*) FROM word WHERE length(text) = 1")?,
         };
         for extra in &self.extra_dbs {
-            let extra_words = extra
+            let conn = &extra.conn;
+            let extra_words = conn
                 .query_row("SELECT value FROM meta WHERE key = 'words'", (), |r| {
                     r.get::<_, String>(0)
                 })
                 .ok()
                 .and_then(|s| s.trim().parse::<i64>().ok())
                 .unwrap_or_else(|| {
-                    extra
-                        .query_row("SELECT count(*) FROM word", (), |r| r.get::<_, i64>(0))
+                    conn.query_row("SELECT count(*) FROM word", (), |r| r.get::<_, i64>(0))
                         .unwrap_or(0)
                 });
-            let extra_singles = extra
+            let extra_singles = conn
                 .query_row("SELECT value FROM meta WHERE key = 'singles'", (), |r| {
                     r.get::<_, String>(0)
                 })
                 .ok()
                 .and_then(|s| s.trim().parse::<i64>().ok())
                 .unwrap_or_else(|| {
-                    extra
-                        .query_row(
-                            "SELECT count(*) FROM word WHERE length(text) = 1",
-                            (),
-                            |r| r.get::<_, i64>(0),
-                        )
-                        .unwrap_or(0)
+                    conn.query_row(
+                        "SELECT count(*) FROM word WHERE length(text) = 1",
+                        (),
+                        |r| r.get::<_, i64>(0),
+                    )
+                    .unwrap_or(0)
                 });
             words += extra_words;
             singles += extra_singles;
@@ -1785,6 +1827,55 @@ mod tests {
         dict.note_used("钳子").unwrap();
         assert!(dict.exact("pinyin", "qian zi", 5)[0].1 > 1_000_000);
         assert_eq!(dict.stats().unwrap().words, 5);
+    }
+
+    #[test]
+    fn 无权重八千万百科词包运行时自动封顶不压垮常用词() {
+        let dir = temp_dir("flat-wiki-cap");
+        let packs_dir = dir.join("packs");
+        let user_path = dir.join("user.db");
+
+        // 模拟主词库（正常有区分权重）
+        let base_src = dir.join("base.txt");
+        std::fs::write(
+            &base_src,
+            "的\tde\t80000000\n不是\tbu shi\t1080000\n时候\tshi hou\t900000\n",
+        )
+        .unwrap();
+        let (base_db, _) =
+            crate::packs::import_pinyin_pack(&packs_dir, "cn-wanxiang", &[base_src]).unwrap();
+
+        // 模拟旧版 Release 里被错误放大到 8000 万的无权重 zhwiki 词包
+        let wiki_db = crate::packs::pack_path(&packs_dir, crate::packs::PackKind::Pinyin, "cn-zhwiki");
+        {
+            let conn = Connection::open(&wiki_db).unwrap();
+            create_schema(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', 'bu shi', '卜筮', 80000000)",
+                (),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', 'shi hou', '视后', 80000000)",
+                (),
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', 'ya li shan da', '亚历山大', 80000000)",
+                (),
+            )
+            .unwrap();
+        }
+
+        let dict = Dict::open_with_packs(None, &[base_db, wiki_db], &user_path).unwrap();
+        // 常用词不被百科冷门词压倒
+        assert_eq!(dict.exact("pinyin", "bu shi", 5)[0].0, "不是");
+        assert_eq!(dict.exact("pinyin", "shi hou", 5)[0].0, "时候");
+        // 百科独有专有名词依然查得到，且权重温和封顶为 500
+        assert_eq!(
+            dict.exact("pinyin", "ya li shan da", 5),
+            vec![("亚历山大".to_string(), 500)]
+        );
     }
 
     #[test]

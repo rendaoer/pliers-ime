@@ -288,17 +288,23 @@ fn import_rime(
         println!("  读 {}", path.display());
     }
 
-    // 第一遍：量出最大权重（要等比缩放），顺手收音节
+    // 第一遍：量出权重分布与单字数，顺手收音节
+    let mut min_weight = i64::MAX;
     let mut max_weight = 0i64;
     let mut syllables = HashSet::new();
     let mut lines = 0usize;
+    let mut singles_est = 0usize;
     let mut exotic = 0usize;
     let mut skipped: Vec<(String, &'static str)> = Vec::new();
     for path in &files {
         for row in rime_lines(path)? {
             match row? {
-                ParsedLine::Row { code, weight, .. } => {
+                ParsedLine::Row { text, code, weight } => {
+                    min_weight = min_weight.min(weight);
                     max_weight = max_weight.max(weight);
+                    if text.chars().count() == 1 {
+                        singles_est += 1;
+                    }
                     for syl in code.split(' ') {
                         if usable_syllable(syl) {
                             syllables.insert(syl.to_string());
@@ -332,8 +338,39 @@ fn import_rime(
         .into());
     }
 
-    let scale = RIME_MAX_WEIGHT / max_weight as f64;
-    println!("  读到 {lines} 行，最大权重 {max_weight}，等比缩放 ×{scale:.2}");
+    // 三种权重分布：
+    // 1. 无权重/等权词表（如 zhwiki 全部为 1）：不能放大到 8000 万，统一给温和默认权重 500，避免压垮主词库常用词；
+    // 2. 纯扩展词包（超过 1000 行但没有完整单字表，如 ext/tencent/others）：保留原权重尺度（仅超 8000 万时下调）；
+    // 3. 含单字表的完整主词库（如白霜/万象/雾凇）：等比缩放到 8000 万上限，与调频步长对齐。
+    const UNWEIGHTED_DEFAULT: i64 = 500;
+    let is_flat_unweighted = lines > 1 && min_weight == max_weight;
+    let is_extension_only = lines >= 1_000 && singles_est < 1_000;
+    let (scale, flat_weight, weight_source) = if is_flat_unweighted {
+        println!(
+            "  读到 {lines} 行（无区分权重，全为 {max_weight}），统一赋予温和默认权重 {UNWEIGHTED_DEFAULT}"
+        );
+        (
+            1.0,
+            Some(UNWEIGHTED_DEFAULT),
+            format!("无权重扩展词表（统一温和权重 {UNWEIGHTED_DEFAULT}）"),
+        )
+    } else if is_extension_only {
+        let s = if max_weight > RIME_MAX_WEIGHT as i64 {
+            RIME_MAX_WEIGHT / max_weight as f64
+        } else {
+            1.0
+        };
+        println!("  读到 {lines} 行（扩展词包，单字 {singles_est}），最大权重 {max_weight}，缩放 ×{s:.2}");
+        (s, None, "扩展词包保留原权重尺度".to_string())
+    } else {
+        let s = RIME_MAX_WEIGHT / max_weight as f64;
+        println!("  读到 {lines} 行，最大权重 {max_weight}，等比缩放 ×{s:.2}");
+        (
+            s,
+            None,
+            format!("rime 词库自带权重（等比缩放到上限 {RIME_MAX_WEIGHT:.0}）"),
+        )
+    };
     if exotic > 0 {
         println!("  筛掉 {exotic} 个偏门音节（三套双拼键位都打不出来的，比如 `lvan`）");
     }
@@ -350,7 +387,8 @@ fn import_rime(
             let ParsedLine::Row { text, code, weight } = row? else {
                 continue; // 跳过的不算词条（第一遍已经报过了）
             };
-            let weight = ((weight as f64 * scale).round() as i64).max(1);
+            let weight = flat_weight
+                .unwrap_or_else(|| ((weight as f64 * scale).round() as i64).clamp(1, RIME_MAX_WEIGHT as i64));
             let single = text.chars().count() == 1;
             // INSERT OR IGNORE：重复行（同方案同码同词）不会插进去，
             // 按实际插入的行数记，meta 里的总数才对得上库里的行数
@@ -385,7 +423,7 @@ fn import_rime(
         singles,
         skipped,
         syllables,
-        weight_source: format!("rime 词库自带权重（等比缩放到上限 {RIME_MAX_WEIGHT:.0}）"),
+        weight_source,
         source: paths
             .iter()
             .map(|p| p.display().to_string())
@@ -857,6 +895,25 @@ QQ\tQQ\t10
         // 900 : 100 = 9 : 1，缩放后还得是这个比例（四舍五入允许差 1）
         let ratio = chang as f64 / zhang as f64;
         assert!((ratio - 9.0).abs() < 0.01, "比例变了：{ratio}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 无权重百科词表不放大到八千万而是给温和默认权重() {
+        let dir = std::env::temp_dir().join(format!("pliers-zhwiki-flat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("zhwiki.dict.yaml"),
+            "---\nname: zhwiki\n...\n卜筮\tbu shi\n石磬\tshi qing\n象鼩\txiang qu\n",
+        )
+        .unwrap();
+        let out = dir.join("zhwiki.db");
+        let conn = Connection::open(&out).unwrap();
+        create_schema(&conn).unwrap();
+        import_rime(&conn, std::slice::from_ref(&dir), Instant::now()).unwrap();
+        assert_eq!(查(&conn, "bu shi")[0], ("卜筮".to_string(), 500));
+        assert_eq!(查(&conn, "shi qing")[0], ("石磬".to_string(), 500));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

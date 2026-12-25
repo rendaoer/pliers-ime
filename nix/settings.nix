@@ -146,8 +146,8 @@ let
 
         max_candidates = mkOpt {
           type = lib.types.int;
-          example = 9;
-          description = "候选框每页显示的候选数量（默认 `9`）。";
+          example = 7;
+          description = "候选框每页显示的候选数量（默认 `7`）。";
         };
 
         pool_size = mkOpt {
@@ -162,6 +162,23 @@ let
           type = lib.types.listOf lib.types.str;
           example = [ "ctrl+space" ];
           description = "中英文切换键列表（如 `\"ctrl+space\"`、`\"shift\"`）；空列表表示禁用切换键。";
+        };
+
+        page_keys = mkOpt {
+          type = lib.types.listOf (
+            lib.types.enum [
+              "arrows"
+              "page"
+              "bracket"
+              "minus_equal"
+              "comma_period"
+            ]
+          );
+          example = [
+            "arrows"
+            "page"
+          ];
+          description = "候选框整页翻页键（默认 `[\"arrows\", \"page\"]`，释放 `-` `=`；可选 `bracket`、`minus_equal`、`comma_period`）。";
         };
 
         start_mode = mkOpt {

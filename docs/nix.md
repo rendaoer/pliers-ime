@@ -58,7 +58,7 @@ pliers doctor     # 检查字体、词库、Wayland、合成器协议
                 layout = "flypy";
               };
               engine.toggle_keys = [ "ctrl+space" ];
-              dict.max_candidates = 9;
+              dict.max_candidates = 7;
               tray.menu = "grouped";
             };
           };
@@ -110,7 +110,7 @@ pliers = {
         layout = "flypy";
       };
       engine.toggle_keys = [ "ctrl+space" ];
-      dict.max_candidates = 9;
+      dict.max_candidates = 7;
       tray.menu = "grouped";
     };
   };

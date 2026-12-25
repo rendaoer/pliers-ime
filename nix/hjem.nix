@@ -112,7 +112,7 @@ in
             layout = "flypy";
           };
           engine.toggle_keys = [ "ctrl+space" ];
-          dict.max_candidates = 9;
+          dict.max_candidates = 7;
           tray.menu = "grouped";
           popup.theme = "auto";
         }

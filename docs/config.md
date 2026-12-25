@@ -22,7 +22,7 @@ kind = "full-pinyin"      # full-pinyin | double-pinyin | wubi
 
 [dict]
 # path = "~/.local/share/pliers/pinyin.db"
-# max_candidates = 9
+# max_candidates = 7
 ```
 
 改完**不用重启**：跑着的实例每 0.7 秒看一眼文件的 mtime，自动重读（见[下面](#跑着的时候改配置不用重启)）。
@@ -123,7 +123,7 @@ pliers scheme use latex                           # 启用并热重载（加 --t
 path = "~/.local/share/pliers/pinyin.db"        # 拼音词库（派生物，可以随时换/重建）
 wubi_path = "~/.local/share/pliers/wubi.db"   # 码表库（五笔/郑码/仓颉，自己用码表构建）
 user_path = "~/.local/share/pliers/user.db"   # 用户数据（选过的词/自己拼的句子/拉黑的词）
-max_candidates = 9                       # 一页显示几个候选
+max_candidates = 7                       # 一页显示几个候选（默认 7）
 pool_size = 90                           # 一次准备多少个候选 = 最多能翻多少页（90 就是 10 页，得 ≥ max_candidates）
 ```
 
@@ -144,9 +144,10 @@ pool_size = 90                           # 一次准备多少个候选 = 最多�
 ```toml
 [engine]
 toggle_keys = ["ctrl+space"]   # 中英切换键：ctrl+space / shift（轻按）；[] = 不切
+page_keys = ["arrows", "page"] # 整页翻页键：arrows(↑↓) / page(PgUp/Dn) / bracket([]) / minus_equal(-=) / comma_period(,.)
 start_mode = "chinese"         # 启动模式：chinese | english
 indicator = true               # 切换时那个「中」/「英」小方块
-chinese_punctuation = true     # 中文模式下 , → ，
+chinese_punctuation = true     # 中文模式下 , → ，（英文/代码串中的 - _ . / : @ + 会智能并入原文）
 predict = false                # 上屏后联想下一个词（按 user_bigram 推荐，默认关）
 ```
 

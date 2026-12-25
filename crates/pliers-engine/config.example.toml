@@ -44,6 +44,14 @@ kind = "full-pinyin"
 # 空数组 [] = 不要切换键（那就一直是中文）
 # toggle_keys = ["ctrl+space", "shift"]
 
+# 候选框整页翻页键（默认只开 arrows + page，把 `-` `=` 释放出来方便打连字符/等号）：
+#   "arrows"       ↑ / ↓
+#   "page"         PageUp / PageDown
+#   "bracket"      [ / ]（组词中优先翻页）
+#   "minus_equal"  - / =（传统微软拼音习惯）
+#   "comma_period" , / .（关闭中文标点时生效）
+# page_keys = ["arrows", "page"]
+
 # 启动时用哪种模式：chinese / english
 # start_mode = "chinese"
 
@@ -94,11 +102,11 @@ kind = "full-pinyin"
 # 拼音和码表**共用这一份**：记的是"你选过哪个词"，跟用哪套码无关
 # user_path = "~/.local/share/pliers/user.db"
 
-# 候选框一页显示几个（数字键 1-9 选的是这一页的第几个）
-# max_candidates = 9
+# 候选框一页显示几个（数字键 1-9 选的是这一页的第几个，默认 7）
+# max_candidates = 7
 
 # 一次准备多少个候选 = 最多能翻多少页（90 就是 10 页）。
-# 候选框是横排的：← → 挪选中（挪出这一页自动翻页），↑ ↓ 或 , . 或 - = 或 PgUp/PgDn 整页翻
+# 候选框支持 ← → / Tab 挪选中（挪出本页自动翻页），以及 [engine] page_keys 整页翻
 # pool_size = 90
 
 # ---- 托盘菜单 ---------------------------------------------------------------

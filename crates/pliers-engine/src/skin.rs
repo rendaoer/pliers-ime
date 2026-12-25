@@ -567,13 +567,12 @@ pub fn resolve_with_system(
             .map_err(|e| format!("读不了皮肤文件 {}：{e}", candidate_file.display()))?;
         let file: SkinFile = toml::from_str(&text)
             .map_err(|e| format!("皮肤文件 {} 语法有误：{e}", candidate_file.display()))?;
-        let mut resolved = ResolvedSkin::default();
-        resolved.name = file
-            .name
-            .clone()
-            .unwrap_or_else(|| name.to_string());
+        let mut resolved = ResolvedSkin {
+            name: file.name.clone().unwrap_or_else(|| name.to_string()),
+            source_path: Some(candidate_file),
+            ..ResolvedSkin::default()
+        };
         resolved.apply_skin_file(&file)?;
-        resolved.source_path = Some(candidate_file);
         resolved
     } else if let Some(builtin) = ResolvedSkin::from_builtin(name) {
         builtin

@@ -133,8 +133,8 @@ fn config_set(args: &[String]) -> Result<()> {
             Target::File => write_config_setting(key, value),
             Target::Runtime => {
                 let request = format!("set {key} {value}");
-                let hint = format!("没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件");
-                client::remote(&request, &hint)
+                let hint = "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件";
+                client::remote(&request, hint)
             }
         },
     }

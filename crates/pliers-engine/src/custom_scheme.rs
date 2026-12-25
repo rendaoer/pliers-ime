@@ -1,8 +1,8 @@
 //! 自定义输入法方案：支持独立方案文件（`~/.config/pliers/schemes/<name>.toml`）。
 //!
 //! 支持三种自定义类型：
-//! * `table`         —— 自定义码表输入法（五笔/郑码/仓颉/注音/颜文字/LaTeX/快捷短语）
-//!                      支持 SQLite `.db`、纯文本 `.txt`/`.tsv` 或直接在 `.toml` 中内联 `[entries]`
+//! * `table`         —— 自定义码表输入法（五笔/郑码/仓颉/注音/颜文字/LaTeX/快捷短语），
+//!   支持 SQLite `.db`、纯文本 `.txt`/`.tsv` 或直接在 `.toml` 中内联 `[entries]`
 //! * `double-pinyin` —— 自定义双拼方案（可基于内置预设微调，或 `layout = "none"` 从零定义）
 //! * `full-pinyin`   —— 自定义全拼方案（支持自定义词库、整句开关与 `fuzzy` 模糊音规则）
 

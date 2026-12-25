@@ -168,7 +168,7 @@ fn import_code_table(
 
     fresh_output(out)?;
 
-    let conn = Connection::open(&out)?;
+    let conn = Connection::open(out)?;
     create_schema(&conn)?;
 
     let (rows, singles) = import_table(&conn, table, scheme)?;

@@ -118,6 +118,9 @@ pub const RECENCY_24H: i64 = 250_000;
 /// 一次误选（比如 `nawoxmz` 顺手点了「那我先」）不该把之后的切法带偏。
 /// 选过 3 次还这样，那就是真的习惯，按用户来。
 pub const SENTENCE_BOOST_AFTER: i64 = 2;
+/// 整句候选查单字边时，SQL 粗排给高频单字的线性加分（远低于多字词的 [`USER_BOOST`]），
+/// 防止日常高频单字（是/的/吗/了）把同音次选挤出 `EDGE_WORDS` 窗口，同时让真正常用的同音字仍能入选
+const SINGLE_CHAR_SENTENCE_BOOST: i64 = 150_000;
 /// 全拼简拼索引收录的最低词频权重（只收录高频多音节词，控制在 ~5.5 万条以内）
 const ABBR_MIN_WEIGHT: i64 = 2_000;
 /// 每个简拼键最多保留多少个候选词
@@ -401,25 +404,32 @@ impl Dict {
             return Vec::new();
         }
         let texts: Vec<String> = entries.iter().map(|(text, _)| text.clone()).collect();
-        let user_stats = self.user_word_stats(&texts);
-        let now = now_unix_secs();
+        let extras = self.user_boost_scores(&texts);
         let mut scored: Vec<(String, i64)> = entries
             .iter()
             .map(|(text, weight)| {
-                let extra = user_stats
-                    .get(text)
-                    .map(|&(count, last_used)| {
-                        let c = count.min(USER_BOOST_CAP);
-                        let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
-                        c * USER_BOOST + rec
-                    })
-                    .unwrap_or(0);
+                let extra = extras.get(text).copied().unwrap_or(0);
                 (text.clone(), *weight + extra)
             })
             .collect();
         scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
         scored.truncate(limit);
         scored
+    }
+
+    /// 批量计算 `user_word` 带来的调频加分（`min(count, USER_BOOST_CAP) * USER_BOOST + recency`），
+    /// 与 [`Dict::exact`] SQL 中的个人调频规则严格一致。
+    pub fn user_boost_scores(&self, texts: &[String]) -> std::collections::HashMap<String, i64> {
+        let stats = self.user_word_stats(texts);
+        let now = now_unix_secs();
+        stats
+            .into_iter()
+            .map(|(text, (count, last_used))| {
+                let c = count.min(USER_BOOST_CAP);
+                let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                (text, c * USER_BOOST + rec)
+            })
+            .collect()
     }
 
     /// 扫描高频多音节拼音词，按每个音节首字母建立简拼倒排表（每个键仅留 top [`ABBR_PER_KEY`]）
@@ -536,6 +546,56 @@ impl Dict {
                 (limit as i64).into(),
             ],
         )
+    }
+
+    /// 整句 Viterbi 专用的查词：把**纯词库基础权重** `w.weight` 与**用户词频次数** `u.count`
+    /// 分开返回，让整句模型既能算出不受用户词频膨胀污染的纯语料基线分 `base_score`，
+    /// 又能对单字边与多字词边分别施加恰当的调频幅度（避免高频单字把真实词拆碎）。
+    pub(crate) fn exact_sentence_parts(
+        &self,
+        scheme: &str,
+        code: &str,
+        limit: usize,
+    ) -> Vec<(String, i64, i64)> {
+        let sql = "SELECT w.text,
+                          w.weight,
+                          COALESCE(u.count, 0) AS ucount
+                   FROM word w LEFT JOIN user.user_word u ON u.text = w.text
+                   WHERE w.scheme = ?1 AND w.code = ?2
+                   ORDER BY CASE
+                              WHEN length(w.text) = 1 THEN
+                                  w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?6
+                              ELSE
+                                  w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?5
+                            END DESC
+                   LIMIT ?7";
+        let params: [rusqlite::types::Value; 7] = [
+            scheme.to_string().into(),
+            code.to_string().into(),
+            USER_BOOST_CAP.into(),
+            SENTENCE_BOOST_AFTER.into(),
+            USER_BOOST.into(),
+            SINGLE_CHAR_SENTENCE_BOOST.into(),
+            (limit as i64).into(),
+        ];
+        let result = (|| -> Result<Vec<(String, i64, i64)>> {
+            let mut stmt = self.conn.prepare(sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push((row.get(0)?, row.get(1)?, row.get(2)?));
+            }
+            Ok(out)
+        })();
+        match result {
+            Ok(rows) => rows,
+            Err(e) => {
+                if !self.complained.replace(true) {
+                    eprintln!("pliers: 查词库失败：{e}");
+                }
+                Vec::new()
+            }
+        }
     }
 
     /// 前缀查询：码表类方案（五笔等码长只有几位）用。
@@ -1276,6 +1336,11 @@ pub(crate) mod testing {
 
     /// 造一份小词库
     pub fn sample_dict() -> Dict {
+        sample_dict_with(&[])
+    }
+
+    /// 造一份小词库，并在 `pinyin` 方案里额外塞几条自定义词条
+    pub fn sample_dict_with(extra: &[(&str, &str, i64)]) -> Dict {
         let dir = std::env::temp_dir().join(format!(
             "pliers-test-{}-{}",
             std::process::id(),
@@ -1337,7 +1402,10 @@ pub(crate) mod testing {
                 // 补成 zuo 的「那我先做」比补成 zai 的「那我现在」低一大截，
                 // 用来测半截句尾的分数门槛（不该把噪音列出来）
                 ("zuo", "做", 1_149_586),
-            ] {
+            ]
+            .into_iter()
+            .chain(extra.iter().copied())
+            {
                 conn.execute(
                     "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', ?1, ?2, ?3)",
                     rusqlite::params![code, text, weight],

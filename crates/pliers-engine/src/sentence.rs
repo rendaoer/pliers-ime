@@ -42,24 +42,48 @@ const SENTENCE_MARGIN: f64 = 4.0;
 /// 也能进入束搜索接受静态与上下文二元模型打分，同时避免冷门生僻字挤进候选
 const ALT_WORD_MARGIN: f64 = 2.2;
 
-/// 个人 bigram 搭配加分基数：count=1 加 3.0（≈ e^3 ≈ 20 倍），
-/// 足够翻动同档次的切法/同音词，同时封顶后仍远低于 CHAR_BONUS（22），不会把长词拆碎
-const BIGRAM_BONUS: f64 = 3.0;
+/// 个人 bigram 搭配加分（count=1 起步 2.6，随次数对数增长，封顶 4.5）：
+/// 足够翻动同档次的切法/同音词（如「你+号码」vs「你好+吗」、「是+号」vs「是+好」），
+/// 又不会因单字搭配次数累积过高把真实多字词（如「时候」「时间」）拆碎成两个高频单字
+const BIGRAM_BASE: f64 = 2.6;
+const BIGRAM_STEP: f64 = 1.1;
+const BIGRAM_MAX: f64 = 4.5;
+
+/// 整句候选按纯语料先验换算的等效权重上限：
+/// 避免两个超高频单字凑出的非词组合在等效权重上压过高频词库词，
+/// 同时确保用户选词后的 `user_word` 调频能公平翻盘
+const MAX_SENTENCE_BASE_WEIGHT: i64 = 250_000;
 
 /// 每条边最多看几个同音词（第 1 个永远保留，第 2..=5 个在分数接近第 1 名或命中 bigram 时放行）
 const EDGE_WORDS: usize = 5;
 
-/// 整句候选（附带切出来的词段，供引擎做词段级 bigram 学习与尾词衔接）
+/// 整句候选（附带切出来的词段、完整 Viterbi 分与纯语料基线分）
 #[derive(Debug, Clone)]
 pub struct SentenceCandidate {
     pub text: String,
     pub segments: Vec<String>,
+    /// 完整 Viterbi 得分（含个人词频、个人 bigram、静态语言模型与上文穿透）
     pub score: f64,
+    /// 纯语料基线得分（仅词库原始权重 + 长词奖励 + 句内静态二元模型，不含个人调频/个人 bigram），
+    /// 供 [`equivalent_weight`] 在与词库整词同尺度排序时使用，避免个人数据经 `exp()` 指数爆炸
+    pub base_score: f64,
 }
 
-/// 一条路：分数 + 已经拼出来的词
+/// 将整句纯语料基线得分 `base_score` 换算为与词库 `word.weight` 同尺度的等效权重，
+/// 供非词库整句与词库整词在同一尺度下公平排序（再各自叠加一次 `user_word` 调频分）。
+pub(crate) fn equivalent_weight(text: &str, base_score: f64) -> i64 {
+    let chars = text.chars().count();
+    let adjusted = base_score - CHAR_BONUS * (chars.saturating_sub(1) as f64);
+    if adjusted <= 0.0 {
+        return 1;
+    }
+    (adjusted.exp().round() as i64).clamp(1, MAX_SENTENCE_BASE_WEIGHT)
+}
+
+/// 一条路：完整分数 + 纯语料基线分 + 已经拼出来的词
 struct Path {
     score: f64,
+    base_score: f64,
     words: Vec<String>,
 }
 
@@ -69,40 +93,65 @@ impl Path {
     }
 }
 
-/// 二元搭配加分：融合个人 `user_bigram`（内存缓存，零 SQL）与内置静态语言模型。
-/// 两者都命中时以个人习惯为主、温和叠加静态分；都没命中返回 `0.0`
-fn bigram_bonus(dict: &Dict, prev: Option<&str>, next: &str) -> f64 {
-    let Some(prev) = prev else { return 0.0 };
+/// 二元搭配加分：返回 `(完整加分, 静态语言模型加分)`。
+/// 完整加分融合个人 `user_bigram`（有上限，防止拆碎真实词）与内置静态语言模型；
+/// 两者都命中时以个人习惯为主、温和叠加静态分；都没命中返回 `(0.0, 0.0)`
+fn bigram_bonus(dict: &Dict, prev: Option<&str>, next: &str) -> (f64, f64) {
+    let Some(prev) = prev else {
+        return (0.0, 0.0);
+    };
     let count = dict.bigram_count(prev, next).min(crate::dict::USER_BOOST_CAP);
     let personal = if count > 0 {
-        BIGRAM_BONUS * (1.0 + (count as f64).ln())
+        (BIGRAM_BASE + BIGRAM_STEP * (count as f64).ln()).min(BIGRAM_MAX)
     } else {
         0.0
     };
     let static_bonus = crate::lm::bigram_bonus(prev, next);
-    if personal > 0.0 {
+    let total = if personal > 0.0 {
         personal + static_bonus * 0.25
     } else {
         static_bonus
-    }
+    };
+    (total, static_bonus)
 }
 
-/// 从 `start` 往后吃 `len` 个音节，查词并算这条边的基础分数。
-/// 取前 [`EDGE_WORDS`] 个同音词：第 1 个永远放行，第 2.. 个只在命中个人 bigram 时进入束搜索
+/// 计算单条词边的 `(完整增益, 纯语料基线增益)`。
+///
+/// * 多字词达到 `SENTENCE_BOOST_AFTER` 门槛后，沿用原有线性调频对数增益；
+/// * 单字达到门槛后仅施加温和有界的对数增益（封顶 ~1.36），避免日常高频单字（是/的/吗/了）
+///   在 Viterbi 里膨胀把真实多字词拆成两个单字。
+fn edge_gains(word: &str, base_weight: i64, user_count: i64) -> (f64, f64) {
+    let chars = word.chars().count();
+    let base_w = base_weight.max(1);
+    let base_gain = (base_w as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
+    let excess = (user_count.min(crate::dict::USER_BOOST_CAP) - crate::dict::SENTENCE_BOOST_AFTER)
+        .max(0);
+    let user_gain = if excess == 0 {
+        0.0
+    } else if chars == 1 {
+        0.35 * (excess as f64).ln_1p()
+    } else {
+        let boosted = base_w.saturating_add(excess.saturating_mul(crate::dict::USER_BOOST));
+        (boosted as f64).ln() - (base_w as f64).ln()
+    };
+    (base_gain + user_gain, base_gain)
+}
+
+/// 从 `start` 往后吃 `len` 个音节，查词并算这条边的 `(词, 完整增益, 纯语料基线增益)`。
+/// 取前 [`EDGE_WORDS`] 个同音词：第 1 个永远放行，第 2.. 个只在分数接近第 1 名或命中 bigram 时进入束搜索
 fn edges(
     dict: &Dict,
     scheme: &str,
     syllables: &[String],
     start: usize,
     len: usize,
-) -> Vec<(String, f64)> {
+) -> Vec<(String, f64, f64)> {
     let code = syllables[start..start + len].join(" ");
-    dict.exact_sentence(scheme, &code, EDGE_WORDS)
+    dict.exact_sentence_parts(scheme, &code, EDGE_WORDS)
         .into_iter()
-        .map(|(word, weight)| {
-            let chars = word.chars().count();
-            let gain = (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
-            (word, gain)
+        .map(|(word, base_weight, user_count)| {
+            let (gain, base_gain) = edge_gains(&word, base_weight, user_count);
+            (word, gain, base_gain)
         })
         .collect()
 }
@@ -117,20 +166,29 @@ fn advance(
     len: usize,
     word: &str,
     gain: f64,
+    base_gain: f64,
     always: bool,
     prev_word: Option<&str>,
 ) {
     let mut extended = Vec::with_capacity(paths[start].len());
     for path in &paths[start] {
-        let prev = path.words.last().map(String::as_str).or(prev_word);
-        let bonus = bigram_bonus(dict, prev, word);
+        let internal_prev = path.words.last().map(String::as_str);
+        let prev = internal_prev.or(prev_word);
+        let (bonus, static_bonus) = bigram_bonus(dict, prev, word);
         if !always && bonus == 0.0 {
             continue;
         }
+        // 纯语料基线分仅累计句内静态搭配（不把跨句上文带入等效词频）
+        let internal_static = if internal_prev.is_some() {
+            static_bonus
+        } else {
+            0.0
+        };
         let mut words = path.words.clone();
         words.push(word.to_string());
         extended.push(Path {
             score: path.score + gain + bonus,
+            base_score: path.base_score + base_gain + internal_static,
             words,
         });
     }
@@ -161,6 +219,7 @@ fn build_paths(
     paths.resize_with(count + 1, Vec::new);
     paths[0].push(Path {
         score: 0.0,
+        base_score: 0.0,
         words: Vec::new(),
     });
 
@@ -172,11 +231,13 @@ fn build_paths(
             let candidates = edges(dict, scheme, syllables, start, len);
             let top_gain = candidates
                 .first()
-                .map(|(_, gain)| *gain)
+                .map(|(_, gain, _)| *gain)
                 .unwrap_or(f64::NEG_INFINITY);
-            for (rank, (word, gain)) in candidates.into_iter().enumerate() {
+            for (rank, (word, gain, base_gain)) in candidates.into_iter().enumerate() {
                 let always = rank == 0 || gain >= top_gain - ALT_WORD_MARGIN;
-                advance(dict, &mut paths, start, len, &word, gain, always, prev_word);
+                advance(
+                    dict, &mut paths, start, len, &word, gain, base_gain, always, prev_word,
+                );
             }
         }
     }
@@ -194,6 +255,7 @@ fn finish_detailed(mut best: Vec<Path>, limit: usize) -> Vec<SentenceCandidate> 
                 text,
                 segments: path.words,
                 score: path.score,
+                base_score: path.base_score,
             });
             if out.len() >= limit {
                 break;
@@ -360,32 +422,37 @@ pub fn detailed_candidates_with_tail(
             let mut parts: Vec<&str> = prefix[start..].iter().map(String::as_str).collect();
             parts.push(tail);
             let code = parts.join(" ");
-            let raw = dict.exact_sentence(scheme, &code, EDGE_WORDS);
-            let mut scored_edges: Vec<(String, f64)> = raw
+            let raw = dict.exact_sentence_parts(scheme, &code, EDGE_WORDS);
+            let mut scored_edges: Vec<(String, f64, f64)> = raw
                 .into_iter()
-                .map(|(word, weight)| {
-                    let chars = word.chars().count();
-                    let gain =
-                        (weight.max(1) as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
-                    (word, gain)
+                .map(|(word, base_weight, user_count)| {
+                    let (gain, base_gain) = edge_gains(&word, base_weight, user_count);
+                    (word, gain, base_gain)
                 })
                 .collect();
             let top_gain = scored_edges
                 .first()
-                .map(|(_, gain)| *gain)
+                .map(|(_, gain, _)| *gain)
                 .unwrap_or(f64::NEG_INFINITY);
-            for (rank, (word, gain)) in scored_edges.drain(..).enumerate() {
+            for (rank, (word, gain, base_gain)) in scored_edges.drain(..).enumerate() {
                 let always = rank == 0 || gain >= top_gain - ALT_WORD_MARGIN;
                 for path in &paths[start] {
-                    let prev = path.words.last().map(String::as_str).or(prev_word);
-                    let bonus = bigram_bonus(dict, prev, &word);
+                    let internal_prev = path.words.last().map(String::as_str);
+                    let prev = internal_prev.or(prev_word);
+                    let (bonus, static_bonus) = bigram_bonus(dict, prev, &word);
                     if !always && bonus == 0.0 {
                         continue;
                     }
+                    let internal_static = if internal_prev.is_some() {
+                        static_bonus
+                    } else {
+                        0.0
+                    };
                     let mut words = path.words.clone();
                     words.push(word.clone());
                     finals.push(Path {
                         score: path.score + gain + bonus,
+                        base_score: path.base_score + base_gain + internal_static,
                         words,
                     });
                 }

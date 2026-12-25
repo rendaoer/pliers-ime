@@ -121,6 +121,60 @@ pub const SENTENCE_BOOST_AFTER: i64 = 2;
 /// 整句候选查单字边时，SQL 粗排给高频单字的线性加分（远低于多字词的 [`USER_BOOST`]），
 /// 防止日常高频单字（是/的/吗/了）把同音次选挤出 `EDGE_WORDS` 窗口，同时让真正常用的同音字仍能入选
 const SINGLE_CHAR_SENTENCE_BOOST: i64 = 150_000;
+/// `user_word` 自动保留上限（超出时优先淘汰低频且最久未用的条目，限制隐私留存规模）
+pub const MAX_USER_WORDS: i64 = 5_000;
+/// `user_bigram` 自动保留上限（相邻词对隐私敏感度最高，超出时淘汰低频陈旧搭配）
+pub const MAX_USER_BIGRAMS: i64 = 8_000;
+/// 仅出现过 1 次的记录超过 90 天未再使用则自动淘汰
+pub const STALE_ONE_SHOT_SECS: i64 = 90 * 86_400;
+
+/// 用户数据文件（`user.db`）的统计摘要
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserStats {
+    pub words: i64,
+    pub phrases: i64,
+    pub bigrams: i64,
+    pub hidden: i64,
+    pub file_bytes: u64,
+}
+
+/// 清理 `user.db` 时的作用范围
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClearScope {
+    /// 全部个人数据（词频、自造句、相邻词搭配、黑名单）
+    All,
+    /// 仅相邻词搭配（`user_bigram`，隐私敏感度最高）
+    Bigrams,
+    /// 仅个人词频（`user_word`）
+    Words,
+    /// 仅自造句（`user_phrase`）
+    Phrases,
+    /// 仅黑名单（`user_hidden`）
+    Hidden,
+}
+
+/// 将用户数据文件及 SQLite 旁路文件权限收紧为 `0600`（仅当前用户可读写）。
+/// 新建或打开已有 `user.db` 时都会自动执行，兼容新老用户。
+pub fn restrict_private_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::Permissions::from_mode(0o600);
+        if path.exists() {
+            let _ = std::fs::set_permissions(path, mode.clone());
+        }
+        for suffix in ["-wal", "-shm", "-journal"] {
+            let sidecar = std::path::PathBuf::from(format!("{}{suffix}", path.display()));
+            if sidecar.exists() {
+                let _ = std::fs::set_permissions(&sidecar, mode.clone());
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
 /// 全拼简拼索引收录的最低词频权重（只收录高频多音节词，控制在 ~5.5 万条以内）
 const ABBR_MIN_WEIGHT: i64 = 2_000;
 /// 每个简拼键最多保留多少个候选词
@@ -131,6 +185,139 @@ fn now_unix_secs() -> i64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+/// 在给定连接与表前缀（`"user."` 或 `""`）上执行隐私淘汰与上限裁剪。
+fn prune_tables(conn: &Connection, prefix: &str, now: i64) -> Result<usize> {
+    let cutoff = now.saturating_sub(STALE_ONE_SHOT_SECS);
+    let mut removed = 0usize;
+    removed += conn.execute(
+        &format!(
+            "DELETE FROM {prefix}user_word WHERE count <= 1 AND last_used > 0 AND last_used < ?1"
+        ),
+        rusqlite::params![cutoff],
+    )?;
+    removed += conn.execute(
+        &format!(
+            "DELETE FROM {prefix}user_bigram WHERE count <= 1 AND last_used > 0 AND last_used < ?1"
+        ),
+        rusqlite::params![cutoff],
+    )?;
+    removed += conn.execute(
+        &format!(
+            "DELETE FROM {prefix}user_word WHERE rowid NOT IN (
+                 SELECT rowid FROM {prefix}user_word
+                 ORDER BY count DESC, last_used DESC
+                 LIMIT ?1
+             )"
+        ),
+        rusqlite::params![MAX_USER_WORDS],
+    )?;
+    removed += conn.execute(
+        &format!(
+            "DELETE FROM {prefix}user_bigram WHERE rowid NOT IN (
+                 SELECT rowid FROM {prefix}user_bigram
+                 ORDER BY count DESC, last_used DESC
+                 LIMIT ?1
+             )"
+        ),
+        rusqlite::params![MAX_USER_BIGRAMS],
+    )?;
+    Ok(removed)
+}
+
+fn ensure_standalone_user_tables(conn: &Connection) -> Result<()> {
+    for stmt in [
+        "CREATE TABLE IF NOT EXISTS user_word (
+            text TEXT PRIMARY KEY,
+            count INTEGER NOT NULL DEFAULT 0,
+            last_used INTEGER NOT NULL DEFAULT 0
+        )",
+        "CREATE TABLE IF NOT EXISTS user_phrase (
+            code TEXT NOT NULL,
+            text TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            last_used INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (code, text)
+        )",
+        "CREATE TABLE IF NOT EXISTS user_hidden (
+            code TEXT NOT NULL,
+            text TEXT NOT NULL,
+            PRIMARY KEY (code, text)
+        )",
+        "CREATE TABLE IF NOT EXISTS user_bigram (
+            prev TEXT NOT NULL,
+            next TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            last_used INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (prev, next)
+        )",
+    ] {
+        conn.execute(stmt, ())?;
+    }
+    Ok(())
+}
+
+/// 直接读取 `user.db` 的隐私数据统计（无需主词库存在）。
+pub fn user_stats_at(user_path: &Path) -> Result<UserStats> {
+    if !user_path.exists() {
+        return Ok(UserStats::default());
+    }
+    let conn = Connection::open(user_path)?;
+    ensure_standalone_user_tables(&conn)?;
+    let count_of = |table: &str| -> Result<i64> {
+        let mut stmt = conn.prepare(&format!("SELECT count(*) FROM {table}"))?;
+        let mut rows = stmt.query(())?;
+        let row = rows.next()?.ok_or("查不到")?;
+        Ok(row.get::<_, i64>(0)?)
+    };
+    let file_bytes = std::fs::metadata(user_path).map(|m| m.len()).unwrap_or(0);
+    Ok(UserStats {
+        words: count_of("user_word")?,
+        phrases: count_of("user_phrase")?,
+        bigrams: count_of("user_bigram")?,
+        hidden: count_of("user_hidden")?,
+        file_bytes,
+    })
+}
+
+/// 按范围清理 `user.db`，随后执行 `VACUUM` 物理擦除已释放页中的明文残留，并确保权限为 `0600`。
+pub fn clear_user_data_at(user_path: &Path, scope: ClearScope) -> Result<usize> {
+    if !user_path.exists() {
+        return Ok(0);
+    }
+    let conn = Connection::open(user_path)?;
+    ensure_standalone_user_tables(&conn)?;
+    let removed = match scope {
+        ClearScope::All => {
+            conn.execute("DELETE FROM user_word", ())?
+                + conn.execute("DELETE FROM user_phrase", ())?
+                + conn.execute("DELETE FROM user_bigram", ())?
+                + conn.execute("DELETE FROM user_hidden", ())?
+        }
+        ClearScope::Bigrams => conn.execute("DELETE FROM user_bigram", ())?,
+        ClearScope::Words => conn.execute("DELETE FROM user_word", ())?,
+        ClearScope::Phrases => conn.execute("DELETE FROM user_phrase", ())?,
+        ClearScope::Hidden => conn.execute("DELETE FROM user_hidden", ())?,
+    };
+    conn.execute("VACUUM", ())?;
+    drop(conn);
+    restrict_private_permissions(user_path);
+    Ok(removed)
+}
+
+/// 手动执行陈旧记录淘汰 + 上限裁剪 + `VACUUM` 回收磁盘明文页，并收紧 `0600` 权限。
+pub fn prune_user_data_at(user_path: &Path) -> Result<usize> {
+    if !user_path.exists() {
+        return Ok(0);
+    }
+    let conn = Connection::open(user_path)?;
+    ensure_standalone_user_tables(&conn)?;
+    let removed = prune_tables(&conn, "", now_unix_secs())?;
+    conn.execute("VACUUM", ())?;
+    drop(conn);
+    restrict_private_permissions(user_path);
+    Ok(removed)
 }
 
 /// 根据 `last_used` 计算近期动态调频加分（`count == 0` 或无时间戳时为 0）
@@ -212,6 +399,7 @@ impl Dict {
         for statement in USER_SCHEMA {
             conn.execute(statement, ())?;
         }
+        restrict_private_permissions(user_path);
         let mut dict = Self {
             conn,
             user_path: user_path.to_path_buf(),
@@ -221,6 +409,7 @@ impl Dict {
             abbr_index: std::cell::OnceCell::new(),
         };
         dict.migrate_legacy_user_tables()?;
+        let _ = dict.prune_stale();
         dict.syllables = dict.load_syllables()?;
         if dict.syllables.is_empty() {
             return Err(format!(
@@ -247,6 +436,7 @@ impl Dict {
         for statement in USER_SCHEMA {
             conn.execute(statement, ())?;
         }
+        restrict_private_permissions(user_path);
         let syllables: Vec<String> = crate::pinyin::SYLLABLES
             .split_whitespace()
             .map(str::to_string)
@@ -259,6 +449,7 @@ impl Dict {
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
             abbr_index: std::cell::OnceCell::new(),
         };
+        let _ = dict.prune_stale();
         dict.load_bigrams()?;
         Ok(dict)
     }
@@ -801,6 +992,30 @@ impl Dict {
         Ok(())
     }
 
+    /// 自动淘汰陈旧一次性记录并按上限裁剪 `user_word` / `user_bigram`（保护隐私与库体积）。
+    pub fn prune_stale(&self) -> Result<usize> {
+        let removed = prune_tables(&self.conn, "user.", now_unix_secs())?;
+        if removed > 0 {
+            self.bigrams.borrow_mut().clear();
+            self.load_bigrams()?;
+        }
+        Ok(removed)
+    }
+
+    /// 统计当前 `user.db` 各类个人数据条数与文件大小
+    pub fn user_stats(&self) -> Result<UserStats> {
+        let file_bytes = std::fs::metadata(&self.user_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Ok(UserStats {
+            words: self.count("user.user_word")?,
+            phrases: self.count("user.user_phrase")?,
+            bigrams: self.count("user.user_bigram")?,
+            hidden: self.count("user.user_hidden")?,
+            file_bytes,
+        })
+    }
+
     /// 取一条 meta（词库来源、导入时间之类）
     pub fn meta(&self, key: &str) -> Option<String> {
         let mut stmt =
@@ -1294,6 +1509,72 @@ mod tests {
             rows[0].0, "号",
             "刚选过的「号」应借近期活跃加分排在三天前选过的「好」前面：{rows:?}"
         );
+    }
+
+    #[test]
+    fn 用户库权限自动收紧为0600且支持淘汰与清理() {
+        let dir = temp_dir("privacy");
+        let dict_path = dir.join("pinyin.db");
+        let user_path = dir.join("user.db");
+        make_dict(&dict_path, false);
+
+        {
+            let dict = Dict::open(&dict_path, &user_path).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::metadata(&user_path).unwrap().permissions().mode() & 0o777;
+                assert_eq!(mode, 0o600, "新建 user.db 权限应为 0600，实际 {:04o}", mode);
+            }
+            dict.note_used("你好").unwrap();
+            dict.note_bigram("你", "好").unwrap();
+            dict.note_phrase("nihaoma", "你好吗").unwrap();
+            dict.hide("nihaoma", "你号码").unwrap();
+
+            // 塞一条 120 天前的一次性陈旧记录，验证自动淘汰
+            let stale_ts = now_unix_secs() - 120 * 86_400;
+            dict.conn
+                .execute(
+                    "INSERT INTO user.user_word (text, count, last_used) VALUES ('陈旧词', 1, ?1)",
+                    rusqlite::params![stale_ts],
+                )
+                .unwrap();
+            dict.conn
+                .execute(
+                    "INSERT INTO user.user_bigram (prev, next, count, last_used) VALUES ('陈', '旧', 1, ?1)",
+                    rusqlite::params![stale_ts],
+                )
+                .unwrap();
+            let pruned = dict.prune_stale().unwrap();
+            assert_eq!(pruned, 2, "120 天前的一次性记录应被淘汰");
+            let stats = dict.user_stats().unwrap();
+            assert_eq!(stats.words, 1);
+            assert_eq!(stats.bigrams, 1);
+            assert_eq!(stats.phrases, 1);
+            assert_eq!(stats.hidden, 1);
+        }
+
+        // 单独清 bigrams 后不影响 words/phrases，且 VACUUM 后权限仍为 0600
+        let cleared_bi = clear_user_data_at(&user_path, ClearScope::Bigrams).unwrap();
+        assert_eq!(cleared_bi, 1);
+        let after_bi = user_stats_at(&user_path).unwrap();
+        assert_eq!(after_bi.bigrams, 0);
+        assert_eq!(after_bi.words, 1);
+
+        // 全部清空
+        let cleared_all = clear_user_data_at(&user_path, ClearScope::All).unwrap();
+        assert_eq!(cleared_all, 3);
+        let after_all = user_stats_at(&user_path).unwrap();
+        assert_eq!(
+            (after_all.words, after_all.bigrams, after_all.phrases, after_all.hidden),
+            (0, 0, 0, 0)
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&user_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
     }
 
     #[test]

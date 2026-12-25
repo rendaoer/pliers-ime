@@ -301,6 +301,7 @@ fn fish() -> String {
         ("toggle", "切换中英文"),
         ("reload", "热重载配置文件"),
         ("lookup", "命令行试打候选"),
+        ("user", "查看与清理个人学习数据"),
         ("completions", "生成 Shell 补全"),
         ("version", "打印版本"),
     ] {

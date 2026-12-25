@@ -30,6 +30,7 @@ impl TempUserDb {
         let _ = std::fs::remove_file(&path);
         if source.exists() {
             std::fs::copy(source, &path)?;
+            pliers_engine::dict::restrict_private_permissions(&path);
         }
         Ok(Self { path })
     }

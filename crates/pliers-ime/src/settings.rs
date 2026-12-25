@@ -95,6 +95,7 @@ impl SettingSpec {
             "engine.indicator" => config.engine.indicator.to_string(),
             "engine.chinese_punctuation" => config.engine.chinese_punctuation.to_string(),
             "engine.predict" => config.engine.predict.to_string(),
+            "engine.learn" => config.engine.learn.to_string(),
             "english.enabled" => config.english.enabled.to_string(),
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
@@ -336,6 +337,14 @@ pub const SETTINGS: &[SettingSpec] = &[
             "arrows,page,comma_period",
         ]),
         desc: "候选框整页翻页键（arrows / page / bracket / minus_equal / comma_period）",
+    },
+    SettingSpec {
+        key: "engine.learn",
+        label: "记录学习词频",
+        group: "习惯",
+        status_field: "learn",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "是否将选词词频与搭配写入 user.db（false 即隐私模式，只读不写）",
     },
 ];
 

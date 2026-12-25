@@ -353,6 +353,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("indicator={}", config.engine.indicator),
         format!("chinese_punctuation={}", config.engine.chinese_punctuation),
         format!("predict={}", config.engine.predict),
+        format!("learn={}", config.engine.learn),
         format!("popup_theme={}", config.popup.theme),
         format!("popup_layout={}", resolved_skin.layout.as_str()),
         format!(

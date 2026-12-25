@@ -23,6 +23,7 @@ pub const VERBS: &[&str] = &[
     "toggle",
     "reload",
     "lookup",
+    "user",
     "completions",
     "version",
 ];
@@ -82,6 +83,7 @@ pub fn top() -> String {
         ("pliers fetch [种类|all]", "下载预构建词库（pinyin / english / all）"),
         ("pliers update [种类|all]", "按 sha256 增量更新词库"),
         ("pliers build <种类> [文件]", "本地构建词库（pinyin / wubi / english）"),
+        ("pliers user [子命令]", "查看、裁剪或清理个人学习数据（stats / prune / clear）"),
         ("pliers path [名字]", "打印配置/词库/socket 路径（支持 --json）"),
         ("pliers completions <shell>", "生成补全脚本（bash | zsh | fish | nu）"),
     ] {
@@ -297,6 +299,21 @@ pub fn subcommand(cmd: &str) -> String {
             out.push_str(&line_opt("-n, --limit <个数>", "每步展示的候选数（1–9）"));
             out.push_str(&line_opt("-j, --json", "以 JSON 输出每一步按键的候选与最终上屏结果"));
             out.push_str(&line_opt("-c, --config <路径>", "使用指定配置文件"));
+        }
+        "user" => {
+            out.push_str(&format!("{}\n\n", ui::bold("pliers user [stats|prune|clear] [选项]")));
+            out.push_str("管理个人学习数据文件 `user.db`（查看统计、裁剪陈旧记录、清理并 VACUUM 擦除磁盘页）。\n\n");
+            out.push_str(&ui::heading("子命令"));
+            out.push('\n');
+            out.push_str(&line_cmd("pliers user [stats] [--json]", "查看 user.db 路径、权限与各表条目数"));
+            out.push_str(&line_cmd("pliers user prune", "淘汰 90 天以上一次性记录并按上限裁剪"));
+            out.push_str(&line_cmd("pliers user clear [范围] [-y]", "清空指定范围并 VACUUM（all|bigrams|words|phrases|hidden）"));
+            out.push('\n');
+            out.push_str(&ui::heading("示例"));
+            out.push('\n');
+            out.push_str("  pliers user                          # 查看当前隐私与词频统计\n");
+            out.push_str("  pliers user clear bigrams --yes      # 仅清空相邻词搭配（保留常用词频）\n");
+            out.push_str("  pliers config set engine.learn false # 开启隐私模式（暂停写入 user.db）\n");
         }
         "completions" => {
             out.push_str(&format!(

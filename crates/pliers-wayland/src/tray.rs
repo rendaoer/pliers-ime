@@ -79,6 +79,7 @@ struct Snapshot {
     punctuation: bool,
     english: bool,
     predict: bool,
+    learn: bool,
     indicator: bool,
     candidates: usize,
     toggle: String,
@@ -107,6 +108,7 @@ impl Default for Snapshot {
             punctuation: false,
             english: false,
             predict: false,
+            learn: true,
             indicator: false,
             candidates: 7,
             toggle: String::new(),
@@ -138,6 +140,7 @@ impl Snapshot {
                 "chinese_punctuation" => snapshot.punctuation = value == "true",
                 "english" => snapshot.english = value == "true",
                 "predict" => snapshot.predict = value == "true",
+                "learn" => snapshot.learn = value == "true",
                 "indicator" => snapshot.indicator = value == "true",
                 "candidates" => snapshot.candidates = value.parse().unwrap_or(7),
                 "toggle" => snapshot.toggle = value.to_string(),
@@ -660,6 +663,17 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         }
         .into(),
         CheckmarkItem {
+            label: "隐私模式（暂停学习）".into(),
+            checked: !s.learn,
+            activate: Box::new(|tray: &mut PliersTray| {
+                let next = !tray.snapshot.learn;
+                tray.snapshot.learn = next;
+                save(tray, format!("engine.learn {next}"));
+            }),
+            ..Default::default()
+        }
+        .into(),
+        CheckmarkItem {
             label: "中英提示".into(),
             checked: s.indicator,
             activate: Box::new(|tray: &mut PliersTray| {
@@ -1109,6 +1123,7 @@ mod tests {
                 punctuation: true,
                 english: true,
                 predict: false,
+                learn: true,
                 indicator: true,
                 candidates: 7,
                 toggle: "ctrl+space".into(),

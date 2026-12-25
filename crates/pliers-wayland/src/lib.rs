@@ -52,6 +52,22 @@ pub use pliers_engine;
 
 /// `zwp_virtual_keyboard_v1.keymap` 的 format：1 = XKB_KEYMAP_FORMAT_TEXT_V1
 const KEYMAP_FORMAT_XKB_V1: u32 = 1;
+/// `zwp_text_input_v3.content_hint` 隐私相关位掩码（0x40 = hidden_text，0x80 = sensitive_data）
+const CONTENT_HINT_SENSITIVE_MASK: u32 = 0x40 | 0x80;
+/// `zwp_text_input_v3.content_purpose` 密码/PIN 枚举值（8 = password，9 = pin）
+const CONTENT_PURPOSE_PASSWORD: u32 = 8;
+const CONTENT_PURPOSE_PIN: u32 = 9;
+
+/// 是否为密码或 PIN 输入框：所有按键直接透传给应用，绝不组词也不记录
+const fn is_password_purpose(purpose: u32) -> bool {
+    matches!(purpose, CONTENT_PURPOSE_PASSWORD | CONTENT_PURPOSE_PIN)
+}
+
+/// 是否为敏感输入框（无痕/隐私窗口的 `sensitive_data`、`hidden_text`，或密码/PIN 框）：
+/// 不允许写入 `user.db`，也不留存跨框上文
+const fn is_sensitive_content(hint: u32, purpose: u32) -> bool {
+    (hint & CONTENT_HINT_SENSITIVE_MASK) != 0 || is_password_purpose(purpose)
+}
 
 /// 启动参数
 #[derive(Debug, Clone, Copy, Default)]
@@ -290,6 +306,11 @@ struct State {
     // 协议状态
     /// 现在有输入框在用吗（没有的话按键只能原样转发）
     active: bool,
+    /// `content_type` 双缓冲状态（协议规定在 `done` 时原子生效）
+    pending_content_hint: u32,
+    pending_content_purpose: u32,
+    active_content_hint: u32,
+    active_content_purpose: u32,
     /// 收到过几次 `done`；`commit` 的 serial 必须等于这个数
     serial: u32,
     /// 最近一次按键的合成器时间戳，转发按键时要带上
@@ -546,8 +567,10 @@ impl State {
 
         let skin = config.resolve_skin_for(self.system_theme)?;
         let engine = Engine::from_config(&config)?;
+        let sensitive = self.is_sensitive_field();
         self.engine = Some(engine);
         self.engine().set_mode(mode);
+        self.engine().set_sensitive(sensitive);
         self.config = config;
         if let Some(painter) = self.painter.as_mut() {
             painter.apply_skin(skin);
@@ -712,6 +735,7 @@ impl State {
             format!("indicator={}", config.engine.indicator),
             format!("chinese_punctuation={}", config.engine.chinese_punctuation),
             format!("predict={}", config.engine.predict),
+            format!("learn={}", config.engine.learn),
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),
@@ -780,15 +804,24 @@ impl State {
     // ---- 把引擎的决定翻译成协议请求 ----------------------------------------
 
     /// 处理一个已经翻译好的按键：在 Wayland 边界转为平台无关的 [`Key`]，问引擎该干什么，然后照做
+    fn is_password_field(&self) -> bool {
+        is_password_purpose(self.active_content_purpose)
+    }
+
+    fn is_sensitive_field(&self) -> bool {
+        is_sensitive_content(self.active_content_hint, self.active_content_purpose)
+    }
+
     fn handle_key(&mut self, keycode: u32, keysym: u32, pressed: bool) {
-        // 先把修饰键状态读出来，再借引擎（不然同时可变+不可变借用同一个 self）
+        // 先把修饰键状态读出来，再借引擎（不然同时可变+不可变借用同一个 self）。
+        // 密码/PIN 框里强制视为非活动输入，所有按键原样透传，绝不组词也不记录
         let input = KeyInput::from_xkb(
             keycode,
             keysym,
             pressed,
             self.shortcut_mods,
             self.ctrl_held,
-            self.active,
+            self.active && !self.is_password_field(),
         );
         let mode_before = self.engine().mode();
         let action = self.engine().on_key(input);
@@ -1132,6 +1165,8 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
             // 输入框获得焦点：抓键盘，之后按键先到我们这儿
             im::Event::Activate => {
                 state.active = true;
+                state.pending_content_hint = 0;
+                state.pending_content_purpose = 0;
                 if state.grab.is_none() {
                     // 抓取对象一直留着：deactivate 之后抓取并不会自己消失，
                     // 每次 activate 都重新抓一遍会攒出好几个抓取，按键可能被重复处理
@@ -1149,6 +1184,10 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
             // 焦点离开输入框：按住没放的键不会再有抬起事件，账本一起清掉
             im::Event::Deactivate => {
                 state.active = false;
+                state.pending_content_hint = 0;
+                state.pending_content_purpose = 0;
+                state.active_content_hint = 0;
+                state.active_content_purpose = 0;
                 // 按住没放的键不会再有抬起事件了，重复也跟着停
                 state.repeat.clear();
                 // 这里**上屏不了**，只能丢掉正在打的拼音。原因是合成器的时序：
@@ -1165,13 +1204,37 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
                         "pliers: 焦点离开输入框，正在组的 {text:?} 只能丢掉（协议来不及上屏）"
                     );
                 }
+                state.engine().set_sensitive(false);
                 state.engine().reset();
                 state.sync_popup(&Preedit::default());
             }
 
-            // done：合成器那边状态更新完了（比如 activate 后紧跟一个 done），
-            // 这里的 serial 就是 commit 要用的编号
-            im::Event::Done => state.serial += 1,
+            // 输入框内容类型（双缓冲，在 done 时生效）：用于识别密码框、PIN 框与无痕/敏感窗口
+            im::Event::ContentType { hint, purpose } => {
+                state.pending_content_hint = u32::from(hint);
+                state.pending_content_purpose = u32::from(purpose);
+            }
+
+            // done：合成器那边状态更新完了（比如 activate + content_type 后紧跟一个 done），
+            // 这里的 serial 就是 commit 要用的编号，同时原子应用待生效的 content_type
+            im::Event::Done => {
+                state.serial += 1;
+                state.active_content_hint = state.pending_content_hint;
+                state.active_content_purpose = state.pending_content_purpose;
+                let sensitive = state.is_sensitive_field();
+                let password = state.is_password_field();
+                state.engine().set_sensitive(sensitive);
+                if password && !state.engine().text().is_empty() {
+                    state.engine().reset();
+                    state.sync_popup(&Preedit::default());
+                }
+                if state.debug && sensitive {
+                    eprintln!(
+                        "pliers: 检测到敏感输入框（hint={:#x} purpose={} password={}），已暂停学习",
+                        state.active_content_hint, state.active_content_purpose, password
+                    );
+                }
+            }
 
             // 合成器把输入法协议收回去了（比如被别的输入法顶掉），退出就行
             im::Event::Unavailable => {
@@ -1457,5 +1520,19 @@ mod tests {
         assert!(!repeatable(&ctrl, pliers_engine::key::xkb::SPACE));
         // 没按 Ctrl 的空格照旧重复（组词完了按住空格就是一直打空格）
         assert!(repeatable(&state, pliers_engine::key::xkb::SPACE));
+    }
+
+    #[test]
+    fn 识别密码框与无痕敏感输入框内容类型() {
+        assert!(!is_password_purpose(0)); // normal
+        assert!(!is_password_purpose(7)); // name
+        assert!(is_password_purpose(CONTENT_PURPOSE_PASSWORD)); // 8 = password
+        assert!(is_password_purpose(CONTENT_PURPOSE_PIN)); // 9 = pin
+
+        assert!(!is_sensitive_content(0, 0));
+        assert!(is_sensitive_content(0x80, 0)); // sensitive_data（无痕窗口）
+        assert!(is_sensitive_content(0x40, 0)); // hidden_text
+        assert!(is_sensitive_content(0, CONTENT_PURPOSE_PASSWORD));
+        assert!(is_sensitive_content(0, CONTENT_PURPOSE_PIN));
     }
 }

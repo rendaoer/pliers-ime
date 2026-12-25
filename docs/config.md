@@ -243,7 +243,8 @@ pliers set [项] [值]                      # 只改正在跑的实例内存（-
 pliers reload                             # 手动让它重读一遍配置文件
 pliers mode [chinese|english] [--quiet]   # 打印「中」/「英」或直接定模式（状态栏、脚本用）
 pliers toggle [--quiet]                   # 切一下中英文（跟 Ctrl+空格 一样）
-pliers lookup <输入>                      # 不启输入法直接命令行试打，看候选与耗时
+pliers lookup <输入>                      # 不启输入法直接命令行试打，看候选与耗时（使用临时副本不写脏 user.db）
+pliers user [stats|prune|clear]           # 查看、裁剪或清理 user.db 学习记录（自动 0600 + VACUUM）
 ```
 
 **`set` 和 `config set` 是两条路**，想清楚再敲：

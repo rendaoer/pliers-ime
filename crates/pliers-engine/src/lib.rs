@@ -199,6 +199,8 @@ pub struct Settings {
     pub chinese_punctuation: bool,
     /// 上屏后联想下一个词（按用户之前打过的相邻词推荐），默认关
     pub predict: bool,
+    /// 记录个人词频、自造句与相邻词搭配到 `user.db`；关闭后进入隐私模式（只读不写）
+    pub learn: bool,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -225,6 +227,7 @@ impl Default for Settings {
             limit: 7,
             chinese_punctuation: true,
             predict: false,
+            learn: true,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
@@ -452,6 +455,10 @@ pub struct Engine {
     chinese_punctuation: bool,
     /// 上屏后联想下一个词
     predict: bool,
+    /// 全局学习开关（false = 隐私模式，只读词库与已有偏好，不写入 user.db）
+    learn: bool,
+    /// 当前焦点是否处于敏感输入框（如浏览器无痕窗口 / 密码框），由平台前端通知
+    sensitive: bool,
     /// 上一次上屏的词（用来记个人 bigram 并按上文重排候选）
     prev_word: Option<String>,
     /// 英文候选词表（`[english] enabled = false` 时是 None，那就一个英文候选都不出）
@@ -507,6 +514,8 @@ impl Engine {
             indicator: settings.indicator,
             chinese_punctuation: settings.chinese_punctuation,
             predict: settings.predict,
+            learn: settings.learn,
+            sensitive: false,
             prev_word: None,
             // 词表在这里一次性读进内存（外部文件，读不了就用二进制里那份兜底）。
             // 英文候选关掉的话连读都不读
@@ -568,6 +577,21 @@ impl Engine {
     /// 切换模式时要不要弹个提示（协议层问它）
     pub fn indicator(&self) -> bool {
         self.indicator
+    }
+
+    /// 设置当前输入框是否敏感（无痕窗口 / 密码框等）。
+    /// 敏感态下允许正常打字，但绝不写入 `user.db`，并清空跨框 `prev_word` 防止隐私泄漏。
+    pub fn set_sensitive(&mut self, sensitive: bool) {
+        self.sensitive = sensitive;
+        if sensitive {
+            self.prev_word = None;
+            self.forget_picks();
+        }
+    }
+
+    /// 当前是否允许将选词结果写入 `user.db`（需全局开启学习且不在敏感输入框内）
+    pub fn learning(&self) -> bool {
+        self.learn && !self.sensitive
     }
 
     /// 现在用的是哪套方案（日志/查库名）
@@ -1571,9 +1595,11 @@ impl Engine {
         self.picked_parts += 1;
     }
 
-    /// 这次输入结束了：段数够多就记下来（只挑了一段的话词库里本来就有，记了也是噪音）
+    /// 这次输入结束了：段数够多就记下来（只挑了一段的话词库里本来就有，记了也是噪音）。
+    /// 隐私模式或敏感输入框内绝不落盘
     fn remember_phrase(&mut self) {
-        if self.picked_parts >= 2
+        if self.learning()
+            && self.picked_parts >= 2
             && !self.picked_keys.is_empty()
             && !self.picked_text.is_empty()
             && let Err(e) = self.dict.note_phrase(&self.picked_keys, &self.picked_text)
@@ -1598,35 +1624,48 @@ impl Engine {
     }
 
     /// 用户挑了一个候选：记用户词频；如果是整句候选，同步学习内部相邻词段 bigram，
-    /// 并把上文记忆更新为最后一个词段（而不是整句），保持跨句衔接连贯性
+    /// 并把上文记忆更新为最后一个词段（而不是整句），保持跨句衔接连贯性。
+    /// 若处于隐私模式或敏感输入框内，跳过所有写库操作；敏感输入框下也不留存 `prev_word`
     fn note_pick_candidate(&mut self, candidate: &Candidate) {
         let word = candidate.text.as_str();
-        if let Err(e) = self.dict.note_used(word) {
+        let can_learn = self.learning();
+        if can_learn && let Err(e) = self.dict.note_used(word) {
             eprintln!("pliers: 记用户词频失败：{e}");
         }
         if candidate.segments.len() >= 2 {
-            if let Some(prev) = self.prev_word.as_deref()
-                && let Err(e) = self.dict.note_bigram(prev, &candidate.segments[0])
-            {
-                eprintln!("pliers: 记相邻词失败：{e}");
-            }
-            for pair in candidate.segments.windows(2) {
-                if let Err(e) = self.dict.note_bigram(&pair[0], &pair[1]) {
+            if can_learn {
+                if let Some(prev) = self.prev_word.as_deref()
+                    && let Err(e) = self.dict.note_bigram(prev, &candidate.segments[0])
+                {
                     eprintln!("pliers: 记相邻词失败：{e}");
                 }
+                for pair in candidate.segments.windows(2) {
+                    if let Err(e) = self.dict.note_bigram(&pair[0], &pair[1]) {
+                        eprintln!("pliers: 记相邻词失败：{e}");
+                    }
+                }
             }
-            self.prev_word = candidate
-                .segments
-                .last()
-                .filter(|s| !s.is_empty())
-                .cloned();
+            self.prev_word = if self.sensitive {
+                None
+            } else {
+                candidate
+                    .segments
+                    .last()
+                    .filter(|s| !s.is_empty())
+                    .cloned()
+            };
         } else {
-            if let Some(prev) = self.prev_word.as_deref()
+            if can_learn
+                && let Some(prev) = self.prev_word.as_deref()
                 && let Err(e) = self.dict.note_bigram(prev, word)
             {
                 eprintln!("pliers: 记相邻词失败：{e}");
             }
-            self.prev_word = (!word.is_empty()).then(|| word.to_string());
+            self.prev_word = if self.sensitive {
+                None
+            } else {
+                (!word.is_empty()).then(|| word.to_string())
+            };
         }
     }
 }
@@ -3599,5 +3638,49 @@ mod tests {
             panic!("Del 应刷新静态联想列表");
         };
         assert!(!after.candidates.contains(&first), "{after:?}");
+    }
+
+    #[test]
+    fn 隐私模式与敏感输入框不写入用户数据() {
+        // 1) 全局关闭 engine.learn：正常打字选词，但 user_word / user_bigram / user_phrase 均为 0
+        let dict = dict::testing::sample_dict();
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(
+            dict,
+            Box::new(scheme),
+            Settings {
+                learn: false,
+                ..Settings::default()
+            },
+        );
+        type_letters(&mut engine, "nihaoma");
+        assert!(matches!(
+            pick(&mut engine, "你好"),
+            Action::CommitAndContinue(..)
+        ));
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("吗".into()));
+        let stats = engine.dict.user_stats().unwrap();
+        assert_eq!(
+            (stats.words, stats.phrases, stats.bigrams),
+            (0, 0, 0),
+            "隐私模式下不应向 user.db 写入任何学习数据：{stats:?}"
+        );
+
+        // 2) 开启学习但处于敏感输入框（如浏览器无痕窗口）：不写库且不留存 prev_word
+        let dict = dict::testing::sample_dict();
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+        engine.set_sensitive(true);
+        type_letters(&mut engine, "nihaoma");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好吗".into()));
+        assert!(engine.prev_word.is_none(), "敏感输入框不该留存跨框上文");
+        let stats = engine.dict.user_stats().unwrap();
+        assert_eq!((stats.words, stats.phrases, stats.bigrams), (0, 0, 0));
+
+        // 离开敏感框后恢复正常学习
+        engine.set_sensitive(false);
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
+        assert_eq!(engine.dict.user_stats().unwrap().words, 1);
     }
 }

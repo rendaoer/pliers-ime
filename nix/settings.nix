@@ -207,6 +207,12 @@ let
           example = false;
           description = "上屏后是否联想下一个词（默认 `false`）。";
         };
+
+        learn = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "是否将选词词频与相邻词搭配写入 `user.db`（`false` 即隐私模式，只读不写；默认 `true`）。";
+        };
       };
 
       english = mkSection "英文单词候选设置。" {

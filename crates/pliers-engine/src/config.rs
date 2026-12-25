@@ -300,6 +300,9 @@ pub struct EngineConfig {
     /// 上屏后联想下一个词（按用户之前打过的相邻词推荐），默认关
     #[serde(default)]
     pub predict: bool,
+    /// 记录个人词频、自造句与相邻词搭配到 `user.db`；设为 `false` 即进入隐私模式（只读不写）
+    #[serde(default = "default_true")]
+    pub learn: bool,
 }
 
 impl Default for EngineConfig {
@@ -311,6 +314,7 @@ impl Default for EngineConfig {
             indicator: true,
             chinese_punctuation: true,
             predict: false,
+            learn: true,
         }
     }
 }
@@ -631,6 +635,7 @@ impl Config {
             pool: self.dict.pool_size,
             chinese_punctuation: self.engine.chinese_punctuation,
             predict: self.engine.predict,
+            learn: self.engine.learn,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
@@ -977,6 +982,9 @@ impl Config {
             "engine.predict" => {
                 self.engine.predict = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
+            "engine.learn" => {
+                self.engine.learn = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
@@ -1207,6 +1215,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.indicator"
         | "engine.chinese_punctuation"
         | "engine.predict"
+        | "engine.learn"
         | "english.enabled"
         | "popup.show_preedit" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),

@@ -95,6 +95,9 @@ pub struct PackSpec {
     pub size_hint: &'static str,
     /// `pliers init` 交互向导里是否默认勾选
     pub default_selected: bool,
+    /// 是否为自带完整单字表的独立中文主词库（如 `cn-base`、`cn-wanxiang`、`cn-ice`）；
+    /// 启用任意一个独立主词库时将替代 `pinyin.db`，仅启用扩展词包（如 `cn-zhwiki`）时会叠加在 `pinyin.db` 之上。
+    pub is_base: bool,
     /// GitHub Release 资产文件名（位于 `releases/latest/download/<asset>`）
     pub release_asset: &'static str,
     /// 上游来源类型
@@ -123,6 +126,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "白霜 rime-frost 常用单字（8105/41448）+ 基础词，轻量核心必装（GPL-3.0）",
         size_hint: "约 3 MB",
         default_selected: true,
+        is_base: true,
         release_asset: "pinyin-base.db.zst",
         source: PackSource::RimeFrost,
         rime_files: &["8105", "41448", "base"],
@@ -135,6 +139,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "白霜 rime-frost 成语、网络热词与常见专业词汇（GPL-3.0）",
         size_hint: "约 4 MB",
         default_selected: true,
+        is_base: false,
         release_asset: "pinyin-ext.db.zst",
         source: PackSource::RimeFrost,
         rime_files: &["ext"],
@@ -147,6 +152,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "海量现代词条、长词、人名地名（体积较大，GPL-3.0）",
         size_hint: "约 20 MB",
         default_selected: false,
+        is_base: false,
         release_asset: "pinyin-tencent.db.zst",
         source: PackSource::RimeFrost,
         rime_files: &["tencent"],
@@ -159,6 +165,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "生僻多音、古文与补充杂项词条（GPL-3.0）",
         size_hint: "约 1 MB",
         default_selected: false,
+        is_base: false,
         release_asset: "pinyin-others.db.zst",
         source: PackSource::RimeFrost,
         rime_files: &["others"],
@@ -171,6 +178,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "万象拼音新一代现代词库（单字/基础/多音/地名/名人，CC-BY-4.0）",
         size_hint: "约 8 MB",
         default_selected: false,
+        is_base: true,
         release_asset: "pinyin-wanxiang.db.zst",
         source: PackSource::RimeWanxiang,
         rime_files: &["zi", "jichu", "duoyin", "diming", "mingren"],
@@ -183,6 +191,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "雾凇拼音基础+扩展词库，收词克制、极少生僻脏词（GPL-3.0）",
         size_hint: "约 6 MB",
         default_selected: false,
+        is_base: true,
         release_asset: "pinyin-ice.db.zst",
         source: PackSource::RimeIce,
         rime_files: &["8105", "41448", "base", "ext"],
@@ -195,6 +204,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "维基百科科技、历史、地理与专有名词扩展（CC-BY-SA）",
         size_hint: "约 12 MB",
         default_selected: false,
+        is_base: false,
         release_asset: "pinyin-zhwiki.db.zst",
         source: PackSource::ZhwikiRelease,
         rime_files: &["zhwiki"],
@@ -207,6 +217,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "Linux、iOS、macOS、NixOS、Wayland、iPhone、NVIDIA 等",
         size_hint: "约 1 KB",
         default_selected: true,
+        is_base: false,
         release_asset: "en-os.txt",
         source: PackSource::EnglishBuiltin,
         rime_files: &[],
@@ -219,6 +230,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "TypeScript、Python、Rust、Docker、Kubernetes、SQLite 等",
         size_hint: "约 5 KB",
         default_selected: true,
+        is_base: false,
         release_asset: "en-dev.txt",
         source: PackSource::EnglishBuiltin,
         rime_files: &[],
@@ -231,6 +243,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "OpenAI、ChatGPT、Claude、Gemini、GitHub、Cloudflare 等",
         size_hint: "约 1 KB",
         default_selected: true,
+        is_base: false,
         release_asset: "en-ai.txt",
         source: PackSource::EnglishBuiltin,
         rime_files: &[],
@@ -243,6 +256,7 @@ pub const CATALOG: &[PackSpec] = &[
         desc: "AI、LLM、RAG、MCP、API、SDK、CLI、VPN、SSH、OAuth 等",
         size_hint: "约 1 KB",
         default_selected: true,
+        is_base: false,
         release_asset: "en-acronyms.txt",
         source: PackSource::EnglishBuiltin,
         rime_files: &[],
@@ -325,9 +339,14 @@ pub fn installed_packs(packs_dir: &Path, kind: PackKind) -> Vec<(String, PathBuf
     ordered
 }
 
+/// 显式停用全部本地词包的占位值（写入 `dict.packs = ["none"]` / `english.packs = ["none"]`），
+/// 避免与“未配置（空数组 = 自动加载目录内全部已装词包）”语义冲突。
+pub const DISABLED_SENTINEL: &str = "none";
+
 /// 按配置解析实际生效的词包路径列表：
-/// * `configured` 非空时，严格按配置顺序取存在的本地词包；
-/// * `configured` 为空时，自动加载 `packs_dir/{kind}/` 下全部已安装的本地词包。
+/// * `configured` 为空时，自动加载 `packs_dir/{kind}/` 下全部已安装的本地词包；
+/// * `configured` 仅含 `"none"` 时，显式停用该类全部词包；
+/// * 其余情况严格按配置顺序取存在的本地词包。
 pub fn active_pack_paths(
     packs_dir: &Path,
     kind: PackKind,
@@ -343,7 +362,10 @@ pub fn active_pack_paths(
     let mut seen = HashSet::new();
     for id in configured {
         let id = id.trim();
-        if id.is_empty() || !seen.insert(id.to_string()) {
+        if id.is_empty()
+            || id.eq_ignore_ascii_case(DISABLED_SENTINEL)
+            || !seen.insert(id.to_string())
+        {
             continue;
         }
         let path = pack_path(packs_dir, kind, id);
@@ -352,6 +374,38 @@ pub fn active_pack_paths(
         }
     }
     out
+}
+
+/// 判断已启用的中文词包中是否包含至少一个可独立运行的完整主词库（含基础单字表）。
+///
+/// * 命中官方 `is_base` 包（`cn-base` / `cn-wanxiang` / `cn-ice`）直接返回 `true`；
+/// * 自定义词包检查 `meta.singles >= 3000`（不足则视为增量扩展包，继续保留 `pinyin.db` 兜底）。
+pub fn has_standalone_base_pack(packs: &[PathBuf]) -> bool {
+    for path in packs {
+        if let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+            && let Some(spec) = find_spec(stem)
+        {
+            if spec.kind == PackKind::Pinyin && spec.is_base {
+                return true;
+            }
+            continue;
+        }
+        let singles = Connection::open(path)
+            .and_then(|conn| {
+                conn.query_row(
+                    "SELECT value FROM meta WHERE key = 'singles'",
+                    (),
+                    |r| r.get::<_, String>(0),
+                )
+            })
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(0);
+        if singles >= 3000 {
+            return true;
+        }
+    }
+    false
 }
 
 /// 统计某个本地词包文件的词条数（英文按合法词数、中文按 SQLite `word` 表行数）
@@ -610,8 +664,23 @@ mod tests {
 
         let all_en = active_pack_paths(&dir, PackKind::English, &[]);
         assert_eq!(all_en, std::slice::from_ref(&en_dest));
+        let disabled = active_pack_paths(&dir, PackKind::English, &[DISABLED_SENTINEL.into()]);
+        assert!(disabled.is_empty(), "none 占位符应显式停用该类全部词包");
         let filtered = active_pack_paths(&dir, PackKind::English, &["nonexistent".into()]);
         assert!(filtered.is_empty());
+
+        // 仅 2 条词的自定义扩展包不是独立主词库，而 cn-wanxiang 路径会被识别为独立主词库
+        assert!(!has_standalone_base_pack(std::slice::from_ref(&cn_dest)));
+        assert!(has_standalone_base_pack(&[pack_path(
+            &dir,
+            PackKind::Pinyin,
+            "cn-wanxiang"
+        )]));
+        assert!(!has_standalone_base_pack(&[pack_path(
+            &dir,
+            PackKind::Pinyin,
+            "cn-zhwiki"
+        )]));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

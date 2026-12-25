@@ -1,10 +1,11 @@
 //! `pliers dict`：本地分类词库与词包管理器。
 //!
-//! * `pliers dict [list] [--json]`                     —— 列出全部官方词包与本地自定义词包
-//! * `pliers dict install <包名...|all|cn|en> [选项]`   —— 下载安装词包（在线优先 + 离线/构建兜底）并启用
-//! * `pliers dict enable <包名...>`                     —— 启用已安装的本地词包并热重载
-//! * `pliers dict disable <包名...>`                    —— 停用词包（保留本地文件）并热重载
-//! * `pliers dict remove <包名...> [--yes]`             —— 删除本地词包文件并从启用列表移除
+//! * `pliers dict`（终端交互）/ `pliers dict manage`    —— 交互式菜单与一键勾选面板（下载 + 开启/关闭）
+//! * `pliers dict list [--json]`                        —— 列出全部官方词包与本地自定义词包
+//! * `pliers dict install [包名...|all|cn|en] [选项]`   —— 下载安装词包并启用（无包名时交互多选）
+//! * `pliers dict enable [包名...]`                     —— 启用已安装的本地词包并热重载（无包名时交互多选）
+//! * `pliers dict disable [包名...]`                    —— 停用词包并热重载（无包名时交互多选）
+//! * `pliers dict remove [包名...] [--yes]`             —— 删除本地词包文件并移出启用列表（无包名时交互多选）
 //! * `pliers dict import <文件...> --kind <kind> [...]` —— 导入本地自定义词包（中文或英文）
 //! * `pliers dict update [包名...|all]`                 —— 更新已安装的官方词包
 //! * `pliers dict dir`                                  —— 打印本地词包目录
@@ -14,9 +15,9 @@ use std::path::{Path, PathBuf};
 
 use pliers_engine::Config;
 use pliers_engine::packs::{
-    CATALOG, PackKind, PackSource, PackSpec, active_pack_paths, count_entries, find_spec,
-    import_english_pack, import_pinyin_pack, install_builtin_english_pack, installed_packs,
-    pack_path, release_url, validate_id,
+    CATALOG, DISABLED_SENTINEL, PackKind, PackSource, PackSpec, active_pack_paths, count_entries,
+    find_spec, import_english_pack, import_pinyin_pack, install_builtin_english_pack,
+    installed_packs, pack_path, release_url, validate_id,
 };
 
 use crate::args::{FlagSpec, Parsed};
@@ -46,7 +47,14 @@ pub fn command(args: &[String]) -> Result<()> {
             print!("{}", help::subcommand("dict"));
             Ok(())
         }
-        None => list(&[]),
+        None => {
+            if wizard::interactive() {
+                interactive_menu()
+            } else {
+                list(&[])
+            }
+        }
+        Some("manage" | "ui" | "toggle") => manage_cmd(&args[1..]),
         Some("list" | "ls") => list(&args[1..]),
         Some("install" | "add" | "fetch") => install_cmd(&args[1..]),
         Some("enable") => toggle_enabled(&args[1..], true),
@@ -68,7 +76,8 @@ pub fn command(args: &[String]) -> Result<()> {
             let guess = ui::suggest(
                 other,
                 &[
-                    "list", "install", "enable", "disable", "remove", "import", "update", "dir",
+                    "manage", "list", "install", "enable", "disable", "remove", "import", "update",
+                    "dir",
                 ],
                 2,
             )
@@ -80,6 +89,211 @@ pub fn command(args: &[String]) -> Result<()> {
             .into())
         }
     }
+}
+
+/// 终端直接运行 `pliers dict` 时的交互式管理菜单
+fn interactive_menu() -> Result<()> {
+    let mut focus = 0usize;
+    loop {
+        let options = [
+            ("勾选词包（下载 + 开启 / 关闭）", "一屏勾选全部中英文词包，未安装的自动下载"),
+            ("查看词库与词包状态", "列出基础词库及全部官方/自定义词包详情"),
+            ("仅下载 / 安装词包", "多选下载或覆盖安装官方分类词包"),
+            ("仅开启已安装词包", "从已停用的本地词包中勾选开启"),
+            ("仅关闭已启用词包", "停用已启用的词包（保留本地文件）"),
+            ("更新已安装官方词包", "重新拉取本地已安装的官方词包"),
+            ("删除本地词包", "多选删除本地词包文件并移出启用列表"),
+            ("退出", ""),
+        ];
+        let Some(choice) = wizard::choose("词库与分类词包管理（↑↓ 选择，Enter 执行，q 退出）", &options, focus)? else {
+            return Ok(());
+        };
+        focus = choice;
+        let step_result = match choice {
+            0 => manage_cmd(&[]),
+            1 => list(&[]),
+            2 => install_cmd(&[]),
+            3 => toggle_enabled(&[], true),
+            4 => toggle_enabled(&[], false),
+            5 => update_cmd(&[]),
+            6 => remove_cmd(&[]),
+            _ => return Ok(()),
+        };
+        if let Err(err) = step_result {
+            let msg = err.to_string();
+            if msg != "已取消（什么都没改）" {
+                eprintln!("{} {msg}", ui::bad("✗"));
+            }
+        }
+        println!();
+    }
+}
+
+fn role_tag(row: &PackRow) -> &'static str {
+    match row.kind {
+        PackKind::English => "[英文]",
+        PackKind::Pinyin => {
+            if find_spec(&row.id).is_some_and(|s| s.is_base) {
+                "[主词库]"
+            } else if row.official {
+                "[扩展]"
+            } else {
+                "[自定义]"
+            }
+        }
+    }
+}
+
+/// 一站式交互勾选面板：已勾选且未装的自动下载并启用；取消勾选的自动停用。
+fn manage_cmd(args: &[String]) -> Result<()> {
+    const SPECS: &[FlagSpec] = &[
+        FlagSpec::switch("offline", None),
+        FlagSpec::value("mirror", Some('m')),
+    ];
+    let parsed = Parsed::parse(args, SPECS, "dict manage")?;
+    if parsed.help {
+        print!("{}", help::subcommand("dict"));
+        return Ok(());
+    }
+    parsed.ensure_max_positional(0, "dict manage")?;
+    if !wizard::interactive() {
+        return Err("`pliers dict manage` 需要在交互终端里运行（脚本请使用 `install / enable / disable`）".into());
+    }
+
+    let mut config = Config::load()?;
+    let rows = collect_rows(&config);
+    let labels: Vec<String> = rows
+        .iter()
+        .map(|row| {
+            let state = if row.enabled {
+                "● 已启用"
+            } else if row.installed {
+                "○ 已停用"
+            } else {
+                "· 未安装"
+            };
+            let extra = if row.installed {
+                format!("{} 词", row.entries)
+            } else {
+                find_spec(&row.id)
+                    .map(|s| s.size_hint.to_string())
+                    .unwrap_or_default()
+            };
+            if extra.is_empty() {
+                format!("{} {state} · {}", role_tag(row), row.title)
+            } else {
+                format!("{} {state} · {}（{extra}）", role_tag(row), row.title)
+            }
+        })
+        .collect();
+    let options: Vec<(&str, &str, bool)> = rows
+        .iter()
+        .zip(labels.iter())
+        .map(|(row, detail)| (row.id.as_str(), detail.as_str(), row.enabled))
+        .collect();
+
+    let Some(picked) = wizard::choose_many(
+        "勾选要启用的词包（未安装的将自动下载；中文建议只留 1 个 [主词库] + 按需 [扩展]）：",
+        &options,
+    )?
+    else {
+        return Err(wizard::cancelled());
+    };
+
+    let picked_set: std::collections::HashSet<usize> = picked.iter().copied().collect();
+    let offline = parsed.has("offline");
+    let mirror = parsed.value("mirror");
+
+    let mut newly_installed = Vec::new();
+    let mut failed_installs = Vec::new();
+    for &idx in &picked {
+        let row = &rows[idx];
+        if row.installed {
+            continue;
+        }
+        let Some(spec) = find_spec(&row.id) else {
+            continue;
+        };
+        match install_pack_spec(&config, spec, false, offline, None, mirror) {
+            Ok(()) => newly_installed.push(row.id.clone()),
+            Err(err) => {
+                eprintln!("{} {} 安装失败：{err}", ui::bad("✗"), row.id);
+                failed_installs.push(row.id.clone());
+            }
+        }
+    }
+
+    let mut next_cn = Vec::new();
+    let mut next_en = Vec::new();
+    let mut enabled_diff = Vec::new();
+    let mut disabled_diff = Vec::new();
+
+    for (idx, row) in rows.iter().enumerate() {
+        let now_installed = row.installed || newly_installed.iter().any(|id| id == &row.id);
+        let want_on = picked_set.contains(&idx) && now_installed;
+        if want_on {
+            match row.kind {
+                PackKind::Pinyin => next_cn.push(row.id.clone()),
+                PackKind::English => next_en.push(row.id.clone()),
+            }
+            if !row.enabled && !newly_installed.iter().any(|id| id == &row.id) {
+                enabled_diff.push(row.id.clone());
+            }
+        } else if row.enabled {
+            disabled_diff.push(row.id.clone());
+        }
+    }
+
+    let base_cn: Vec<&str> = next_cn
+        .iter()
+        .filter(|id| find_spec(id).is_some_and(|s| s.is_base))
+        .map(String::as_str)
+        .collect();
+    if base_cn.len() > 1 {
+        println!(
+            "{} 提示：同时启用了多个独立中文主词库 [{}]，可能混合两套词频风格；建议只保留 1 个 [主词库] + 扩展词包",
+            ui::warn("!"),
+            base_cn.join(", ")
+        );
+    }
+
+    if newly_installed.is_empty() && enabled_diff.is_empty() && disabled_diff.is_empty() {
+        if failed_installs.is_empty() {
+            println!("词包状态没有变化。");
+        }
+        return Ok(());
+    }
+
+    let prev_cn: Vec<String> = rows
+        .iter()
+        .filter(|r| r.kind == PackKind::Pinyin && r.enabled)
+        .map(|r| r.id.clone())
+        .collect();
+    let prev_en: Vec<String> = rows
+        .iter()
+        .filter(|r| r.kind == PackKind::English && r.enabled)
+        .map(|r| r.id.clone())
+        .collect();
+
+    if next_cn != prev_cn {
+        persist_enabled_exact(&mut config, PackKind::Pinyin, &next_cn)?;
+    }
+    if next_en != prev_en {
+        persist_enabled_exact(&mut config, PackKind::English, &next_en)?;
+    }
+    reload_running_if_any();
+
+    if !newly_installed.is_empty() {
+        println!("{} 新安装并启用：{}", ui::good("✓"), newly_installed.join(", "));
+    }
+    if !enabled_diff.is_empty() {
+        println!("{} 已开启：{}", ui::good("✓"), enabled_diff.join(", "));
+    }
+    if !disabled_diff.is_empty() {
+        println!("{} 已关闭：{}", ui::warn("○"), disabled_diff.join(", "));
+    }
+    println!("{}", ui::dim("（若输入法正在运行已自动热重载）"));
+    Ok(())
 }
 
 struct PackRow {
@@ -339,11 +553,46 @@ fn install_cmd(args: &[String]) -> Result<()> {
     }
 
     let targets = if parsed.positional.is_empty() && wizard::interactive() {
+        let preview_cfg = Config::load()?;
+        let rows = collect_rows(&preview_cfg);
+        let any_cn_installed = rows
+            .iter()
+            .any(|r| r.kind == PackKind::Pinyin && r.installed);
+        let any_en_installed = rows
+            .iter()
+            .any(|r| r.kind == PackKind::English && r.installed);
+        let details: Vec<String> = CATALOG
+            .iter()
+            .map(|spec| {
+                let row = rows.iter().find(|r| r.id == spec.id);
+                let state = match row {
+                    Some(r) if r.enabled => "● 已启用",
+                    Some(r) if r.installed => "○ 已装/停用",
+                    _ => "· 未安装",
+                };
+                let role = if spec.kind == PackKind::English {
+                    "[英文]"
+                } else if spec.is_base {
+                    "[主词库]"
+                } else {
+                    "[扩展]"
+                };
+                format!("{role} {state} · {}（{}）", spec.title, spec.size_hint)
+            })
+            .collect();
         let options: Vec<(&str, &str, bool)> = CATALOG
             .iter()
-            .map(|s| (s.id, s.title, s.default_selected))
+            .zip(details.iter())
+            .map(|(s, detail)| {
+                let installed = rows.iter().any(|r| r.id == s.id && r.installed);
+                let default_on = match s.kind {
+                    PackKind::Pinyin => !any_cn_installed && s.default_selected,
+                    PackKind::English => !any_en_installed && s.default_selected,
+                } && !installed;
+                (s.id, detail.as_str(), default_on)
+            })
             .collect();
-        let Some(indices) = wizard::choose_many("选择要安装/更新的分类词包：", &options)? else {
+        let Some(indices) = wizard::choose_many("选择要下载 / 安装的分类词包：", &options)? else {
             return Err(wizard::cancelled());
         };
         if indices.is_empty() {
@@ -648,15 +897,57 @@ fn toggle_enabled(args: &[String], enable: bool) -> Result<()> {
         print!("{}", help::subcommand("dict"));
         return Ok(());
     }
-    if parsed.positional.is_empty() {
-        return Err(format!("请指定要{}的词包名（运行 `pliers dict list` 查看）", if enable { "启用" } else { "停用" }).into());
-    }
 
     let mut config = Config::load()?;
+    let target_ids: Vec<String> = if parsed.positional.is_empty() && wizard::interactive() {
+        let rows = collect_rows(&config);
+        let pool: Vec<&PackRow> = rows
+            .iter()
+            .filter(|r| r.installed && r.enabled != enable)
+            .collect();
+        if pool.is_empty() {
+            println!(
+                "没有可{}的本地词包。",
+                if enable { "开启" } else { "关闭" }
+            );
+            return Ok(());
+        }
+        let details: Vec<String> = pool
+            .iter()
+            .map(|r| format!("{} {}（{} 词）", role_tag(r), r.title, r.entries))
+            .collect();
+        let options: Vec<(&str, &str, bool)> = pool
+            .iter()
+            .zip(details.iter())
+            .map(|(r, detail)| (r.id.as_str(), detail.as_str(), false))
+            .collect();
+        let title = if enable {
+            "勾选要开启的本地词包："
+        } else {
+            "勾选要关闭的本地词包（仅停用，保留文件）："
+        };
+        let Some(indices) = wizard::choose_many(title, &options)? else {
+            return Err(wizard::cancelled());
+        };
+        if indices.is_empty() {
+            println!("没有勾选任何词包。");
+            return Ok(());
+        }
+        indices.into_iter().map(|i| pool[i].id.clone()).collect()
+    } else if parsed.positional.is_empty() {
+        return Err(format!(
+            "请指定要{}的词包名（运行 `pliers dict list` 查看）",
+            if enable { "启用" } else { "停用" }
+        )
+        .into());
+    } else {
+        parsed.positional.clone()
+    };
+
     let packs_dir = config.packs_dir();
     let mut cn_targets = Vec::new();
     let mut en_targets = Vec::new();
-    for id in &parsed.positional {
+    for id in &target_ids {
         validate_id(id)?;
         let kind = find_installed_kind(&packs_dir, id)?;
         if enable && !pack_path(&packs_dir, kind, id).is_file() {
@@ -680,7 +971,7 @@ fn toggle_enabled(args: &[String], enable: bool) -> Result<()> {
         "{} 已{}：{}",
         ui::good("✓"),
         if enable { "启用" } else { "停用" },
-        parsed.positional.join(", ")
+        target_ids.join(", ")
     );
     Ok(())
 }
@@ -691,14 +982,49 @@ fn remove_cmd(args: &[String]) -> Result<()> {
         print!("{}", help::subcommand("dict"));
         return Ok(());
     }
-    if parsed.positional.is_empty() {
-        return Err("请指定要删除的词包名（运行 `pliers dict list` 查看）".into());
-    }
 
     let mut config = Config::load()?;
+    let target_ids: Vec<String> = if parsed.positional.is_empty() && wizard::interactive() {
+        let rows = collect_rows(&config);
+        let pool: Vec<&PackRow> = rows.iter().filter(|r| r.installed).collect();
+        if pool.is_empty() {
+            println!("本地尚未安装任何分类词包。");
+            return Ok(());
+        }
+        let details: Vec<String> = pool
+            .iter()
+            .map(|r| {
+                format!(
+                    "{} {}（{} 词 / {}）",
+                    role_tag(r),
+                    r.title,
+                    r.entries,
+                    ui::human_size(r.size_bytes)
+                )
+            })
+            .collect();
+        let options: Vec<(&str, &str, bool)> = pool
+            .iter()
+            .zip(details.iter())
+            .map(|(r, detail)| (r.id.as_str(), detail.as_str(), false))
+            .collect();
+        let Some(indices) = wizard::choose_many("勾选要删除的本地词包：", &options)? else {
+            return Err(wizard::cancelled());
+        };
+        if indices.is_empty() {
+            println!("没有勾选任何词包。");
+            return Ok(());
+        }
+        indices.into_iter().map(|i| pool[i].id.clone()).collect()
+    } else if parsed.positional.is_empty() {
+        return Err("请指定要删除的词包名（运行 `pliers dict list` 查看）".into());
+    } else {
+        parsed.positional.clone()
+    };
+
     let packs_dir = config.packs_dir();
     let mut to_remove: Vec<(String, PackKind, PathBuf)> = Vec::new();
-    for id in &parsed.positional {
+    for id in &target_ids {
         validate_id(id)?;
         let kind = find_installed_kind(&packs_dir, id)?;
         let path = pack_path(&packs_dir, kind, id);
@@ -713,13 +1039,20 @@ fn remove_cmd(args: &[String]) -> Result<()> {
             return Err("非交互终端删除词包请显式加 `--yes`".into());
         }
         let names: Vec<&str> = to_remove.iter().map(|(id, _, _)| id.as_str()).collect();
-        print!("确认删除本地词包 [{}]？[y/N] ", names.join(", "));
-        io::stdout().flush()?;
-        let mut line = String::new();
-        io::stdin().read_line(&mut line)?;
-        if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
-            println!("已取消。");
-            return Ok(());
+        if wizard::interactive() {
+            if !wizard::confirm(&format!("确认删除本地词包 [{}]？", names.join(", ")), false)? {
+                println!("已取消。");
+                return Ok(());
+            }
+        } else {
+            print!("确认删除本地词包 [{}]？[y/N] ", names.join(", "));
+            io::stdout().flush()?;
+            let mut line = String::new();
+            io::stdin().read_line(&mut line)?;
+            if !matches!(line.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                println!("已取消。");
+                return Ok(());
+            }
         }
     }
 
@@ -856,6 +1189,20 @@ fn update_cmd(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// 直接写入指定类别的最终启用词包集合（若目录里仍有已装包但全部关闭，则写入 `["none"]` 防止被自动全开）
+fn persist_enabled_exact(config: &mut Config, kind: PackKind, enabled: &[String]) -> Result<()> {
+    let packs_dir = config.packs_dir();
+    let mut next: Vec<String> = enabled
+        .iter()
+        .filter(|id| !id.eq_ignore_ascii_case(DISABLED_SENTINEL))
+        .cloned()
+        .collect();
+    if next.is_empty() && !installed_packs(&packs_dir, kind).is_empty() {
+        next.push(DISABLED_SENTINEL.to_string());
+    }
+    write_pack_list_setting(config, kind, next)
+}
+
 /// 将新增包写入 `dict.packs` 或 `english.packs`（若配置为空则把当前已安装列表一并显式化）
 fn persist_enabled_additions(config: &mut Config, kind: PackKind, additions: &[String]) -> Result<()> {
     if additions.is_empty() {
@@ -872,14 +1219,18 @@ fn persist_enabled_additions(config: &mut Config, kind: PackKind, additions: &[S
             .map(|(id, _)| id)
             .collect()
     } else {
-        current.clone()
+        current
+            .iter()
+            .filter(|id| !id.eq_ignore_ascii_case(DISABLED_SENTINEL))
+            .cloned()
+            .collect()
     };
     for id in additions {
         if !next.iter().any(|old| old == id) {
             next.push(id.clone());
         }
     }
-    write_pack_list_setting(config, kind, next)
+    persist_enabled_exact(config, kind, &next)
 }
 
 fn persist_enabled_removals(config: &mut Config, kind: PackKind, removals: &[String]) -> Result<()> {
@@ -897,10 +1248,14 @@ fn persist_enabled_removals(config: &mut Config, kind: PackKind, removals: &[Str
             .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
             .collect()
     } else {
-        current.clone()
+        current
+            .iter()
+            .filter(|id| !id.eq_ignore_ascii_case(DISABLED_SENTINEL))
+            .cloned()
+            .collect()
     };
     next.retain(|id| !removals.iter().any(|r| r == id));
-    write_pack_list_setting(config, kind, next)
+    persist_enabled_exact(config, kind, &next)
 }
 
 fn write_pack_list_setting(config: &mut Config, kind: PackKind, list: Vec<String>) -> Result<()> {

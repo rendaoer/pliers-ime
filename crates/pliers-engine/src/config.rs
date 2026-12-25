@@ -757,7 +757,7 @@ impl Config {
         );
         if is_pinyin_scheme {
             let pinyin_packs = self.active_pinyin_packs();
-            let primary = if !self.dict.packs.is_empty() && !pinyin_packs.is_empty() {
+            let primary = if crate::packs::has_standalone_base_pack(&pinyin_packs) {
                 None
             } else if path.exists() {
                 Some(path.as_path())

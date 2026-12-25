@@ -322,19 +322,22 @@ pub fn subcommand(cmd: &str) -> String {
             out.push_str("管理本地中英文分类词包（目录：`~/.local/share/pliers/packs/{pinyin,english}/`）。\n\n");
             out.push_str(&ui::heading("子命令"));
             out.push('\n');
-            out.push_str(&line_cmd("pliers dict [list] [--json]", "列出全部官方词包与本地自定义词包状态"));
-            out.push_str(&line_cmd("pliers dict install [包名...]", "下载安装词包并启用（支持 all / cn / en / --offline / --force）"));
-            out.push_str(&line_cmd("pliers dict enable <包名...>", "启用已安装的本地词包并热重载"));
-            out.push_str(&line_cmd("pliers dict disable <包名...>", "停用词包（保留本地文件）并热重载"));
-            out.push_str(&line_cmd("pliers dict remove <包名...> [-y]", "删除本地词包文件并从启用列表移除"));
+            out.push_str(&line_cmd("pliers dict", "终端下打开交互式词包管理菜单（管道/脚本下打印列表）"));
+            out.push_str(&line_cmd("pliers dict manage", "一键勾选全部词包（未装自动下载，已装直接开启/关闭）"));
+            out.push_str(&line_cmd("pliers dict list [--json]", "列出全部官方词包与本地自定义词包状态"));
+            out.push_str(&line_cmd("pliers dict install [包名...]", "下载安装词包并启用（省包名进入交互多选；支持 all / cn / en）"));
+            out.push_str(&line_cmd("pliers dict enable [包名...]", "启用已安装的本地词包并热重载（省包名进入交互多选）"));
+            out.push_str(&line_cmd("pliers dict disable [包名...]", "停用词包（保留本地文件）并热重载（省包名进入交互多选）"));
+            out.push_str(&line_cmd("pliers dict remove [包名...] [-y]", "删除本地词包文件并移出启用列表（省包名进入交互多选）"));
             out.push_str(&line_cmd("pliers dict import <文件> -k <类型>", "导入自定义词包（--kind pinyin|english --name <包名>）"));
             out.push_str(&line_cmd("pliers dict update [包名...|all]", "更新已安装的官方词包"));
             out.push_str(&line_cmd("pliers dict dir", "打印本地词包目录路径"));
             out.push('\n');
             out.push_str(&ui::heading("官方词包"));
             out.push('\n');
-            out.push_str("  中文：cn-base | cn-ext | cn-tencent | cn-others | cn-wanxiang（万象）| cn-ice（雾凇）| cn-zhwiki（维基）\n");
-            out.push_str("  英文：en-os（系统/硬件）| en-dev（编程/运维）| en-ai（AI/平台）| en-acronyms（缩写）\n");
+            out.push_str("  中文主词库（建议三选一）：cn-wanxiang（万象）| cn-ice（雾凇）| cn-base（白霜基础）\n");
+            out.push_str("  中文扩展包（按需叠加）：cn-zhwiki（维基百科）| cn-ext | cn-tencent | cn-others\n");
+            out.push_str("  英文词包（可全开）：en-os（系统/硬件）| en-dev（编程/运维）| en-ai（AI/平台）| en-acronyms（缩写）\n");
         }
         "completions" => {
             out.push_str(&format!(

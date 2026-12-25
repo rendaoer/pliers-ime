@@ -66,15 +66,30 @@ impl PackKind {
     }
 }
 
+/// 官方词包的上游构建来源（当 Release 预构建包尚未发布或不可达时用于本地自动构建兜底）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PackSource {
+    /// 白霜拼音 rime-frost（GPL-3.0，`cn_dicts/<file>.dict.yaml`）
+    RimeFrost,
+    /// 雾凇拼音 iDvel/rime-ice（GPL-3.0，`cn_dicts/<file>.dict.yaml`）
+    RimeIce,
+    /// 万象拼音 amzxyz/rime_wanxiang（CC-BY-4.0，`dicts/<file>.dict.yaml`，带声调/辅助码）
+    RimeWanxiang,
+    /// 中文维基百科 felixonmars/fcitx5-pinyin-zhwiki Release（CC-BY-SA，`zhwiki-*.dict.yaml`）
+    ZhwikiRelease,
+    /// 内置英文分类词包（MIT OR Apache-2.0）
+    EnglishBuiltin,
+}
+
 /// 官方分类词包元数据
 #[derive(Debug, Clone, Copy)]
 pub struct PackSpec {
-    /// 唯一包名（如 `cn-base`、`en-os`）
+    /// 唯一包名（如 `cn-base`、`cn-wanxiang`、`cn-ice`、`cn-zhwiki`、`en-os`）
     pub id: &'static str,
     pub kind: PackKind,
     /// 简短中文标题
     pub title: &'static str,
-    /// 详细说明
+    /// 详细说明（含来源与许可）
     pub desc: &'static str,
     /// 大致体积提示（供 `pliers init` / `pliers dict list` 展示）
     pub size_hint: &'static str,
@@ -82,7 +97,9 @@ pub struct PackSpec {
     pub default_selected: bool,
     /// GitHub Release 资产文件名（位于 `releases/latest/download/<asset>`）
     pub release_asset: &'static str,
-    /// 对应的 rime-frost 语料文件名列表（在线构建中文包兜底用）
+    /// 上游来源类型
+    pub source: PackSource,
+    /// 对应的上游语料文件名列表（在线构建中文包兜底用）
     pub rime_files: &'static [&'static str],
     /// 内置兜底文本（仅英文分类词包提供，离线零依赖安装）
     pub builtin_text: Option<&'static str>,
@@ -97,50 +114,90 @@ const BUILTIN_EN_ACRONYMS: &str = include_str!("../data/packs/english/en-acronym
 pub const RELEASE_BASE: &str =
     "https://github.com/rendaoer/pliers-ime/releases/latest/download";
 
-/// 官方分类词包注册表（中文 4 包 + 英文 4 包）
+/// 官方分类词包注册表（中文 7 包 + 英文 4 包）
 pub const CATALOG: &[PackSpec] = &[
     PackSpec {
         id: "cn-base",
         kind: PackKind::Pinyin,
-        title: "中文基础词库",
-        desc: "常用单字（8105/41448）+ 基础词汇，轻量核心必装",
+        title: "中文基础词库（白霜）",
+        desc: "白霜 rime-frost 常用单字（8105/41448）+ 基础词，轻量核心必装（GPL-3.0）",
         size_hint: "约 3 MB",
         default_selected: true,
         release_asset: "pinyin-base.db.zst",
+        source: PackSource::RimeFrost,
         rime_files: &["8105", "41448", "base"],
         builtin_text: None,
     },
     PackSpec {
         id: "cn-ext",
         kind: PackKind::Pinyin,
-        title: "中文扩展词库",
-        desc: "成语、网络热词、常见专业词汇",
+        title: "中文扩展词库（白霜）",
+        desc: "白霜 rime-frost 成语、网络热词与常见专业词汇（GPL-3.0）",
         size_hint: "约 4 MB",
         default_selected: true,
         release_asset: "pinyin-ext.db.zst",
+        source: PackSource::RimeFrost,
         rime_files: &["ext"],
         builtin_text: None,
     },
     PackSpec {
         id: "cn-tencent",
         kind: PackKind::Pinyin,
-        title: "中文腾讯大词库",
-        desc: "海量现代词条、长词、人名地名（体积较大）",
+        title: "中文腾讯大词库（白霜）",
+        desc: "海量现代词条、长词、人名地名（体积较大，GPL-3.0）",
         size_hint: "约 20 MB",
         default_selected: false,
         release_asset: "pinyin-tencent.db.zst",
+        source: PackSource::RimeFrost,
         rime_files: &["tencent"],
         builtin_text: None,
     },
     PackSpec {
         id: "cn-others",
         kind: PackKind::Pinyin,
-        title: "中文补充词库",
-        desc: "生僻多音、古文与补充杂项词条",
+        title: "中文补充词库（白霜）",
+        desc: "生僻多音、古文与补充杂项词条（GPL-3.0）",
         size_hint: "约 1 MB",
         default_selected: false,
         release_asset: "pinyin-others.db.zst",
+        source: PackSource::RimeFrost,
         rime_files: &["others"],
+        builtin_text: None,
+    },
+    PackSpec {
+        id: "cn-wanxiang",
+        kind: PackKind::Pinyin,
+        title: "万象现代词库（rime_wanxiang）",
+        desc: "万象拼音新一代现代词库（单字/基础/多音/地名/名人，CC-BY-4.0）",
+        size_hint: "约 8 MB",
+        default_selected: false,
+        release_asset: "pinyin-wanxiang.db.zst",
+        source: PackSource::RimeWanxiang,
+        rime_files: &["zi", "jichu", "duoyin", "diming", "mingren"],
+        builtin_text: None,
+    },
+    PackSpec {
+        id: "cn-ice",
+        kind: PackKind::Pinyin,
+        title: "雾凇纯净词库（rime-ice）",
+        desc: "雾凇拼音基础+扩展词库，收词克制、极少生僻脏词（GPL-3.0）",
+        size_hint: "约 6 MB",
+        default_selected: false,
+        release_asset: "pinyin-ice.db.zst",
+        source: PackSource::RimeIce,
+        rime_files: &["8105", "41448", "base", "ext"],
+        builtin_text: None,
+    },
+    PackSpec {
+        id: "cn-zhwiki",
+        kind: PackKind::Pinyin,
+        title: "中文维基百科词库（zhwiki）",
+        desc: "维基百科科技、历史、地理与专有名词扩展（CC-BY-SA）",
+        size_hint: "约 12 MB",
+        default_selected: false,
+        release_asset: "pinyin-zhwiki.db.zst",
+        source: PackSource::ZhwikiRelease,
+        rime_files: &["zhwiki"],
         builtin_text: None,
     },
     PackSpec {
@@ -151,6 +208,7 @@ pub const CATALOG: &[PackSpec] = &[
         size_hint: "约 1 KB",
         default_selected: true,
         release_asset: "en-os.txt",
+        source: PackSource::EnglishBuiltin,
         rime_files: &[],
         builtin_text: Some(BUILTIN_EN_OS),
     },
@@ -162,6 +220,7 @@ pub const CATALOG: &[PackSpec] = &[
         size_hint: "约 5 KB",
         default_selected: true,
         release_asset: "en-dev.txt",
+        source: PackSource::EnglishBuiltin,
         rime_files: &[],
         builtin_text: Some(BUILTIN_EN_DEV),
     },
@@ -173,6 +232,7 @@ pub const CATALOG: &[PackSpec] = &[
         size_hint: "约 1 KB",
         default_selected: true,
         release_asset: "en-ai.txt",
+        source: PackSource::EnglishBuiltin,
         rime_files: &[],
         builtin_text: Some(BUILTIN_EN_AI),
     },
@@ -184,6 +244,7 @@ pub const CATALOG: &[PackSpec] = &[
         size_hint: "约 1 KB",
         default_selected: true,
         release_asset: "en-acronyms.txt",
+        source: PackSource::EnglishBuiltin,
         rime_files: &[],
         builtin_text: Some(BUILTIN_EN_ACRONYMS),
     },
@@ -341,7 +402,46 @@ pub fn import_english_pack(packs_dir: &Path, id: &str, source: &Path) -> Result<
     Ok((dest, words.len()))
 }
 
-/// 导入本地自定义中文拼音词包（支持 Rime `.dict.yaml` 或 `词<TAB>拼音[<TAB>权重]` 纯文本），
+/// 归一化一条 Rime 拼音码（空格分隔）：
+///
+/// * 支持标准 ASCII 拼音（`ni hao`）以及带声调/辅助码的万象拼音（`tiáo lái;xx` → `tiao lai`、`lǚ` → `lv`）；
+/// * 拒绝大写英文编码（如 `zhwiki` 里的 `A D N A`）与超过 6 字母的脏音节。
+pub fn normalize_pinyin_code(raw: &str) -> Option<String> {
+    let mut tokens = Vec::new();
+    for part in raw.split_whitespace() {
+        let base = part.split(';').next().unwrap_or("");
+        if base.is_empty() {
+            return None;
+        }
+        let mut syl = String::with_capacity(base.len());
+        for ch in base.chars() {
+            let mapped = match ch {
+                'a'..='z' => ch,
+                'ā' | 'á' | 'ǎ' | 'à' => 'a',
+                'ē' | 'é' | 'ě' | 'è' | 'ê' => 'e',
+                'ī' | 'í' | 'ǐ' | 'ì' => 'i',
+                'ō' | 'ó' | 'ǒ' | 'ò' => 'o',
+                'ū' | 'ú' | 'ǔ' | 'ù' => 'u',
+                'ǖ' | 'ǘ' | 'ǚ' | 'ǜ' | 'ü' => 'v',
+                'ń' | 'ň' | 'ǹ' => 'n',
+                'ḿ' => 'm',
+                _ => return None,
+            };
+            syl.push(mapped);
+        }
+        // j/q/x/y 后的 ü 统一写成 u（如 lǚ 保留 lv，但 qǖ → qu、jüé → jue）
+        if matches!(syl.as_bytes().first(), Some(b'j' | b'q' | b'x' | b'y')) && syl.contains('v') {
+            syl = syl.replace('v', "u");
+        }
+        if syl.is_empty() || syl.len() > 6 {
+            return None;
+        }
+        tokens.push(syl);
+    }
+    (!tokens.is_empty()).then(|| tokens.join(" "))
+}
+
+/// 导入本地自定义中文拼音词包（支持标准 Rime `.dict.yaml`、万象带声调 `.dict.yaml` 或 `词<TAB>拼音[<TAB>权重]` 纯文本），
 /// 直接编译为标准自包含 SQLite 词包文件 `packs/pinyin/<id>.db`。
 pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Result<(PathBuf, usize)> {
     validate_id(id)?;
@@ -350,6 +450,7 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
         .split_whitespace()
         .map(str::to_string)
         .collect();
+    let mut max_raw_weight = 0i64;
 
     for source in sources {
         let raw = std::fs::read_to_string(source)
@@ -377,27 +478,24 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
             let Some(code_raw) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let code_tokens: Vec<String> = code_raw
-                .split_whitespace()
-                .map(|s| s.to_ascii_lowercase())
-                .filter(|s| !s.is_empty())
-                .collect();
-            if code_tokens.is_empty()
-                || !code_tokens
-                    .iter()
-                    .all(|tok| tok.bytes().all(|b| b.is_ascii_lowercase()))
-            {
+            let Some(code) = normalize_pinyin_code(code_raw) else {
                 continue;
+            };
+            for tok in code.split(' ') {
+                if ["natural", "flypy", "mspy"]
+                    .iter()
+                    .all(|n| crate::Layout::preset(n).is_some_and(|l| l.encode(tok).is_some()))
+                {
+                    syllables.insert(tok.to_string());
+                }
             }
-            for tok in &code_tokens {
-                syllables.insert(tok.clone());
-            }
-            let code = code_tokens.join(" ");
-            let weight = parts
-                .next()
-                .and_then(|s| s.trim().parse::<i64>().ok())
-                .unwrap_or(1000)
-                .clamp(1, 80_000_000);
+            let weight = match parts.next().and_then(|s| s.trim().parse::<i64>().ok()) {
+                Some(w) if w > 0 => {
+                    max_raw_weight = max_raw_weight.max(w);
+                    w
+                }
+                _ => 500, // 无权重百科词表（如 zhwiki）给温和默认权重，不压过核心日常词
+            };
             entries.push((code, text.to_string(), weight));
         }
     }
@@ -405,6 +503,14 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
     if entries.is_empty() {
         return Err("没有解析到任何合法拼音词条（格式应为 `词<TAB>拼音[<TAB>权重]` 或 Rime `.dict.yaml`）".into());
     }
+
+    // 仅在最大原始权重超过 8000 万上限时等比下调，避免把扩展词包（如 cn-ext）或小型自定义词表
+    // 错误放大到 8000 万而压垮基础单字与常用词权重
+    let scale = if max_raw_weight > 80_000_000 {
+        80_000_000.0 / (max_raw_weight as f64)
+    } else {
+        1.0
+    };
 
     let dest = pack_path(packs_dir, PackKind::Pinyin, id);
     if let Some(parent) = dest.parent() {
@@ -422,8 +528,9 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
             "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', ?1, ?2, ?3)
              ON CONFLICT(scheme, code, text) DO UPDATE SET weight = MAX(weight, excluded.weight)",
         )?;
-        for (code, text, weight) in &entries {
-            stmt.execute(rusqlite::params![code, text, weight])?;
+        for (code, text, raw_w) in &entries {
+            let scaled = (((*raw_w as f64) * scale).round() as i64).clamp(1, 80_000_000);
+            stmt.execute(rusqlite::params![code, text, scaled])?;
         }
     }
     {
@@ -432,9 +539,15 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
             stmt.execute(rusqlite::params![syl])?;
         }
     }
+    let count: i64 = conn.query_row("SELECT count(*) FROM word", (), |r| r.get(0))?;
+    let singles: i64 = conn.query_row(
+        "SELECT count(*) FROM word WHERE length(text) = 1",
+        (),
+        |r| r.get(0),
+    )?;
     conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES ('pack', ?1)",
-        rusqlite::params![id],
+        "INSERT OR REPLACE INTO meta (key, value) VALUES ('pack', ?1), ('words', ?2), ('singles', ?3)",
+        rusqlite::params![id, count.to_string(), singles.to_string()],
     )?;
     conn.execute("COMMIT", ())?;
     {
@@ -442,7 +555,6 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
         let mut rows = stmt.query(())?;
         while rows.next()?.is_some() {}
     }
-    let count: i64 = conn.query_row("SELECT count(*) FROM word", (), |r| r.get(0))?;
     Ok((dest, count.max(0) as usize))
 }
 
@@ -511,5 +623,21 @@ mod tests {
         assert!(validate_id("../evil").is_err());
         assert!(validate_id("BadCase").is_err());
         assert!(validate_id("").is_err());
+    }
+
+    #[test]
+    fn 支持万象带声调与辅助码拼音归一化并过滤英文大写码() {
+        assert_eq!(
+            normalize_pinyin_code("tiáo lái tiáo qù").as_deref(),
+            Some("tiao lai tiao qu")
+        );
+        assert_eq!(
+            normalize_pinyin_code("lǚ;ab xíng;cd").as_deref(),
+            Some("lv xing")
+        );
+        assert_eq!(normalize_pinyin_code("qǖ yù").as_deref(), Some("qu yu"));
+        // zhwiki 中的英文大写条目标记（如 A D N A）应跳过，不误当拼音
+        assert_eq!(normalize_pinyin_code("A D N A"), None);
+        assert_eq!(normalize_pinyin_code("junding"), None);
     }
 }

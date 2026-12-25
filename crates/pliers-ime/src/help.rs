@@ -333,7 +333,7 @@ pub fn subcommand(cmd: &str) -> String {
             out.push('\n');
             out.push_str(&ui::heading("官方词包"));
             out.push('\n');
-            out.push_str("  中文：cn-base（基础）| cn-ext（扩展）| cn-tencent（腾讯大库）| cn-others（补充）\n");
+            out.push_str("  中文：cn-base | cn-ext | cn-tencent | cn-others | cn-wanxiang（万象）| cn-ice（雾凇）| cn-zhwiki（维基）\n");
             out.push_str("  英文：en-os（系统/硬件）| en-dev（编程/运维）| en-ai（AI/平台）| en-acronyms（缩写）\n");
         }
         "completions" => {

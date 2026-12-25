@@ -473,16 +473,16 @@ fn rime_lines(path: &Path) -> Result<impl Iterator<Item = RimeRow>, Box<dyn std:
         if code.is_empty() {
             return skip("第二列（拼音码）是空的");
         }
-        if !is_pinyin_code(code) {
-            return skip("第二列不像拼音码（要空格分开的小写音节，比如 `ni hao`）");
-        }
+        let Some(code) = pliers_engine::packs::normalize_pinyin_code(code) else {
+            return skip("第二列不像拼音码（要空格分开的小写音节，比如 `ni hao` 或带声调 `nǐ hǎo`）");
+        };
         let weight: i64 = parts
             .next()
             .and_then(|w| w.trim().parse().ok())
             .unwrap_or(1);
         Some(Ok(ParsedLine::Row {
             text: text.to_string(),
-            code: code.to_string(),
+            code,
             weight,
         }))
     });
@@ -495,9 +495,11 @@ fn rime_lines(path: &Path) -> Result<impl Iterator<Item = RimeRow>, Box<dyn std:
 /// （本该是 `jun ding`）。这种"音节"进了音节表会把双拼的键位校验带沟里 ——
 /// 它去掉声母算出 `unding` 这么个不存在的韵母，于是报
 /// 「这套双拼键位缺韵母：unding」，输入法直接起不来
+#[cfg(test)]
 const MAX_SYLLABLE_LEN: usize = 6;
 
 /// 是不是"纯拼音码"：小写字母 + 空格分隔的音节，每个音节不超过 [`MAX_SYLLABLE_LEN`]
+#[cfg(test)]
 fn is_pinyin_code(code: &str) -> bool {
     !code.is_empty()
         && !code.starts_with(' ')

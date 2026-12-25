@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 
 use pliers_engine::Config;
 use pliers_engine::packs::{
-    CATALOG, PackKind, PackSpec, active_pack_paths, count_entries, find_spec,
+    CATALOG, PackKind, PackSource, PackSpec, active_pack_paths, count_entries, find_spec,
     import_english_pack, import_pinyin_pack, install_builtin_english_pack, installed_packs,
     pack_path, release_url, validate_id,
 };
@@ -24,10 +24,21 @@ use crate::{client, english, fetch, help, pick, ui, wizard};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-const CORPUS_MIRRORS: &[&str] = &[
+const FROST_MIRRORS: &[&str] = &[
     "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts",
     "https://cdn.jsdelivr.net/gh/gaboolic/rime-frost@master/cn_dicts",
 ];
+const ICE_MIRRORS: &[&str] = &[
+    "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts",
+    "https://cdn.jsdelivr.net/gh/iDvel/rime-ice@main/cn_dicts",
+];
+const WANXIANG_MIRRORS: &[&str] = &[
+    "https://raw.githubusercontent.com/amzxyz/rime_wanxiang/wanxiang/dicts",
+    "https://gh-proxy.com/https://raw.githubusercontent.com/amzxyz/rime_wanxiang/wanxiang/dicts",
+    "https://ghproxy.net/https://raw.githubusercontent.com/amzxyz/rime_wanxiang/wanxiang/dicts",
+];
+const ZHWIKI_API_URL: &str =
+    "https://api.github.com/repos/felixonmars/fcitx5-pinyin-zhwiki/releases/latest";
 
 pub fn command(args: &[String]) -> Result<()> {
     match args.first().map(String::as_str) {
@@ -532,32 +543,57 @@ fn build_pinyin_pack_from_rime(packs_dir: &Path, spec: &PackSpec) -> Result<()> 
     std::fs::create_dir_all(&tmp_dir)?;
 
     let mut sources = Vec::new();
-    for file in spec.rime_files {
-        let dest = tmp_dir.join(format!("{file}.dict.yaml"));
-        let mut last_err = String::new();
-        let mut ok = false;
-        for base in CORPUS_MIRRORS {
-            let url = format!("{base}/{file}.dict.yaml");
-            match pliers_engine::fetch::install(&url, &dest) {
-                Ok(()) => {
-                    ok = true;
-                    break;
+    match spec.source {
+        PackSource::RimeFrost | PackSource::RimeIce | PackSource::RimeWanxiang => {
+            let mirrors = match spec.source {
+                PackSource::RimeFrost => FROST_MIRRORS,
+                PackSource::RimeIce => ICE_MIRRORS,
+                PackSource::RimeWanxiang => WANXIANG_MIRRORS,
+                _ => unreachable!(),
+            };
+            for file in spec.rime_files {
+                let dest = tmp_dir.join(format!("{file}.dict.yaml"));
+                let mut last_err = String::new();
+                let mut ok = false;
+                for base in mirrors {
+                    let url = format!("{base}/{file}.dict.yaml");
+                    match pliers_engine::fetch::install(&url, &dest) {
+                        Ok(()) => {
+                            ok = true;
+                            break;
+                        }
+                        Err(e) => last_err = e,
+                    }
                 }
-                Err(e) => last_err = e,
+                if !ok {
+                    let _ = std::fs::remove_dir_all(&tmp_dir);
+                    return Err(format!("拉取语料 {file}.dict.yaml 失败：{last_err}").into());
+                }
+                sources.push(dest);
             }
         }
-        if !ok {
-            let _ = std::fs::remove_dir_all(&tmp_dir);
-            return Err(format!("拉取语料 {file}.dict.yaml 失败：{last_err}").into());
+        PackSource::ZhwikiRelease => {
+            let url = resolve_zhwiki_yaml_url().inspect_err(|_| {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+            })?;
+            let dest = tmp_dir.join("zhwiki.dict.yaml");
+            fetch::download_url(&url, &dest, None, None).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&tmp_dir);
+                format!("下载 zhwiki 词表失败：{e}")
+            })?;
+            sources.push(dest);
         }
-        sources.push(dest);
+        PackSource::EnglishBuiltin => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err("英文词包不走中文构建流程".into());
+        }
     }
 
     let res = import_pinyin_pack(packs_dir, spec.id, &sources);
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let (dest, cnt) = res?;
     println!(
-        "{} {}（{}）已由 rime-frost 本地构建完成（{} 词）→ {}",
+        "{} {}（{}）已由上游语料本地构建完成（{} 词）→ {}",
         ui::good("✓"),
         spec.id,
         spec.title,
@@ -565,6 +601,27 @@ fn build_pinyin_pack_from_rime(packs_dir: &Path, spec: &PackSpec) -> Result<()> 
         dest.display()
     );
     Ok(())
+}
+
+/// 从 `felixonmars/fcitx5-pinyin-zhwiki` 最新 Release 元数据中解析 `zhwiki-*.dict.yaml` 下载地址
+fn resolve_zhwiki_yaml_url() -> Result<String> {
+    let out = std::process::Command::new("curl")
+        .args(["-fsSL", "--max-time", "15", ZHWIKI_API_URL])
+        .output()
+        .map_err(|e| format!("无法调用 curl 查询 zhwiki Release：{e}"))?;
+    if !out.status.success() {
+        return Err("查询 felixonmars/fcitx5-pinyin-zhwiki 最新 Release 失败".into());
+    }
+    let body = String::from_utf8_lossy(&out.stdout);
+    for token in body.split('"') {
+        if token.starts_with("https://")
+            && token.contains("/zhwiki-")
+            && token.ends_with(".dict.yaml")
+        {
+            return Ok(token.to_string());
+        }
+    }
+    Err("在 zhwiki 最新 Release 中未找到 zhwiki-*.dict.yaml 资产".into())
 }
 
 fn find_installed_kind(packs_dir: &Path, id: &str) -> Result<PackKind> {

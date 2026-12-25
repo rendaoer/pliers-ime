@@ -32,6 +32,7 @@ pliers init            # 终端里运行交互向导；脚本里或加 -y/--yes 
 | 哪个旧更新哪个 | `pliers update [pinyin\|english\|all]`（先比 Release 上的 sha256，一样就跳过） |
 | 自己下语料、自己构建拼音词库 | `pliers build pinyin [--refresh]` |
 | 用自己的码表建五笔库 | `pliers build wubi <码表.txt>` |
+| 管理本地分类词包（中/英） | `pliers dict list\|install\|remove\|enable\|disable\|import` |
 | 看现在用的是哪个库、多少词、什么来源 | `pliers status pinyin`（不给种类 = 连实例和别的库一起看） |
 | 拿到某个库的路径（脚本用） | `pliers path pinyin` / `pliers path wubi` |
 | 手动下载一份放进去 | 放到 `pliers path pinyin` 打印的那个路径 |
@@ -381,17 +382,54 @@ pliers lookup nihao --json               # JSON 输出（方便脚本/Nushell �
 
 加词、改权重之后用它看效果最快。`-c / --config 别的.toml` 可以换一套方案/词库试试。
 
+## 分类词包与多源官方语料（`pliers dict`）
+
+除了单文件主库 `pinyin.db` / `english.db`，`pliers` 还支持把词库拆成独立文件存放于
+`~/.local/share/pliers/packs/{pinyin,english}/`，按需下载、启停或导入本地词表：
+
+```bash
+pliers dict list                         # 查看内置/官方词包清单与本地安装、启用状态
+pliers dict install cn-wanxiang          # 安装万象拼音词库（含单字/基础/地名/名人）
+pliers dict install cn-ice               # 安装雾凇拼音词库（8105/41448/base/ext）
+pliers dict install cn-zhwiki            # 安装中文维基百科词库（百科/科技/专有名词）
+pliers dict install en-os en-dev en-ai   # 安装系统/开发/AI 英文词包
+pliers dict disable cn-tencent           # 停用某个词包（保留文件，不参与查词）
+pliers dict enable cn-tencent            # 重新启用
+pliers dict remove cn-zhwiki             # 删除本地词包文件
+pliers dict import my-terms ./my.dict.yaml --kind pinyin   # 导入自定义 Rime（含万象带声调）词表
+pliers dict import my-en ./words.txt --kind english        # 导入自定义英文词表
+```
+
+`pliers init` 在交互向导中也会支持多选要下载安装的分类词包。官方词包清单：
+
+| 词包 ID | 类型 | 上游语料 | 许可 | 说明 |
+| --- | --- | --- | --- | --- |
+| `cn-base` | 中文 | [rime-frost](https://github.com/gaboolic/rime-frost)（`8105/41448/base`） | GPL-3.0 | 白霜核心单字与常用词 |
+| `cn-ext` | 中文 | [rime-frost](https://github.com/gaboolic/rime-frost)（`ext`） | GPL-3.0 | 白霜扩展常用词 |
+| `cn-tencent` | 中文 | [rime-frost](https://github.com/gaboolic/rime-frost)（`tencent`） | GPL-3.0 | 腾讯大规模语料词包 |
+| `cn-others` | 中文 | [rime-frost](https://github.com/gaboolic/rime-frost)（`others`） | GPL-3.0 | 口语读音与容错词 |
+| `cn-wanxiang` | 中文 | [rime_wanxiang](https://github.com/amzxyz/rime_wanxiang) | CC-BY-4.0 | 万象拼音（更现代的词频与多音字调优，支持带声调/辅助码 Rime 格式） |
+| `cn-ice` | 中文 | [rime-ice](https://github.com/iDvel/rime-ice) | GPL-3.0 | 雾凇拼音（纯净高频词表，社区维护最活跃） |
+| `cn-zhwiki` | 中文 | [fcitx5-pinyin-zhwiki](https://github.com/felixonmars/fcitx5-pinyin-zhwiki) | CC-BY-SA | 中文维基百科全量专有名词（技术/影视/地名/人名） |
+| `en-os` | 英文 | 内置维护 | MIT / Apache-2.0 | 系统与平台专有名词（Linux / NixOS / iOS / macOS / Wayland…） |
+| `en-dev` | 英文 | 内置维护 | MIT / Apache-2.0 | 编程与开发工具词（Rust / TypeScript / Docker / Kubernetes…） |
+| `en-ai` | 英文 | 内置维护 | MIT / Apache-2.0 | AI 与大模型术语（Claude / Gemini / LLM / RAG / PyTorch…） |
+| `en-acronyms` | 英文 | 内置维护 | MIT / Apache-2.0 | 常用技术缩写（API / HTTP / JSON / SSH / SQL…） |
+
+> 提示：`pliers-dict --rime` 与 `pliers dict import --kind pinyin` 均原生支持标准 ASCII Rime 词表与万象带声调/辅助码格式（如 `tiáo lái;xx` 会自动归一化为 `tiao lai`，`lǚ` → `lv`，`j/q/x/y` 后的 `ü` → `u`）。
+
 ## 许可
 
-**发布的词库资产（`pinyin.db.zst`）按 GPL-3.0 分发** —— 它是
-[rime-frost](https://github.com/gaboolic/rime-frost)（GPL-3.0）那份语料的衍生作品。
-上游仓库和构建脚本（`.github/workflows/dict.yml`）都是公开的，符合 GPL 对"随附相应源码"的要求。
-`pliers` 自己的代码不受影响。
+**发布的中文词库资产**随上游语料各自授权：
+
+* `pinyin.db.zst`、`pinyin-{base,ext,tencent,others}.db.zst`（[rime-frost](https://github.com/gaboolic/rime-frost)）及 `pinyin-ice.db.zst`（[rime-ice](https://github.com/iDvel/rime-ice)）：按 **GPL-3.0** 分发；
+* `pinyin-wanxiang.db.zst`（[rime_wanxiang](https://github.com/amzxyz/rime_wanxiang)）：按 **CC-BY-4.0** 分发；
+* `pinyin-zhwiki.db.zst`（[fcitx5-pinyin-zhwiki](https://github.com/felixonmars/fcitx5-pinyin-zhwiki)）：按 **CC-BY-SA** 分发。
+
+上游仓库和构建脚本（`.github/workflows/dict.yml`）都是公开的，符合各上游许可对署名与相应源码的要求。
+`pliers` 自己的代码（MIT / Apache-2.0）不受影响。
 
 不想碰这个许可就用 `pliers build pinyin` 自己从上游构建 —— 那只是下载语料，不涉及再分发。
 
-**英文词表数据**（`crates/pliers-engine/data/english.txt` 以及发布的 `english.db.zst`）按
-**CC-BY-SA-4.0** 分发 —— 词频来自 [FrequencyWords](https://github.com/hermitdave/FrequencyWords)
-的 `en_50k`（OpenSubtitles2018 词频）；里面掺的开发常用词（`tools/english-extra.txt`）是本项目
-自己写的，跟代码同许可。出处和重新生成的步骤见
+**英文词表数据**（`crates/pliers-engine/data/english.txt` 以及发布的 `english.db.zst`）的出处、许可与重新生成步骤见
 [`crates/pliers-engine/data/README.md`](../crates/pliers-engine/data/README.md)。

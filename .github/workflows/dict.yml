@@ -79,6 +79,28 @@ jobs:
           cargo run --release -p pliers-dict -- --rime corpus-tencent --out pinyin-tencent.db
           cargo run --release -p pliers-dict -- --rime corpus-others --out pinyin-others.db
 
+          # 万象现代词库（amzxyz/rime_wanxiang，CC-BY-4.0）
+          mkdir -p corpus-wanxiang
+          for f in zi jichu duoyin diming mingren; do
+            curl -fsSL -o "corpus-wanxiang/$f.dict.yaml" \
+              "https://raw.githubusercontent.com/amzxyz/rime_wanxiang/wanxiang/dicts/$f.dict.yaml"
+          done
+          cargo run --release -p pliers-dict -- --rime corpus-wanxiang --out pinyin-wanxiang.db
+
+          # 雾凇纯净词库（iDvel/rime-ice，GPL-3.0）
+          mkdir -p corpus-ice
+          for f in 8105 41448 base ext; do
+            curl -fsSL -o "corpus-ice/$f.dict.yaml" \
+              "https://raw.githubusercontent.com/iDvel/rime-ice/main/cn_dicts/$f.dict.yaml"
+          done
+          cargo run --release -p pliers-dict -- --rime corpus-ice --out pinyin-ice.db
+
+          # 中文维基百科词库（felixonmars/fcitx5-pinyin-zhwiki，CC-BY-SA）
+          mkdir -p corpus-zhwiki
+          ZHWIKI_URL="$(curl -fsSL -H "Authorization: Bearer ${{ github.token }}" https://api.github.com/repos/felixonmars/fcitx5-pinyin-zhwiki/releases/latest | jq -r '.assets[] | select(.name | test("^zhwiki-.*\\.dict\\.yaml$")) | .browser_download_url' | head -n1)"
+          curl -fsSL -o corpus-zhwiki/zhwiki.dict.yaml "$ZHWIKI_URL"
+          cargo run --release -p pliers-dict -- --rime corpus-zhwiki --out pinyin-zhwiki.db
+
       # 英文词表：上游 en_50k（OpenSubtitles 词频）+ 我们自己那份开发词表，
       # 由 tools/build_english_list.py 合成，再用 pliers-dict 导成 english.db。
       # 跟拼音词库分开打包，可以单独更新
@@ -124,7 +146,7 @@ jobs:
             exit 1
           fi
           rm -f pinyin.db-wal pinyin.db-shm english.db-wal english.db-shm
-          for db in pinyin.db pinyin-base.db pinyin-ext.db pinyin-tencent.db pinyin-others.db english.db; do
+          for db in pinyin.db pinyin-base.db pinyin-ext.db pinyin-tencent.db pinyin-others.db pinyin-wanxiang.db pinyin-ice.db pinyin-zhwiki.db english.db; do
             sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);"
             rm -f "${db}-wal" "${db}-shm"
             zstd -19 -T0 "$db" -o "${db}.zst"
@@ -197,6 +219,12 @@ jobs:
             pinyin-tencent.db.zst.sha256
             pinyin-others.db.zst
             pinyin-others.db.zst.sha256
+            pinyin-wanxiang.db.zst
+            pinyin-wanxiang.db.zst.sha256
+            pinyin-ice.db.zst
+            pinyin-ice.db.zst.sha256
+            pinyin-zhwiki.db.zst
+            pinyin-zhwiki.db.zst.sha256
             english.db.zst
             english.db.zst.sha256
             en-os.txt

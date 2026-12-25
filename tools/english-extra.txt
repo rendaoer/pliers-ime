@@ -1,19 +1,37 @@
-# 英文候选的"开发常用词"补充表（一行一个词或一串词，# 开头是注释）。
+# 英文候选的"开发与科技常用词"补充表（一行一个词或一串词，# 开头是注释）。
 #
 # 为什么需要它：内置的通用词频表来自影视字幕（OpenSubtitles），口语词排得很前，
-# 而 `config`、`stdout`、`iterator`、`kubernetes` 这些要么根本没有、要么排到两万名开外。
-# 这份表里的词会被插到通用表最常用的 1000 个词之后、其余词之前 ——
-# 也就是"日常英语里最常用的一千个词照样赢，剩下的位置让给开发词"。
+# 而 `Linux`、`iOS`、`macOS`、`NixOS`、`config`、`stdout`、`kubernetes` 这些要么根本没有、
+# 要么排到两万名开外。这份表里的词会被插到通用表最常用的 1000 个词之后、其余词之前 ——
+# 也就是"日常英语里最常用的一千个词照样赢，剩下的位置让给开发/科技高频词"。
+#
+# 支持保留专有名词与品牌的规范大小写（如 `iOS`、`macOS`、`Linux`、`NixOS`、`GitHub`、
+# `TypeScript`、`ChatGPT`、`iPhone`）：输入全小写前缀（如 `ios`、`linu`）也能自动给出规范大小写。
 #
 # 排序**有意义**：同一个前缀下先写的先出（敲 `imp` 先出 import 还是 image，
 # 就看谁写在前面）。所以按"敲这个前缀时最可能想要哪个词"来排，别按字母表排。
 #
 # 这个文件是本项目自己写的（MIT OR Apache-2.0），不涉及第三方词表版权。
-# 想加自己的词**不用改这里** —— 在配置里写 [english] path = "~/..../words.txt"，
+# 想加自己的词**不用改这里** —— 在配置里写 [english] extra = "~/..../words.txt"，
 # 那份词表会排在所有内置词前面。见 docs/config.md。
 
+# ---- 操作系统 / 桌面 / 硬件 ----
+Linux macOS iOS iPadOS watchOS visionOS Windows Android HarmonyOS NixOS
+Ubuntu Debian Fedora Arch Gentoo Alpine Manjaro openSUSE FreeBSD OpenBSD
+Wayland Xorg XWayland Hyprland Sway Niri GNOME KDE Plasma
+iPhone iPad MacBook iMac AirPods Apple Intel AMD NVIDIA ARM RISCV
+WiFi Bluetooth NVMe SSD HDMI USB OLED HiDPI Thunderbolt MagSafe
+
+# ---- AI / 科技产品 / 常用平台 ----
+OpenAI ChatGPT Claude Anthropic Gemini DeepMind Google Microsoft Meta Amazon
+GitHub GitLab Bitbucket Cloudflare Vercel Netlify Supabase Firebase Stripe
+Notion Linear Figma Slack Discord Telegram WhatsApp WeChat
+Bilibili YouTube Twitter Reddit Wikipedia Spotify Netflix Steam
+Tailscale WireGuard Clash Singbox Obsidian Zotero Anki Bitwarden KeePass
+Jujutsu Homebrew Flatpak AppImage Snap
+
 # ---- 版本控制 ----
-git github gitlab commit commits branch merge rebase checkout clone fork
+git commit commits branch merge rebase checkout clone fork
 push pull fetch remote upstream downstream origin stash tag diff patch
 conflict resolve revert reset gitignore submodule review changelog
 
@@ -24,17 +42,35 @@ stdin stdout stderr pipe pipeline redirect exit script executable binary
 environment env export alias sudo chmod chown symlink wildcard glob regex
 verbose debug trace warning error fatal exception stacktrace backtrace
 install uninstall update upgrade downgrade download upload
+tmux kitty alacritty ghostty WezTerm foot starship ripgrep fzf curl wget
+systemd journalctl OpenSSH GPG
 
 # ---- 常用缩写 ----
-api cli sdk html css ide gpu cpu disk os ui vm
+AI LLM RAG MCP API SDK CLI GUI TUI IME DPI
+HTML CSS DOM SQL ORM JSON YAML TOML XML CSV
+HTTP HTTPS URL URI DNS VPN SSH TLS SSL TCP UDP
+CPU GPU NPU RAM ROM OS VM UI UX QA PM
+JWT OAuth SSO CORS CSRF XSS CI CD PR MR
+SVG PNG JPEG WebP PDF RGB RGBA BGRA FPS HDR
+SaaS PaaS IaaS DevOps SRE KPI OKR FAQ LTS EOL RFC MVP POC CEO CTO
+TODO FIXME EOF TTY PTY IPC RPC FFI ABI SIMD UTF ASCII UUID SHA AES RSA HMAC
 
 # ---- 文件 / 目录 ----
 directory directories filename filenames extension basename dirname
-filesystem folder folder read write open close create append overwrite
+filesystem folder read write open close create append overwrite
 remove rename move copy delete
 
+# ---- 语言 / 框架 / 编辑器 ----
+Python TypeScript JavaScript Golang Java Kotlin Swift Dart Flutter
+React Vue Svelte Angular Nextjs Nuxt Vite Webpack Nodejs Deno Bun
+npm pnpm yarn pip conda uv nix flake flakes HomeManager
+CMake LLVM Clang GCC GDB LLDB
+Vim Neovim Helix VSCode Zed Emacs JetBrains Xcode
+Wasm WebAssembly WebGPU Vulkan OpenGL CUDA
+PyTorch TensorFlow ONNX vLLM Ollama Llama HuggingFace LangChain
+
 # ---- Rust ----
-cargo crate crates rust rustc trait impl enum struct fn mod pub
+cargo crate crates Rust rustc trait impl enum struct fn mod pub
 mutable immutable borrow ownership lifetime closure iterator iterate
 generics generic derive macro rustfmt clippy serde tokio async await
 unwrap panic assert match option result
@@ -60,37 +96,37 @@ result success failure valid invalid
 
 # ---- 配置 / 格式 ----
 config configuration configure settings preference default custom override
-json yaml toml xml csv markdown template boilerplate scaffold placeholder
+markdown template boilerplate scaffold placeholder
 snippet autocomplete completion suggestion highlight indentation whitespace
-newline escape unicode utf ascii hex decimal hexadecimal octal byte bytes bit
+newline escape unicode hex decimal hexadecimal octal byte bytes bit
 field record payload stream chunk batch offset cursor pagination distinct
 aggregate mapping binding handler listener dispatcher router route controller
 component widget layout responsive
 
 # ---- 网络 / 服务 ----
-http https url uri header headers body request requests response responses
-status cookie session token auth authentication authorization oauth jwt
-endpoint rest graphql websocket socket tcp udp dns tls ssl certificate proxy
+header headers body request requests response responses
+status cookie session token auth authentication authorization
+endpoint rest GraphQL OpenAPI Swagger gRPC Protobuf websocket socket proxy
 firewall port host domain server servers client backend frontend middleware
-cache redis kafka queue message publish subscribe worker daemon service
+Nginx Caddy Traefik HAProxy
+cache Redis Kafka RabbitMQ NATS queue message publish subscribe worker daemon service
 microservice timeout retry throttle ratelimit connect connection protocol
 
 # ---- 数据 / 数据库 ----
-database databases sql sqlite postgres postgresql mysql mongodb table tables
-column columns row rows index indexes schema schemas migration migrations
+database databases SQLite PostgreSQL postgres MySQL MongoDB DuckDB ClickHouse Elasticsearch
+table tables column columns row rows index indexes schema schemas migration migrations
 query queries select insert update delete join transaction transactions
 rollback backup restore replica sharding partition primary foreign constraint
-unique nullable boolean integer float blob timestamp datetime uuid hash
+unique nullable boolean integer float blob timestamp datetime hash
 encryption encrypt decrypt encoding decode encode serialize deserialize
 parse parser format formatter convert transform validation validate
 
 # ---- 部署 / 运维 ----
-container containers docker kubernetes kubectl cluster node pod pods ingress
+container containers docker Podman kubernetes kubectl cluster node pod pods ingress
 volume image registry deploy deployment rollout helm ansible terraform cloud
-aws azure gcp artifact repository repositories pipeline ci cd build rebuild
+AWS Azure GCP artifact repository repositories pipeline build rebuild
 monitoring metrics logging logger dashboard incident outage latency uptime
 
 # ---- 文档 / 协作 ----
 documentation docs readme license copyright author contributor maintainer
 issue issues ticket milestone sprint backlog roadmap example examples sample
-

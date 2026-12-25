@@ -172,18 +172,22 @@ impl Words {
         &self.source
     }
 
-    /// 以 `prefix`（小写字母）开头的词，最多 `limit` 个，按优先级从高到低。
+    /// 以 `prefix` 开头的词（大小写不敏感匹配，返回词表中的规范大小写如 `iOS`、`Linux`），
+    /// 最多 `limit` 个，按优先级从高到低。
     ///
     /// 就是顺着词表扫一遍。词表已经按词频排好，所以"先扫到的就是更常用的"，
-    /// 不需要再排序；一个按键扫两万多个词、每个词比几个字符，实测在几十微秒这个量级，
-    /// 跟一次数据库查询差不多 —— 换来的是没有索引、没有额外数据结构
+    /// 不需要再排序；每个词只做零分配的 ASCII 大小写无关前缀比较，实测几十微秒
     pub fn candidates(&self, prefix: &str, limit: usize) -> Vec<String> {
-        let mut out = Vec::with_capacity(limit);
+        let mut out: Vec<String> = Vec::with_capacity(limit);
         if prefix.len() < MIN_LEN || limit == 0 {
             return out;
         }
+        let prefix_bytes = prefix.as_bytes();
         for word in &self.words {
-            if word.starts_with(prefix) && !out.contains(word) {
+            if word.len() >= prefix_bytes.len()
+                && word.as_bytes()[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
+                && !out.iter().any(|old| old.eq_ignore_ascii_case(word))
+            {
                 out.push(word.clone());
                 if out.len() >= limit {
                     break;
@@ -197,9 +201,11 @@ impl Words {
 /// 解析一份词表：一行一个词，`#` 开头是注释。
 ///
 /// 也认 `词 次数` 这种词频表（上游就是这格式）—— 只取第一列，顺序就是优先级。
-/// 只留纯小写字母、长度 ≥ [`MIN_LEN`] 的词（别的匹配不上：输入法只认 a-z）
+/// 保留专有名词的规范大小写（如 `iOS`、`Linux`、`macOS`、`NixOS`），按小写去重，
+/// 只留纯 ASCII 字母、长度 ≥ [`MIN_LEN`] 的词
 pub fn parse_list(text: &str) -> Vec<String> {
     let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -208,9 +214,11 @@ pub fn parse_list(text: &str) -> Vec<String> {
         let Some(field) = line.split_whitespace().next() else {
             continue;
         };
-        let word = field.to_ascii_lowercase();
-        if word.len() >= MIN_LEN && word.bytes().all(|b| b.is_ascii_lowercase()) {
-            out.push(word);
+        if field.len() >= MIN_LEN && field.bytes().all(|b| b.is_ascii_alphabetic()) {
+            let key = field.to_ascii_lowercase();
+            if seen.insert(key) {
+                out.push(field.to_string());
+            }
         }
     }
     out
@@ -227,9 +235,25 @@ mod tests {
         // 日常英语
         assert_eq!(words.candidates("hello", 1), ["hello"]);
         assert_eq!(words.candidates("the", 1), ["the"]);
-        // 开发词（tools/english-extra.txt 补的，上游字幕词频表里根本没有）
+        // 开发与常用系统/科技词（tools/english-extra.txt 补的，支持专有名词规范大小写）
         for word in ["config", "stdout", "iterator", "kubernetes", "nushell"] {
             assert_eq!(words.candidates(word, 1), [word], "{word} 该在词表里");
+        }
+        for (query, want) in [
+            ("ios", "iOS"),
+            ("linu", "Linux"),
+            ("maco", "macOS"),
+            ("nixo", "NixOS"),
+            ("wayl", "Wayland"),
+            ("ipho", "iPhone"),
+            ("gith", "GitHub"),
+            ("chatg", "ChatGPT"),
+        ] {
+            assert_eq!(
+                words.candidates(query, 1),
+                [want],
+                "输入 {query:?} 应给出规范大小写 {want:?}"
+            );
         }
     }
 

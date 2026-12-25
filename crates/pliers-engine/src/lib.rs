@@ -783,22 +783,31 @@ impl Engine {
         if letters < 2 || self.scheme.looks_pinyin(&self.buffer) || (letters == 2 && !vowel) {
             return Vec::new();
         }
-        // 用户按 Del 删过的英文词（黑名单按**词**记，不管当前打的是 `con` 还是 `conf`）
+        // 用户按 Del 删过的英文词（黑名单按小写归一化记，不管当前打的是 `con`/`Con`/`ios`/`iOS`）
         let hidden = self.dict.hidden(dict::ENGLISH_HIDE_KEY);
         let mut hits: Vec<(String, i64)> = words
             .candidates(&self.buffer, self.english_limit + hidden.len())
             .into_iter()
-            .filter(|word| !hidden.contains(word))
+            .filter(|word| !hidden.contains(&word.to_ascii_lowercase()))
             .map(|word| (word, 0))
             .collect();
         hits.truncate(self.english_limit);
         if hits.is_empty() {
             return Vec::new();
         }
-        let texts: Vec<String> = hits.iter().map(|(word, _)| word.clone()).collect();
-        let boosts = self.dict.boosts(&texts);
+        let mut keys: Vec<String> = Vec::with_capacity(hits.len() * 2);
+        for (word, _) in &hits {
+            keys.push(word.clone());
+            let lower = word.to_ascii_lowercase();
+            if lower != *word {
+                keys.push(lower);
+            }
+        }
+        let boosts = self.dict.boosts(&keys);
         for (word, count) in &mut hits {
-            *count = boosts.get(word).copied().unwrap_or(0);
+            let exact = boosts.get(word).copied().unwrap_or(0);
+            let lower = boosts.get(&word.to_ascii_lowercase()).copied().unwrap_or(0);
+            *count = exact.max(lower);
         }
         // 稳定排序：同样"用过几次"的保持词频顺序
         hits.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
@@ -822,29 +831,49 @@ impl Engine {
         let mut hits: Vec<(String, i64)> = words
             .candidates(&lower, self.english_limit + hidden.len())
             .into_iter()
-            .filter(|word| !hidden.contains(word))
+            .filter(|word| !hidden.contains(&word.to_ascii_lowercase()))
             .map(|word| (word, 0))
             .collect();
         hits.truncate(self.english_limit);
         if hits.is_empty() {
             return out;
         }
-        let texts: Vec<String> = hits.iter().map(|(word, _)| word.clone()).collect();
-        let boosts = self.dict.boosts(&texts);
+        let mut keys: Vec<String> = Vec::with_capacity(hits.len() * 2);
+        for (word, _) in &hits {
+            keys.push(word.clone());
+            let low = word.to_ascii_lowercase();
+            if low != *word {
+                keys.push(low);
+            }
+        }
+        let boosts = self.dict.boosts(&keys);
         for (word, count) in &mut hits {
-            *count = boosts.get(word).copied().unwrap_or(0);
+            let exact = boosts.get(word).copied().unwrap_or(0);
+            let low = boosts.get(&word.to_ascii_lowercase()).copied().unwrap_or(0);
+            *count = exact.max(low);
         }
         hits.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
 
         let all_upper = self.buffer.bytes().all(|b| b.is_ascii_uppercase());
         for (word, _) in hits {
+            let has_canonical_upper = word.bytes().any(|b| b.is_ascii_uppercase());
             let styled = if all_upper {
                 word.to_ascii_uppercase()
+            } else if has_canonical_upper {
+                // 词表自带规范大小写（如 iOS / Linux / macOS / NixOS / GitHub）时直接用规范形式
+                word.clone()
             } else {
                 format!("{}{}", self.buffer, &word[self.buffer.len()..])
             };
             if !out.iter().any(|c| c.text == styled) {
                 out.push(Candidate::whole(styled, &self.buffer).english());
+            }
+            // 用户全大写输入（如 `IOS`）时，若词表有混合规范大小写（`iOS`），一并附在后面方便选用
+            if all_upper
+                && has_canonical_upper
+                && !out.iter().any(|c| c.text == word)
+            {
+                out.push(Candidate::whole(word, &self.buffer).english());
             }
         }
         out
@@ -3682,5 +3711,44 @@ mod tests {
         type_letters(&mut engine, "nihao");
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
         assert_eq!(engine.dict.user_stats().unwrap().words, 1);
+    }
+
+    #[test]
+    fn 常用系统与品牌词支持小写与大小写混合补全() {
+        let mut engine = engine();
+        // 全小写输入 ios / linux / macos：直接给出规范大小写
+        type_letters(&mut engine, "ios");
+        assert_eq!(engine.preedit().candidates[0], "iOS");
+        engine.on_key(key(KEY_ESCAPE));
+
+        type_letters(&mut engine, "linux");
+        assert_eq!(engine.preedit().candidates[0], "Linux");
+        engine.on_key(key(KEY_ESCAPE));
+
+        type_letters(&mut engine, "macos");
+        assert_eq!(engine.preedit().candidates[0], "macOS");
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 组词中混入大写（如 nixO / iO）：原文居首位，紧随规范大小写补全 NixOS / iOS
+        for ch in "nixO".chars() {
+            engine.on_key(KeyInput::press(Key::Char(ch)));
+        }
+        assert_eq!(engine.preedit().candidates[0], "nixO");
+        assert!(
+            engine.preedit().candidates.contains(&"NixOS".to_string()),
+            "{:?}",
+            engine.preedit().candidates
+        );
+        engine.on_key(key(KEY_ESCAPE));
+
+        // Del 屏蔽带大小写的英文词后，小写输入也不再冒出
+        type_letters(&mut engine, "ios");
+        assert_eq!(engine.preedit().candidates[0], "iOS");
+        engine.on_key(key(KEY_DELETE));
+        assert!(
+            !engine.preedit().candidates.contains(&"iOS".to_string()),
+            "{:?}",
+            engine.preedit().candidates
+        );
     }
 }

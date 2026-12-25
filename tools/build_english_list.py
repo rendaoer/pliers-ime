@@ -33,8 +33,9 @@ SOURCE_URL = (
     "/master/content/2018/en/en_50k.txt"
 )
 
-# 只要纯小写字母的词：词表里的 `don't`、`café`、`hyeon-to` 匹配不上（输入法只认 a-z）
+# 通用词频表只留纯小写字母；额外补充表允许保留专有名词的规范大小写（如 iOS / Linux / macOS）
 WORD = re.compile(r"^[a-z]+$")
+EXTRA_WORD = re.compile(r"^[A-Za-z]+$")
 # 连字符/撇号被切掉之后剩下的半截：`don't` → don、`we're` → we re、`I'll` → ll。
 # 它们会排在很前面（don 是第 31 名），当成正常词给候选很奇怪。真有这个词的
 #（can、won、ill、its、id、cant、wont）不在名单里 —— 那些是正经英文单词。
@@ -63,15 +64,14 @@ def read_list(text: str) -> list[str]:
 
 
 def read_extra(path: Path) -> list[str]:
-    """自己写的那份开发词表：`#` 注释，词可以一行一个也可以一行一串。顺序就是优先级"""
+    """自己写的那份开发/科技词表：`#` 注释，保留专有名词规范大小写，顺序就是优先级"""
     words = []
     for line in path.read_text(encoding="utf-8").splitlines():
         line = line.strip()
         if not line or line.startswith("#"):
             continue
         for word in line.split():
-            word = word.lower()
-            if WORD.match(word) and len(word) >= MIN_LEN and word not in STEMS:
+            if EXTRA_WORD.match(word) and len(word) >= MIN_LEN and word.lower() not in STEMS:
                 words.append(word)
     return words
 
@@ -85,14 +85,15 @@ def fetch(source: str) -> str:
 
 
 def merge(general: list[str], extra: list[str], limit: int, head: int) -> list[str]:
-    """日常最常用的 head 个词 + 开发词 + 剩下的词（全程去重，保持第一次出现的位置）"""
+    """日常最常用的 head 个词 + 开发/科技词 + 剩下的词（按小写去重，保持第一次出现的位置与大小写）"""
     out: list[str] = []
     seen: set[str] = set()
 
     def push(words: list[str]) -> None:
         for word in words:
-            if word not in seen:
-                seen.add(word)
+            key = word.lower()
+            if key not in seen:
+                seen.add(key)
                 out.append(word)
 
     push(general[:head])

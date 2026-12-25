@@ -140,18 +140,18 @@ services.pliers.settings.popup = {
 | --- | --- | --- | --- |
 | `name` | 字符串 | 文件名 | 皮肤名称 |
 | `description` | 字符串 | — | 皮肤简介（显示在 `pliers skin list`） |
-| `extends` | 字符串 | `"dark"` | 继承的内置主题基准（7 套内置主题之一） |
+| `extends` | 字符串 | `"light"` | 继承的内置主题基准（7 套内置主题之一） |
 | `layout` | `"horizontal"` \| `"vertical"` | `"horizontal"` | 横排或竖排候选框 |
 | `show_preedit` | 布尔 | `false` | 是否在候选框顶部显示当前编码栏 |
 | `font` | 字符串 | 自动查找 | 字体家族名（如 `"Noto Sans CJK SC"`）或 `.ttf`/`.otf`/`.ttc` 路径 |
 | `font_size` | 浮点（10–48） | `19.0` | 候选词字号（逻辑像素） |
 | `index_size` | 浮点（8–32） | `12.0` | 序号与页码字号 |
-| `radius` | 浮点（0–32） | `10.0` | 候选框外圆角 |
+| `radius` | 浮点（0–32） | `12.0` | 候选框外圆角 |
 | `item_radius` | 浮点（0–24） | `7.0` | 选中项高亮块圆角 |
 | `border_width` | 浮点（0–8） | `1.0` | 描边宽度（`0.0` 为无边框） |
-| `padding` | 浮点（0–32） | `10.0` | 外框内边距 |
+| `padding` | 浮点（0–32） | `6.0` | 外框内边距 |
 | `item_padding` | 浮点（2–32） | `10.0` | 单个候选左右留白 |
-| `gap` | 浮点（0–24） | `6.0` | 候选之间的间隔 |
+| `gap` | 浮点（0–24） | `4.0` | 候选之间的间隔 |
 | `colors.bg` | 颜色 | 按主题 | 框底色 |
 | `colors.fg` | 颜色 | 按主题 | 普通候选文字色 |
 | `colors.dim` | 颜色 | 按主题 | 序号与页码颜色 |
@@ -457,5 +457,5 @@ pliers config set scheme.fuzzy zh=z,ch=c,sh=s,in=ing,en=eng
 * **想快速切回默认方案或默认皮肤？**
   ```bash
   pliers scheme use full-pinyin    # 或 flypy / natural / mspy
-  pliers skin use dark             # 或 light / nord / ...
+  pliers skin use auto             # 跟随系统（默认浅色，系统深色自动切 dark）；也可指定 light / dark / nord / ...
   ```

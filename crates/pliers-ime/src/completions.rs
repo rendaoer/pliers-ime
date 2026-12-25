@@ -49,7 +49,7 @@ fn bash() -> String {
     let config_subs = CONFIG_SUBS.join(" ");
     let skin_subs = SKIN_SUBS.join(" ");
     let scheme_subs = SCHEME_SUBS.join(" ");
-    let builtin_themes = pliers_engine::skin::BUILTIN_THEMES.join(" ");
+    let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
     let shells = SHELLS.join(" ");
 
     let mut value_cases = String::new();
@@ -179,7 +179,7 @@ fn zsh() -> String {
     let config_subs = CONFIG_SUBS.join(" ");
     let skin_subs = SKIN_SUBS.join(" ");
     let scheme_subs = SCHEME_SUBS.join(" ");
-    let builtin_themes = pliers_engine::skin::BUILTIN_THEMES.join(" ");
+    let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
     let shells = SHELLS.join(" ");
 
     let mut value_cases = String::new();
@@ -314,7 +314,7 @@ fn fish() -> String {
     let config_subs = CONFIG_SUBS.join(" ");
     let skin_subs = SKIN_SUBS.join(" ");
     let scheme_subs = SCHEME_SUBS.join(" ");
-    let builtin_themes = pliers_engine::skin::BUILTIN_THEMES.join(" ");
+    let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
     let shells = SHELLS.join(" ");
 
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -a 'pinyin english all'\n");
@@ -412,7 +412,7 @@ def "nu-complete pliers schemes" [] {
   $builtin | append $custom | uniq
 }
 def "nu-complete pliers skins" [] {
-  let builtin = ["dark" "light" "catppuccin-mocha" "catppuccin-latte" "nord" "tokyo-night" "gruvbox-dark"]
+  let builtin = ["auto" "light" "dark" "catppuccin-mocha" "catppuccin-latte" "nord" "tokyo-night" "gruvbox-dark"]
   let dir = ($env.XDG_CONFIG_HOME? | default ($env.HOME | path join ".config") | path join "pliers" "skins")
   let custom = (if ($dir | path exists) { ls $dir | where name =~ '\.toml$' | each {|f| $f.name | path parse | get stem } } else { [] })
   $builtin | append $custom | uniq

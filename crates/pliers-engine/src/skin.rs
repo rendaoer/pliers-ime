@@ -9,10 +9,61 @@ use serde::Deserialize;
 
 use crate::config::{PopupConfig, expand};
 
-/// 内置候选框主题名列表
+/// 跟随系统配色主题的关键字（浅色系统用 `light`，深色系统自动切 `dark`）
+pub const THEME_AUTO: &str = "auto";
+
+/// 系统配色偏好（对应 XDG Desktop Portal `org.freedesktop.appearance.color-scheme`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum SystemColorScheme {
+    /// 浅色或未指定偏好（默认回退浅色）
+    #[default]
+    Light,
+    /// 深色偏好（portal `color-scheme == 1`）
+    Dark,
+}
+
+impl SystemColorScheme {
+    /// 解析 XDG Desktop Portal `org.freedesktop.appearance.color-scheme`：
+    /// `0` = 无偏好，`1` = 偏好深色，`2` = 偏好浅色。无偏好时默认浅色。
+    pub const fn from_portal_value(value: u32) -> Self {
+        match value {
+            1 => Self::Dark,
+            _ => Self::Light,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+        }
+    }
+
+    /// 对应的内置主题名
+    pub const fn theme_name(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Light => "浅色",
+            Self::Dark => "深色",
+        }
+    }
+}
+
+/// 是否为「跟随系统」主题值（兼容 `auto` / `system` / `跟随系统`）
+pub fn is_auto_theme(name: &str) -> bool {
+    matches!(
+        name.trim().to_ascii_lowercase().as_str(),
+        "auto" | "system" | "跟随系统"
+    )
+}
+
+/// 内置候选框主题名列表（不含 `auto`）
 pub const BUILTIN_THEMES: &[&str] = &[
-    "dark",
     "light",
+    "dark",
     "catppuccin-mocha",
     "catppuccin-latte",
     "nord",
@@ -65,93 +116,100 @@ pub struct SkinColors {
 }
 
 impl SkinColors {
+    /// 静谧石墨深色（系统深色模式默认）：温润深石墨底 + 柔蓝微光选中胶囊
     pub const fn dark() -> Self {
         Self {
-            bg: [0x20, 0x20, 0x24, 0xF0],
-            fg: [0xEE, 0xEE, 0xF2, 0xFF],
-            dim: [0x9A, 0x9A, 0xA2, 0xFF],
-            sel_bg: [0xFF, 0xA8, 0x4F, 0xFF],
-            sel_fg: [0x1A, 0x14, 0x0C, 0xFF],
-            sel_dim: [0x5C, 0x3B, 0x14, 0xFF],
-            border: [0x58, 0x58, 0x62, 0xF0],
-            preedit: [0xFF, 0xA8, 0x4F, 0xFF],
+            bg: [0x1B, 0x1E, 0x24, 0xF5],
+            fg: [0xE6, 0xEB, 0xF2, 0xFF],
+            dim: [0x6F, 0x78, 0x89, 0xFF],
+            sel_bg: [0x28, 0x39, 0x54, 0xFF],
+            sel_fg: [0x8D, 0xC2, 0xFF, 0xFF],
+            sel_dim: [0x5E, 0x90, 0xCC, 0xFF],
+            border: [0x34, 0x3A, 0x46, 0xF0],
+            preedit: [0x8D, 0xC2, 0xFF, 0xFF],
         }
     }
 
+    /// 清透云白浅色（默认）：纯净柔白底 + 淡冰蓝微光选中胶囊
     pub const fn light() -> Self {
         Self {
-            bg: [0xFA, 0xFA, 0xFC, 0xF5],
-            fg: [0x1F, 0x23, 0x28, 0xFF],
-            dim: [0x6E, 0x77, 0x81, 0xFF],
-            sel_bg: [0x09, 0x69, 0xDA, 0xFF],
-            sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
-            sel_dim: [0xD0, 0xE4, 0xFF, 0xFF],
-            border: [0xD0, 0xD7, 0xDE, 0xF0],
-            preedit: [0x09, 0x69, 0xDA, 0xFF],
+            bg: [0xFF, 0xFF, 0xFF, 0xF8],
+            fg: [0x1E, 0x24, 0x2C, 0xFF],
+            dim: [0x94, 0xA0, 0xB2, 0xFF],
+            sel_bg: [0xEB, 0xF3, 0xFF, 0xFF],
+            sel_fg: [0x14, 0x5E, 0xE6, 0xFF],
+            sel_dim: [0x6E, 0xA2, 0xF5, 0xFF],
+            border: [0xD8, 0xE0, 0xEB, 0xF0],
+            preedit: [0x14, 0x5E, 0xE6, 0xFF],
         }
     }
 
+    /// Catppuccin Mocha：午夜暗蓝底 + 柔紫薰衣草胶囊
     pub const fn catppuccin_mocha() -> Self {
         Self {
-            bg: [0x1E, 0x1E, 0x2E, 0xF2],
+            bg: [0x1E, 0x1E, 0x2E, 0xF5],
             fg: [0xCD, 0xD6, 0xF4, 0xFF],
-            dim: [0x7F, 0x84, 0x9C, 0xFF],
-            sel_bg: [0xCB, 0xA6, 0xF7, 0xFF],
-            sel_fg: [0x1E, 0x1E, 0x2E, 0xFF],
-            sel_dim: [0x45, 0x35, 0x5C, 0xFF],
-            border: [0x45, 0x47, 0x5A, 0xF0],
-            preedit: [0xF9, 0xE2, 0xAF, 0xFF],
+            dim: [0x70, 0x75, 0x8E, 0xFF],
+            sel_bg: [0x34, 0x2D, 0x4D, 0xFF],
+            sel_fg: [0xCB, 0xA6, 0xF7, 0xFF],
+            sel_dim: [0x93, 0x78, 0xC4, 0xFF],
+            border: [0x3B, 0x3E, 0x54, 0xF0],
+            preedit: [0xF5, 0xC2, 0xE7, 0xFF],
         }
     }
 
+    /// Catppuccin Latte：柔和奶油浅白底 + 淡紫罗兰薄雾胶囊
     pub const fn catppuccin_latte() -> Self {
         Self {
-            bg: [0xEF, 0xF1, 0xF5, 0xF5],
+            bg: [0xF7, 0xF8, 0xFC, 0xF8],
             fg: [0x4C, 0x4F, 0x69, 0xFF],
-            dim: [0x8C, 0x8F, 0xA1, 0xFF],
-            sel_bg: [0x88, 0x39, 0xEF, 0xFF],
-            sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
-            sel_dim: [0xE6, 0xD6, 0xFF, 0xFF],
-            border: [0xCC, 0xD0, 0xDA, 0xF0],
-            preedit: [0x88, 0x39, 0xEF, 0xFF],
+            dim: [0x9C, 0xA0, 0xB0, 0xFF],
+            sel_bg: [0xEE, 0xE6, 0xFC, 0xFF],
+            sel_fg: [0x7C, 0x3A, 0xED, 0xFF],
+            sel_dim: [0xA5, 0x85, 0xF5, 0xFF],
+            border: [0xD6, 0xDA, 0xE8, 0xF0],
+            preedit: [0x7C, 0x3A, 0xED, 0xFF],
         }
     }
 
+    /// Nord：北极冰川蓝灰底 + 极光冰青胶囊
     pub const fn nord() -> Self {
         Self {
-            bg: [0x2E, 0x34, 0x40, 0xF2],
+            bg: [0x26, 0x2C, 0x36, 0xF5],
             fg: [0xEC, 0xEF, 0xF4, 0xFF],
-            dim: [0x81, 0xA1, 0xC1, 0xFF],
-            sel_bg: [0x88, 0xC0, 0xD0, 0xFF],
-            sel_fg: [0x2E, 0x34, 0x40, 0xFF],
-            sel_dim: [0x3B, 0x42, 0x52, 0xFF],
-            border: [0x4C, 0x56, 0x6A, 0xF0],
-            preedit: [0xEB, 0xCB, 0x8B, 0xFF],
+            dim: [0x7B, 0x88, 0xA1, 0xFF],
+            sel_bg: [0x31, 0x42, 0x54, 0xFF],
+            sel_fg: [0x9E, 0xD6, 0xE6, 0xFF],
+            sel_dim: [0x6F, 0xA1, 0xB5, 0xFF],
+            border: [0x40, 0x4A, 0x5C, 0xF0],
+            preedit: [0x8F, 0xBC, 0xBB, 0xFF],
         }
     }
 
+    /// Tokyo Night：深邃靛蓝夜色 + 星辉蓝胶囊
     pub const fn tokyo_night() -> Self {
         Self {
-            bg: [0x1A, 0x1B, 0x26, 0xF2],
-            fg: [0xC0, 0xCA, 0xF5, 0xFF],
-            dim: [0x73, 0x7A, 0xA2, 0xFF],
-            sel_bg: [0x7A, 0xA2, 0xF7, 0xFF],
-            sel_fg: [0x15, 0x16, 0x1E, 0xFF],
-            sel_dim: [0x29, 0x2E, 0x42, 0xFF],
-            border: [0x3B, 0x42, 0x61, 0xF0],
-            preedit: [0xE0, 0xAF, 0x68, 0xFF],
+            bg: [0x17, 0x19, 0x25, 0xF5],
+            fg: [0xC8, 0xD3, 0xF5, 0xFF],
+            dim: [0x63, 0x6D, 0xA6, 0xFF],
+            sel_bg: [0x27, 0x32, 0x54, 0xFF],
+            sel_fg: [0x82, 0xAA, 0xFF, 0xFF],
+            sel_dim: [0x5C, 0x7D, 0xC2, 0xFF],
+            border: [0x2E, 0x34, 0x4E, 0xF0],
+            preedit: [0xC0, 0x99, 0xFF, 0xFF],
         }
     }
 
+    /// Gruvbox Dark：复古温润炭棕 + 琥珀暖金胶囊
     pub const fn gruvbox_dark() -> Self {
         Self {
-            bg: [0x28, 0x28, 0x28, 0xF2],
+            bg: [0x24, 0x21, 0x1F, 0xF5],
             fg: [0xEB, 0xDB, 0xB2, 0xFF],
-            dim: [0xA8, 0x99, 0x84, 0xFF],
-            sel_bg: [0xFA, 0xBD, 0x2F, 0xFF],
-            sel_fg: [0x28, 0x28, 0x28, 0xFF],
-            sel_dim: [0x50, 0x49, 0x45, 0xFF],
-            border: [0x50, 0x49, 0x45, 0xF0],
+            dim: [0x92, 0x83, 0x74, 0xFF],
+            sel_bg: [0x3E, 0x34, 0x26, 0xFF],
+            sel_fg: [0xFA, 0xBD, 0x2F, 0xFF],
+            sel_dim: [0xBD, 0x91, 0x2E, 0xFF],
+            border: [0x48, 0x41, 0x3B, 0xF0],
             preedit: [0xFE, 0x80, 0x19, 0xFF],
         }
     }
@@ -269,7 +327,7 @@ pub fn parse_hex_color(raw: &str) -> Result<[u8; 4], String> {
 pub struct SkinFile {
     pub name: Option<String>,
     pub description: Option<String>,
-    /// 继承的内置主题基准（默认 `"dark"`）
+    /// 继承的内置主题基准（默认 `"light"`）
     pub extends: Option<String>,
     pub layout: Option<PopupLayout>,
     pub font: Option<String>,
@@ -309,7 +367,7 @@ pub struct ResolvedSkin {
 
 impl Default for ResolvedSkin {
     fn default() -> Self {
-        Self::from_builtin("dark").expect("dark 内置主题必存在")
+        Self::from_builtin("light").expect("light 内置主题必存在")
     }
 }
 
@@ -323,12 +381,12 @@ impl ResolvedSkin {
             font: None,
             font_size: 19.0,
             index_size: 12.0,
-            radius: 10.0,
+            radius: 12.0,
             item_radius: 7.0,
             border_width: 1.0,
-            padding: 10.0,
+            padding: 6.0,
             item_padding: 10.0,
-            gap: 6.0,
+            gap: 4.0,
             show_preedit: false,
             source_path: None,
         })
@@ -411,16 +469,17 @@ pub struct SkinEntry {
     pub path: Option<PathBuf>,
 }
 
-/// 列出所有可用皮肤：7 套内置主题 + `~/.config/pliers/skins/*.toml`
+/// 列出所有可用皮肤：跟随系统 + 7 套内置主题 + `~/.config/pliers/skins/*.toml`
 pub fn list_skins() -> Vec<SkinEntry> {
     let mut out: Vec<SkinEntry> = [
-        ("dark", "默认深色（深灰底 + 橙色高亮）"),
-        ("light", "清爽浅色（白底 + 活力蓝高亮）"),
-        ("catppuccin-mocha", "Catppuccin Mocha 深色"),
-        ("catppuccin-latte", "Catppuccin Latte 浅色"),
-        ("nord", "Nord 北极蓝灰"),
-        ("tokyo-night", "Tokyo Night 午夜蓝"),
-        ("gruvbox-dark", "Gruvbox Dark 复古暖暗"),
+        ("auto", "跟随系统（默认浅色，系统切深色自动切 dark）"),
+        ("light", "清透浅色（柔白底 + 淡冰蓝微光胶囊）"),
+        ("dark", "静谧深色（深石墨底 + 星蓝微光胶囊）"),
+        ("catppuccin-mocha", "Catppuccin Mocha（午夜深紫 + 薰衣草高亮）"),
+        ("catppuccin-latte", "Catppuccin Latte（奶油浅白 + 淡紫罗兰胶囊）"),
+        ("nord", "Nord（北极蓝灰 + 冰川青高亮）"),
+        ("tokyo-night", "Tokyo Night（深靛夜色 + 星辉蓝高亮）"),
+        ("gruvbox-dark", "Gruvbox Dark（复古暖棕 + 琥珀金高亮）"),
     ]
     .into_iter()
     .map(|(name, desc)| SkinEntry {
@@ -479,15 +538,27 @@ pub fn list_skins() -> Vec<SkinEntry> {
     out
 }
 
-/// 皮肤名是否有效（内置名，或对应的自定义皮肤文件存在）
+/// 皮肤名是否有效（`auto`、内置名，或对应的自定义皮肤文件存在）
 pub fn skin_exists(name: &str) -> bool {
-    SkinColors::builtin(name).is_some() || skin_file_path(name).is_file()
+    is_auto_theme(name) || SkinColors::builtin(name).is_some() || skin_file_path(name).is_file()
 }
 
-/// 从 `[popup]` 配置解析出最终渲染用的 [`ResolvedSkin`]
+/// 从 `[popup]` 配置解析出最终渲染用的 [`ResolvedSkin`]（未指定系统主题时默认浅色）
 pub fn resolve(popup: &PopupConfig) -> Result<ResolvedSkin, String> {
+    resolve_with_system(popup, SystemColorScheme::Light)
+}
+
+/// 结合系统配色偏好，从 `[popup]` 配置解析出最终渲染用的 [`ResolvedSkin`]
+pub fn resolve_with_system(
+    popup: &PopupConfig,
+    system: SystemColorScheme,
+) -> Result<ResolvedSkin, String> {
     let raw_name = popup.theme.trim();
-    let name = if raw_name.is_empty() { "dark" } else { raw_name };
+    let name = if raw_name.is_empty() || is_auto_theme(raw_name) {
+        system.theme_name()
+    } else {
+        raw_name
+    };
 
     // 优先检查是否存在自定义皮肤文件（允许同名覆盖内置），否则找内置主题
     let candidate_file = skin_file_path(name);
@@ -557,7 +628,7 @@ pub fn resolve(popup: &PopupConfig) -> Result<ResolvedSkin, String> {
 
 /// 生成一份带注释的自定义皮肤模板（`pliers skin create` 用）
 pub fn skin_template(name: &str, base: &str, layout: PopupLayout) -> String {
-    let c = SkinColors::builtin(base).unwrap_or_else(SkinColors::dark);
+    let c = SkinColors::builtin(base).unwrap_or_else(SkinColors::light);
     let show_preedit = layout == PopupLayout::Vertical;
     format!(
         r#"# pliers 自定义皮肤：{name}
@@ -579,12 +650,12 @@ show_preedit = {show_preedit}
 # 尺寸与圆角（逻辑像素）
 font_size = 19.0
 index_size = 12.0
-radius = 10.0
+radius = 12.0
 item_radius = 7.0
 border_width = 1.0
-padding = 10.0
+padding = 6.0
 item_padding = 10.0
-gap = 6.0
+gap = 4.0
 
 # 配色表（支持 #RGB / #RGBA / #RRGGBB / #RRGGBBAA）
 [colors]

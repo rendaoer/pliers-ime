@@ -33,7 +33,7 @@ use paint::Canvas;
 const HEIGHT: f32 = 42.0;
 /// 整框左右留白（测试常量）
 #[cfg(test)]
-const PAD: f32 = 10.0;
+const PAD: f32 = 6.0;
 /// 每个候选自己的左右留白（测试常量）
 #[cfg(test)]
 const ITEM_PAD: f32 = 10.0;
@@ -41,8 +41,8 @@ const ITEM_PAD: f32 = 10.0;
 const INDEX_GAP: f32 = 6.0;
 /// 候选和右下角 "2/9" 之间的间隔
 const PAGE_GAP: f32 = 10.0;
-/// 选中项"药丸"上下比整框缩进多少
-const ITEM_INSET: f32 = 4.0;
+/// 选中项"药丸"上下比整框缩进多少（与默认 padding=6、radius=12 形成同心圆角）
+const ITEM_INSET: f32 = 5.0;
 /// 最多显示几个候选
 const MAX_ITEMS: usize = 9;
 /// 单个候选最多画几个字（防止某个词特别长把框撑爆）
@@ -73,107 +73,57 @@ pub struct Theme {
 
 impl Default for Theme {
     fn default() -> Self {
-        Self::dark()
+        Self::light()
     }
 }
 
 impl Theme {
-    /// 默认深色：深灰底 + 橙色高亮
-    pub const fn dark() -> Self {
+    const fn from_skin_colors(name: &'static str, c: SkinColors) -> Self {
         Self {
-            name: "dark",
-            bg: [0x20, 0x20, 0x24, 0xF0],
-            fg: [0xEE, 0xEE, 0xF2, 0xFF],
-            dim: [0x9A, 0x9A, 0xA2, 0xFF],
-            sel_bg: [0xFF, 0xA8, 0x4F, 0xFF],
-            sel_fg: [0x1A, 0x14, 0x0C, 0xFF],
-            sel_dim: [0x5C, 0x3B, 0x14, 0xFF],
-            border: [0x58, 0x58, 0x62, 0xF0],
+            name,
+            bg: c.bg,
+            fg: c.fg,
+            dim: c.dim,
+            sel_bg: c.sel_bg,
+            sel_fg: c.sel_fg,
+            sel_dim: c.sel_dim,
+            border: c.border,
         }
     }
 
-    /// 清爽浅色：白底 + 蓝灰文字 + 活力蓝高亮
+    /// 静谧深色：深石墨底 + 星蓝微光胶囊
+    pub const fn dark() -> Self {
+        Self::from_skin_colors("dark", SkinColors::dark())
+    }
+
+    /// 清透浅色：柔白底 + 淡冰蓝微光胶囊
     pub const fn light() -> Self {
-        Self {
-            name: "light",
-            bg: [0xFA, 0xFA, 0xFC, 0xF5],
-            fg: [0x1F, 0x23, 0x28, 0xFF],
-            dim: [0x6E, 0x77, 0x81, 0xFF],
-            sel_bg: [0x09, 0x69, 0xDA, 0xFF],
-            sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
-            sel_dim: [0xD0, 0xE4, 0xFF, 0xFF],
-            border: [0xD0, 0xD7, 0xDE, 0xF0],
-        }
+        Self::from_skin_colors("light", SkinColors::light())
     }
 
     /// Catppuccin Mocha
     pub const fn catppuccin_mocha() -> Self {
-        Self {
-            name: "catppuccin-mocha",
-            bg: [0x1E, 0x1E, 0x2E, 0xF2],
-            fg: [0xCD, 0xD6, 0xF4, 0xFF],
-            dim: [0x7F, 0x84, 0x9C, 0xFF],
-            sel_bg: [0xCB, 0xA6, 0xF7, 0xFF],
-            sel_fg: [0x1E, 0x1E, 0x2E, 0xFF],
-            sel_dim: [0x45, 0x35, 0x5C, 0xFF],
-            border: [0x45, 0x47, 0x5A, 0xF0],
-        }
+        Self::from_skin_colors("catppuccin-mocha", SkinColors::catppuccin_mocha())
     }
 
     /// Catppuccin Latte
     pub const fn catppuccin_latte() -> Self {
-        Self {
-            name: "catppuccin-latte",
-            bg: [0xEF, 0xF1, 0xF5, 0xF5],
-            fg: [0x4C, 0x4F, 0x69, 0xFF],
-            dim: [0x8C, 0x8F, 0xA1, 0xFF],
-            sel_bg: [0x88, 0x39, 0xEF, 0xFF],
-            sel_fg: [0xFF, 0xFF, 0xFF, 0xFF],
-            sel_dim: [0xE6, 0xD6, 0xFF, 0xFF],
-            border: [0xCC, 0xD0, 0xDA, 0xF0],
-        }
+        Self::from_skin_colors("catppuccin-latte", SkinColors::catppuccin_latte())
     }
 
     /// Nord
     pub const fn nord() -> Self {
-        Self {
-            name: "nord",
-            bg: [0x2E, 0x34, 0x40, 0xF2],
-            fg: [0xEC, 0xEF, 0xF4, 0xFF],
-            dim: [0x81, 0xA1, 0xC1, 0xFF],
-            sel_bg: [0x88, 0xC0, 0xD0, 0xFF],
-            sel_fg: [0x2E, 0x34, 0x40, 0xFF],
-            sel_dim: [0x3B, 0x42, 0x52, 0xFF],
-            border: [0x4C, 0x56, 0x6A, 0xF0],
-        }
+        Self::from_skin_colors("nord", SkinColors::nord())
     }
 
     /// Tokyo Night
     pub const fn tokyo_night() -> Self {
-        Self {
-            name: "tokyo-night",
-            bg: [0x1A, 0x1B, 0x26, 0xF2],
-            fg: [0xC0, 0xCA, 0xF5, 0xFF],
-            dim: [0x73, 0x7A, 0xA2, 0xFF],
-            sel_bg: [0x7A, 0xA2, 0xF7, 0xFF],
-            sel_fg: [0x15, 0x16, 0x1E, 0xFF],
-            sel_dim: [0x29, 0x2E, 0x42, 0xFF],
-            border: [0x3B, 0x42, 0x61, 0xF0],
-        }
+        Self::from_skin_colors("tokyo-night", SkinColors::tokyo_night())
     }
 
     /// Gruvbox Dark
     pub const fn gruvbox_dark() -> Self {
-        Self {
-            name: "gruvbox-dark",
-            bg: [0x28, 0x28, 0x28, 0xF2],
-            fg: [0xEB, 0xDB, 0xB2, 0xFF],
-            dim: [0xA8, 0x99, 0x84, 0xFF],
-            sel_bg: [0xFA, 0xBD, 0x2F, 0xFF],
-            sel_fg: [0x28, 0x28, 0x28, 0xFF],
-            sel_dim: [0x50, 0x49, 0x45, 0xFF],
-            border: [0x50, 0x49, 0x45, 0xF0],
-        }
+        Self::from_skin_colors("gruvbox-dark", SkinColors::gruvbox_dark())
     }
 
     /// 按名字找主题（忽略大小写）；不认识的名字返回 `None`
@@ -190,9 +140,9 @@ impl Theme {
         }
     }
 
-    /// 按名字找主题，找不到则回退到默认深色
+    /// 按名字找主题，找不到则回退到默认浅色
     pub fn from_name(name: &str) -> Self {
-        Self::by_name(name).unwrap_or_else(Self::dark)
+        Self::by_name(name).unwrap_or_else(Self::light)
     }
 }
 
@@ -345,12 +295,23 @@ impl Painter {
         self.draw_horizontal(vec![self.item("", label, true, scale)], None, None, scale)
     }
 
-    /// 画一个**单色**托盘图标：透明底 + 居中一个**加粗**的字 + 一圈深色描边。
+    /// 画一个**单色**托盘图标：透明底 + 居中一个**加粗**的字 + 一圈描边。
     ///
     /// 22px 的汉字用正常字重会显得发虚，所以这里用多画几遍的方式合成加粗
     ///（偏移半像素，ab_glyph 的抗锯齿会把它叠实）。描边让深/浅 bar 上都看得见；
     /// 不做彩色底 —— 中/英靠字区分，颜色留给桌面主题。
     pub fn render_glyph(&self, text: &str, size: i32, fg: [u8; 4]) -> Image {
+        self.render_glyph_styled(text, size, fg, [0x00, 0x00, 0x00, 0x90])
+    }
+
+    /// 画一个带自定义描边色的单色托盘图标（用于分别适配浅色/深色系统状态栏）。
+    pub fn render_glyph_styled(
+        &self,
+        text: &str,
+        size: i32,
+        fg: [u8; 4],
+        outline_color: [u8; 4],
+    ) -> Image {
         let size = size.clamp(8, 256);
         let side = size as f32;
         let mut canvas = Canvas::new(size, size);
@@ -363,14 +324,16 @@ impl Painter {
             let x = (side - width) / 2.0;
             let unit = (side / 22.0).max(1.0);
             let outline = unit;
-            // 先铺一圈深色描边（四个方向），再叠 2x2 的加粗字
-            for (dx, dy) in [
-                (outline, 0.0),
-                (-outline, 0.0),
-                (0.0, outline),
-                (0.0, -outline),
-            ] {
-                canvas.glyphs(&rasters, x + dx, baseline + dy, [0x00, 0x00, 0x00, 0x90]);
+            // 先铺一圈描边（四个方向），再叠 2x2 的加粗字
+            if outline_color[3] > 0 {
+                for (dx, dy) in [
+                    (outline, 0.0),
+                    (-outline, 0.0),
+                    (0.0, outline),
+                    (0.0, -outline),
+                ] {
+                    canvas.glyphs(&rasters, x + dx, baseline + dy, outline_color);
+                }
             }
             let bold = unit * 0.55;
             for (dx, dy) in [(0.0, 0.0), (bold, 0.0), (0.0, bold), (bold, bold)] {
@@ -415,7 +378,7 @@ impl Painter {
         });
         let page_width = page_rasters
             .as_ref()
-            .map_or(0.0, |(_, width)| width + PAGE_GAP * scale);
+            .map_or(0.0, |(_, width)| width + (PAGE_GAP + 4.0) * scale);
 
         let preedit_rasters = preedit_text.map(|text| {
             let trimmed: String = text.chars().take(MAX_CHARS * 2).collect();
@@ -457,20 +420,36 @@ impl Painter {
 
         if let Some((rasters, _)) = &preedit_rasters {
             let (ptop, pbottom) = ink_bounds(rasters);
-            let pbaseline = (header_h - (pbottom - ptop)) / 2.0 - ptop + px(2.0);
-            canvas.glyphs(rasters, px(pad + 2.0), pbaseline, colors.preedit);
+            let pbaseline = (header_h - (pbottom - ptop)) / 2.0 - ptop + px(1.0);
+            canvas.glyphs(rasters, px(pad + 6.0), pbaseline, colors.preedit);
+            // 编码栏与候选行之间加一条极淡分割线
+            let divider = [
+                colors.border[0],
+                colors.border[1],
+                colors.border[2],
+                (colors.border[3] as f32 * 0.55) as u8,
+            ];
+            canvas.hline(
+                px(pad + 2.0),
+                header_h,
+                canvas_width as f32 - px(2.0 * (pad + 2.0)),
+                px(1.0),
+                divider,
+            );
         }
 
         let mut x = px(pad);
         for item in &items {
             if item.selected {
-                canvas.round_rect(
+                draw_selected_pill(
+                    &mut canvas,
                     x,
                     header_h + px(ITEM_INSET),
                     item.width,
                     row_h - px(2.0 * ITEM_INSET),
                     px(item_radius),
-                    colors.sel_bg,
+                    px(1.0),
+                    colors,
                 );
             }
             canvas.glyphs(
@@ -509,7 +488,7 @@ impl Painter {
             let pbaseline = header_h + (row_h - (pbottom - ptop)) / 2.0 - ptop;
             canvas.glyphs(
                 rasters,
-                width - px(pad) - raster_width,
+                width - px(pad + 4.0) - raster_width,
                 pbaseline,
                 colors.dim,
             );
@@ -562,6 +541,7 @@ impl Painter {
         } else {
             0.0
         };
+        let header_gap = if has_header { px(6.0).round() } else { 0.0 };
 
         let row_h = px((self.skin.font_size + 14.0).max(30.0)).round();
         let max_item_w = items.iter().map(|i| i.width).fold(0.0f32, f32::max);
@@ -571,6 +551,7 @@ impl Painter {
         let width = px(2.0 * pad) + inner_w;
         let height = px(2.0 * pad)
             + header_h
+            + header_gap
             + row_h * items.len() as f32
             + px(gap) * items.len().saturating_sub(1) as f32;
 
@@ -589,26 +570,48 @@ impl Painter {
             if let Some((rasters, _)) = &preedit_rasters {
                 let (ptop, pbottom) = ink_bounds(rasters);
                 let pbaseline = y + (header_h - (pbottom - ptop)) / 2.0 - ptop;
-                canvas.glyphs(rasters, px(pad + 4.0), pbaseline, colors.preedit);
+                canvas.glyphs(rasters, px(pad + 6.0), pbaseline, colors.preedit);
             }
             if let Some((rasters, pw)) = &page_rasters {
                 let (ptop, pbottom) = ink_bounds(rasters);
                 let pbaseline = y + (header_h - (pbottom - ptop)) / 2.0 - ptop;
                 canvas.glyphs(
                     rasters,
-                    canvas_width as f32 - px(pad + 4.0) - pw,
+                    canvas_width as f32 - px(pad + 6.0) - pw,
                     pbaseline,
                     colors.dim,
                 );
             }
-            y += header_h;
+            let divider = [
+                colors.border[0],
+                colors.border[1],
+                colors.border[2],
+                (colors.border[3] as f32 * 0.55) as u8,
+            ];
+            canvas.hline(
+                px(pad + 2.0),
+                y + header_h + px(1.0),
+                canvas_width as f32 - px(2.0 * (pad + 2.0)),
+                px(1.0),
+                divider,
+            );
+            y += header_h + header_gap;
         }
 
         let x = px(pad);
         let row_w = canvas_width as f32 - px(2.0 * pad);
         for item in &items {
             if item.selected {
-                canvas.round_rect(x, y, row_w, row_h, px(item_radius), colors.sel_bg);
+                draw_selected_pill(
+                    &mut canvas,
+                    x,
+                    y,
+                    row_w,
+                    row_h,
+                    px(item_radius),
+                    px(1.0),
+                    colors,
+                );
             }
             let baseline = y + (row_h - (item.ink.1 - item.ink.0)) / 2.0 - item.ink.0;
             canvas.glyphs(
@@ -703,7 +706,7 @@ fn union(a: (f32, f32), b: (f32, f32)) -> (f32, f32) {
     (a.0.min(b.0), a.1.max(b.1))
 }
 
-/// 绘制外框描边 + 背景底色（`edge == 0` 时不画描边）
+/// 绘制外框描边 + 背景底色（精确 SDF 互补环带，避免半透明底叠画发灰）
 fn draw_frame(
     canvas: &mut Canvas,
     width: i32,
@@ -712,19 +715,46 @@ fn draw_frame(
     edge: f32,
     colors: SkinColors,
 ) {
-    if edge > 0.0 {
-        canvas.round_rect(0.0, 0.0, width as f32, height as f32, radius, colors.border);
-        canvas.round_rect(
-            edge,
-            edge,
-            width as f32 - 2.0 * edge,
-            height as f32 - 2.0 * edge,
-            (radius - edge).max(0.0),
-            colors.bg,
-        );
-    } else {
-        canvas.round_rect(0.0, 0.0, width as f32, height as f32, radius, colors.bg);
-    }
+    canvas.round_rect_framed(
+        0.0,
+        0.0,
+        width as f32,
+        height as f32,
+        radius,
+        edge,
+        colors.bg,
+        colors.border,
+    );
+}
+
+/// 绘制选中项柔光胶囊：填充 `sel_bg`，并叠加极细腻的强调色微边框增强层次感
+#[allow(clippy::too_many_arguments)]
+fn draw_selected_pill(
+    canvas: &mut Canvas,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+    radius: f32,
+    edge: f32,
+    colors: SkinColors,
+) {
+    let subtle_border = [
+        colors.sel_fg[0],
+        colors.sel_fg[1],
+        colors.sel_fg[2],
+        0x26, // ~15% 透明度，让柔光胶囊边界精致而不突兀
+    ];
+    canvas.round_rect_framed(
+        x,
+        y,
+        width,
+        height,
+        radius,
+        edge,
+        colors.sel_bg,
+        subtle_border,
+    );
 }
 
 fn theme_from_skin(skin: &ResolvedSkin) -> Theme {
@@ -858,41 +888,63 @@ mod tests {
     }
 
     #[test]
-    fn 选中项是橙色的() {
+    fn 默认浅色主题选中项是淡冰蓝胶囊() {
         let painter = Painter::new();
+        assert_eq!(painter.theme(), Theme::light());
         let first = painter.render(&preedit(&["你好", "尼好"], 0), 1);
         let second = painter.render(&preedit(&["你好", "尼好"], 1), 1);
-        // 两份图的尺寸一样，只有那块橙色药丸挪了位置 —— 直接比像素
         assert_eq!(first.width, second.width);
         assert_ne!(first.pixels, second.pixels);
 
-        // 第一个候选所在的位置：选中时发橙（R 最大），没选中时是深灰底
-        let x = 14;
+        // 第一个候选所在的位置：选中时是淡冰蓝胶囊（B > R），没选中时是纯净白底（B≈G≈R）
+        let x = 10;
         let y = first.height / 2;
-        assert!(at(&first, x, y)[2] > 200, "选中项该是橙底");
-        assert!(at(&second, x, y)[2] < 100, "没选中就是深灰底");
+        let sel = at(&first, x, y);
+        let normal = at(&second, x, y);
+        assert!(sel[0] > sel[2] + 10, "浅色选中项该带冰蓝色调：{sel:?}");
+        assert!(
+            normal[0] > 235 && normal[1] > 235 && normal[2] > 235,
+            "没选中就是通透白底：{normal:?}"
+        );
     }
 
     #[test]
-    fn 选中项的序号在橙底上看得清() {
-        let painter = Painter::new();
+    fn 深色主题选中项是星蓝微光胶囊() {
+        let painter = Painter::new().with_theme(Theme::dark());
+        let first = painter.render(&preedit(&["你好", "尼好"], 0), 1);
+        let second = painter.render(&preedit(&["你好", "尼好"], 1), 1);
+        assert_eq!(first.width, second.width);
+        assert_ne!(first.pixels, second.pixels);
+
+        // 第一个候选所在的位置：选中时是深邃柔蓝胶囊（B 明显高于 R），没选中时是石墨底
+        let x = 10;
+        let y = first.height / 2;
+        let sel = at(&first, x, y);
+        let normal = at(&second, x, y);
+        assert!(sel[0] > sel[2] + 25, "深色选中项该是柔蓝胶囊：{sel:?}");
+        assert!(normal[0] < 50 && normal[2] < 50, "没选中就是深石墨底：{normal:?}");
+    }
+
+    #[test]
+    fn 选中项的序号在深色胶囊上看得清() {
+        let painter = Painter::new().with_theme(Theme::dark());
         if !painter.has_font() {
             return; // 没字体就没有序号字形可数
         }
         let image = painter.render(&preedit(&["你好", "尼好"], 0), 1);
         // 序号 "1" 在第一项里：框左边留白 + 项左边留白之后的几列
         let from = (PAD + ITEM_PAD) as i32;
-        let dark = count(&image, from, from + 7, |r, _, _| r < 0x90);
-        assert!(dark > 0, "橙底上该有深色的序号字形");
+        let bright = count(&image, from, from + 8, |_, _, b| b > 0x80);
+        assert!(bright > 0, "深蓝胶囊上该有清晰柔和的亮蓝序号字形");
     }
 
     #[test]
     fn 框有一圈描边() {
         let image = Painter::new().render(&preedit(&["你好"], 0), 1);
-        // 上边缘中间那一行是描边色（比框底亮），再往里一行才是框底
+        // 上边缘中间那一行是描边色，再往里几行才是框底
         let edge = at(&image, image.width / 2, 0);
         let inner = at(&image, image.width / 2, 3);
-        assert!(edge[2] > inner[2], "描边该比框底亮：{edge:?} vs {inner:?}");
+        assert_ne!(edge, inner, "描边该与框底有区分：{edge:?} vs {inner:?}");
     }
 
     /// 数一数某个横向区间里满足条件的像素
@@ -911,23 +963,22 @@ mod tests {
 
     #[test]
     fn 框里真的画了字() {
-        let painter = Painter::new();
+        let painter = Painter::new().with_theme(Theme::dark());
         if !painter.has_font() {
             return; // 没中文字体的机器上跳过
         }
-        // 两个候选、选中第二个：左半边是"深底浅字"，数它的笔画像素；
-        // 右半边该是一大块橙色药丸
+        // 两个候选、选中第二个：左半边是"深底柔白字"，右半边是柔蓝胶囊
         let image = painter.render(&preedit(&["你好", "尼好"], 1), 1);
         let half = image.width / 2;
         let strokes = count(&image, 0, half, |r, g, b| r > 150 && g > 150 && b > 150);
         let pill = count(&image, half, image.width, |r, g, b| {
-            r > 200 && (120..200).contains(&g) && b < 120
+            b > r.saturating_add(25) && g > r
         });
         assert!(
             strokes > 100,
             "左边候选该有上百个浅色笔画像素，实际 {strokes}"
         );
-        assert!(pill > 500, "右边该有一大块橙色（选中的那个），实际 {pill}");
+        assert!(pill > 500, "右边该有一大块柔蓝胶囊（选中的那个），实际 {pill}");
     }
 
     #[test]
@@ -964,9 +1015,9 @@ mod tests {
             return; // 没字体的话页码也画不出来（宽度估算还在）
         }
 
-        // 右下角那块确实画了东西（不是背景）
+        // 右下角那块确实画了东西（浅色主题页码是灰暗色，比背景暗）
         let right = count(&paged, paged.width - 30, paged.width, |r, g, b| {
-            r > 100 && g > 100 && b > 100
+            r < 200 && g < 200 && b < 200
         });
         assert!(right > 20, "右下角该有页码，实际 {right} 个像素");
     }
@@ -984,12 +1035,12 @@ mod tests {
 
     #[test]
     fn 全部内置主题名都能解析且切换主题会改变背景色() {
-        for name in pliers_engine::config::POPUP_THEMES {
+        for name in pliers_engine::skin::BUILTIN_THEMES {
             let theme = Theme::by_name(name).unwrap_or_else(|| panic!("缺少主题 {name}"));
             assert_eq!(theme.name, *name);
         }
         assert!(Theme::by_name("nonexistent").is_none());
-        assert_eq!(Theme::from_name("nonexistent"), Theme::dark());
+        assert_eq!(Theme::from_name("nonexistent"), Theme::light());
 
         let input = preedit(&["你好", "世界"], 0);
         let dark = Painter::new()

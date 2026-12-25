@@ -232,16 +232,17 @@ let
       popup = mkSection "候选框外观与自定义皮肤设置。" {
         theme = mkOpt {
           type = lib.types.either (lib.types.enum [
-            "dark"
+            "auto"
             "light"
+            "dark"
             "catppuccin-mocha"
             "catppuccin-latte"
             "nord"
             "tokyo-night"
             "gruvbox-dark"
           ]) lib.types.str;
-          example = "dark";
-          description = "候选框皮肤名（内置主题名、`~/.config/pliers/skins/<name>.toml` 自定义皮肤名或文件路径）。";
+          example = "auto";
+          description = "候选框皮肤名（`auto` 跟随系统且默认浅色、内置主题名、`~/.config/pliers/skins/<name>.toml` 自定义皮肤名或文件路径）。";
         };
 
         layout = mkOpt {

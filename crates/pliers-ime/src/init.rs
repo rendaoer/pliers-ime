@@ -105,10 +105,11 @@ fn run_wizard() -> Result<()> {
     let count = counts[count].0;
 
     let themes = [
-        ("dark", "深灰底 + 橙色高亮（默认）"),
-        ("light", "浅色主题"),
-        ("catppuccin-mocha", "Catppuccin Mocha"),
+        ("auto", "跟随系统（默认清透浅色，系统切深色自动切静谧深色）"),
+        ("light", "清透浅色（柔白底 + 淡冰蓝微光胶囊）"),
+        ("dark", "静谧深色（深石墨底 + 星蓝微光胶囊）"),
         ("catppuccin-latte", "Catppuccin Latte"),
+        ("catppuccin-mocha", "Catppuccin Mocha"),
         ("nord", "Nord"),
         ("tokyo-night", "Tokyo Night"),
         ("gruvbox-dark", "Gruvbox Dark"),

@@ -71,6 +71,64 @@ impl Canvas {
         }
     }
 
+    /// 带精确描边环的圆角矩形：外缘描边与内部背景用 SDF 互补划分，
+    /// 避免半透明背景叠画在满铺描边底色上导致发灰发浑。
+    #[allow(clippy::too_many_arguments)]
+    pub fn round_rect_framed(
+        &mut self,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        radius: f32,
+        edge: f32,
+        bg: [u8; 4],
+        border: [u8; 4],
+    ) {
+        if edge <= 0.0 || border[3] == 0 {
+            self.round_rect(x, y, width, height, radius, bg);
+            return;
+        }
+        let outer_r = radius.min(width / 2.0).min(height / 2.0).max(0.0);
+        let inner_w = (width - 2.0 * edge).max(0.0);
+        let inner_h = (height - 2.0 * edge).max(0.0);
+        let inner_r = (outer_r - edge)
+            .min(inner_w / 2.0)
+            .min(inner_h / 2.0)
+            .max(0.0);
+
+        for py in (y.floor() as i32)..(y + height).ceil() as i32 {
+            for px in (x.floor() as i32)..(x + width).ceil() as i32 {
+                let cx = px as f32 + 0.5;
+                let cy = py as f32 + 0.5;
+                let outer_cov = coverage_of(cx, cy, x, y, width, height, outer_r);
+                if outer_cov <= 0.0 {
+                    continue;
+                }
+                let inner_cov = if inner_w > 0.0 && inner_h > 0.0 {
+                    coverage_of(cx, cy, x + edge, y + edge, inner_w, inner_h, inner_r)
+                } else {
+                    0.0
+                };
+                let ring_cov = (outer_cov - inner_cov).max(0.0);
+                if inner_cov > 0.0 {
+                    self.blend(px, py, bg, inner_cov);
+                }
+                if ring_cov > 0.0 {
+                    self.blend(px, py, border, ring_cov);
+                }
+            }
+        }
+    }
+
+    /// 画一条水平细线（用于编码栏与候选区之间的柔和分隔）
+    pub fn hline(&mut self, x: f32, y: f32, width: f32, thickness: f32, color: [u8; 4]) {
+        if width <= 0.0 || thickness <= 0.0 || color[3] == 0 {
+            return;
+        }
+        self.round_rect(x, y, width, thickness, 0.0, color);
+    }
+
     /// 贴一行已经光栅化好的字：`rax` 是整行的起点，`baseline` 是基线
     pub fn glyphs(&mut self, rasters: &[Raster], rax: f32, baseline: f32, color: [u8; 4]) {
         for raster in rasters {

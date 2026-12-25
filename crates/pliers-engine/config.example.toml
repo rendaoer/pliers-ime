@@ -104,17 +104,18 @@ kind = "full-pinyin"
 # ---- 托盘菜单 ---------------------------------------------------------------
 [tray]
 # 右键菜单样式：
-#   "grouped" = 分组子菜单（好看、紧凑；但 Noctalia 的子菜单弹出来后退不回一级）
+#   "grouped" = 分组子菜单（紧凑整洁；保留“关闭二级菜单”以兼容 Noctalia）
 #   "flat"    = 一层平铺（好翻；菜单会长一点）
-# 菜单顶部那行「菜单样式」也可以直接点着切换。
+# 菜单底部的「切换为平铺/分组菜单」也可以直接点着切换。
 # menu = "grouped"
 
 # ---- 候选框皮肤与外观 -------------------------------------------------------
 [popup]
-# 内置主题：dark | light | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark
+# 主题：auto（默认，跟随系统：浅色用 light，系统切深色自动切 dark）
+# 内置主题：light | dark | catppuccin-mocha | catppuccin-latte | nord | tokyo-night | gruvbox-dark
 # 也可填写自定义皮肤名（~/.config/pliers/skins/<name>.toml）或皮肤文件路径。
 # 用 `pliers skin create my-skin` 创建自定义皮肤，`pliers skin use my-skin` 启用。
-# theme = "dark"
+# theme = "auto"
 
 # 排列方向：horizontal（横排，默认）| vertical（竖排）
 # layout = "horizontal"
@@ -123,7 +124,7 @@ kind = "full-pinyin"
 # 可选：自定义字体家族名或字体文件路径
 # font = "Noto Sans CJK SC"
 # font_size = 19.0
-# radius = 10.0
+# radius = 12.0
 # item_radius = 7.0
 # border_width = 1.0
 

@@ -202,9 +202,9 @@ fn create_cmd(args: &[String]) -> Result<()> {
     }
     parsed.ensure_max_positional(1, "skin create")?;
     let Some(name) = parsed.at(0) else {
-        return Err("用法：pliers skin create <名字> [--from dark|nord|...] [--layout horizontal|vertical]".into());
+        return Err("用法：pliers skin create <名字> [--from light|dark|nord|...] [--layout horizontal|vertical]".into());
     };
-    let base = parsed.value("from").unwrap_or("dark");
+    let base = parsed.value("from").unwrap_or("light");
     if SkinColors::builtin(base).is_none() {
         return Err(format!(
             "--from 的基准主题 {base:?} 不存在（可选：{}）",
@@ -286,7 +286,8 @@ fn show_cmd(args: &[String]) -> Result<()> {
     if let Some(name) = parsed.at(0) {
         config.popup.theme = name.to_string();
     }
-    let resolved = config.resolve_skin()?;
+    let system_theme = pliers_wayland::theme::detect();
+    let resolved = config.resolve_skin_for(system_theme)?;
 
     if parsed.has("json") {
         let c = resolved.colors;

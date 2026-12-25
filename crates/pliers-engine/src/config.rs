@@ -21,7 +21,7 @@ use serde::Deserialize;
 use crate::custom_scheme::{self, CustomSchemeFile};
 use crate::dict::{Dict, Result};
 use crate::scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
-use crate::skin::{self, ColorOverrides, PopupLayout, ResolvedSkin};
+use crate::skin::{self, ColorOverrides, PopupLayout, ResolvedSkin, SystemColorScheme};
 use crate::{Mode, Settings, ToggleKeys};
 
 /// 默认配置文件路径（找不到就用内置默认值）
@@ -175,13 +175,22 @@ fn default_english_limit() -> usize {
     5
 }
 
-/// 内置候选框主题名列表（与 `crate::skin::BUILTIN_THEMES` 一一对应）
-pub const POPUP_THEMES: &[&str] = skin::BUILTIN_THEMES;
+/// 候选框主题选项列表（`auto` 跟随系统 + 7 套内置主题）
+pub const POPUP_THEMES: &[&str] = &[
+    "auto",
+    "light",
+    "dark",
+    "catppuccin-mocha",
+    "catppuccin-latte",
+    "nord",
+    "tokyo-night",
+    "gruvbox-dark",
+];
 
 /// 候选框主题与皮肤配置
 #[derive(Debug, Clone, Deserialize)]
 pub struct PopupConfig {
-    /// 主题名或自定义皮肤名/路径（默认 `dark`）
+    /// 主题名或自定义皮肤名/路径（默认 `auto`：默认浅色 `light`，系统切深色自动切 `dark`）
     #[serde(default = "default_popup_theme")]
     pub theme: String,
     /// 可选：排列方向覆盖（`horizontal` 横排 | `vertical` 竖排）
@@ -243,7 +252,7 @@ impl Default for PopupConfig {
 }
 
 fn default_popup_theme() -> String {
-    "dark".to_string()
+    skin::THEME_AUTO.to_string()
 }
 
 /// 托盘图标/右键菜单的界面偏好
@@ -480,9 +489,17 @@ impl Config {
         }
     }
 
-    /// 解析最终候选框皮肤（合并内置主题 + 皮肤文件 + `[popup]` 内联覆盖）
+    /// 解析最终候选框皮肤（合并内置主题 + 皮肤文件 + `[popup]` 内联覆盖，默认浅色基准）
     pub fn resolve_skin(&self) -> std::result::Result<ResolvedSkin, String> {
         skin::resolve(&self.popup)
+    }
+
+    /// 结合当前系统配色偏好解析最终候选框皮肤
+    pub fn resolve_skin_for(
+        &self,
+        system: SystemColorScheme,
+    ) -> std::result::Result<ResolvedSkin, String> {
+        skin::resolve_with_system(&self.popup, system)
     }
 
     /// 需要热监听的所有文件：`config.toml` + 当前自定义皮肤文件 + 当前自定义方案文件（及其纯文本码表）
@@ -711,7 +728,7 @@ impl Config {
     /// | `english.path` | 词表文件（默认 `~/.local/share/pliers/english.txt`） |
     /// | `english.extra` | 自己额外加的英文词（排在最前面） |
     /// | `tray.menu` | `grouped`（分组子菜单）/ `flat`（一层平铺） |
-    /// | `popup.theme` | `dark` / `light` / `catppuccin-mocha` / `catppuccin-latte` / `nord` / `tokyo-night` / `gruvbox-dark` |
+    /// | `popup.theme` | `auto`（跟随系统，默认浅色）/ `light` / `dark` / `catppuccin-mocha` / `catppuccin-latte` / `nord` / `tokyo-night` / `gruvbox-dark` |
     ///
     /// 换 `kind` 时会把另一套方案的字段带过去（比如全拼 → 双拼保留原来的键位），
     /// 省得每换一次都要重设一遍。报错信息是给用户看的，所以都说人话
@@ -865,7 +882,9 @@ impl Config {
             "popup.theme" => {
                 let raw = value.trim();
                 let normalized = raw.to_ascii_lowercase();
-                if POPUP_THEMES.contains(&normalized.as_str()) {
+                if skin::is_auto_theme(raw) {
+                    self.popup.theme = skin::THEME_AUTO.to_string();
+                } else if POPUP_THEMES.contains(&normalized.as_str()) {
                     self.popup.theme = normalized;
                 } else if skin::skin_exists(raw) {
                     // 顺带试解析一遍自定义皮肤，语法错了早拦住
@@ -875,7 +894,7 @@ impl Config {
                     self.popup.theme = raw.to_string();
                 } else {
                     return Err(format!(
-                        "{key} 找不到皮肤 {value:?}（内置：{}；自定义皮肤放在 {}）",
+                        "{key} 找不到皮肤 {value:?}（可选：{}；自定义皮肤放在 {}）",
                         POPUP_THEMES.join(" / "),
                         skin::skins_dir().display()
                     ));
@@ -1169,6 +1188,18 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
                 array.push(key);
             }
             toml_edit::value(array)
+        }
+        "popup.theme" => {
+            if skin::is_auto_theme(value) {
+                toml_edit::value(skin::THEME_AUTO)
+            } else {
+                let normalized = value.trim().to_ascii_lowercase();
+                if POPUP_THEMES.contains(&normalized.as_str()) {
+                    toml_edit::value(normalized)
+                } else {
+                    toml_edit::value(value.trim())
+                }
+            }
         }
         "popup.layout" => match PopupLayout::parse(value) {
             Ok(layout) => toml_edit::value(layout.as_str()),
@@ -1714,9 +1745,18 @@ mod tests {
     }
 
     #[test]
-    fn 候选框主题默认深色且支持切换和写回() {
+    fn 候选框主题默认跟随系统浅色且支持切换和写回() {
         let mut config = Config::default();
-        assert_eq!(config.popup.theme, "dark");
+        assert_eq!(config.popup.theme, "auto");
+        assert_eq!(config.resolve_skin().unwrap().name, "light");
+        assert_eq!(
+            config.resolve_skin_for(SystemColorScheme::Light).unwrap().name,
+            "light"
+        );
+        assert_eq!(
+            config.resolve_skin_for(SystemColorScheme::Dark).unwrap().name,
+            "dark"
+        );
 
         config.set("popup.theme", "nord").unwrap();
         assert_eq!(config.popup.theme, "nord");
@@ -1724,8 +1764,11 @@ mod tests {
         config.set("popup.theme", "Tokyo-Night").unwrap();
         assert_eq!(config.popup.theme, "tokyo-night");
 
+        config.set("popup.theme", "system").unwrap();
+        assert_eq!(config.popup.theme, "auto");
+
         assert!(config.set("popup.theme", "unknown-theme").is_err());
-        assert_eq!(config.popup.theme, "tokyo-night", "报错了就不该改动");
+        assert_eq!(config.popup.theme, "auto", "报错了就不该改动");
 
         let parsed = Config::parse("[popup]\ntheme = \"catppuccin-mocha\"\n").unwrap();
         assert_eq!(parsed.popup.theme, "catppuccin-mocha");

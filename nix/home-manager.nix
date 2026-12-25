@@ -117,7 +117,7 @@ in
           engine.toggle_keys = [ "ctrl+space" ];
           dict.max_candidates = 9;
           tray.menu = "grouped";
-          popup.theme = "dark";
+          popup.theme = "auto";
         }
       '';
       description = ''

@@ -17,3 +17,5 @@ libc = "0.2"
 # 托盘图标（StatusNotifierItem）：Noctalia / waybar 这类 tray 会自动收。
 # 只用 blocking 那套 API，不带 tokio。
 ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+# 读取并实时监听 XDG Desktop Portal 系统浅色/深色主题（与 ksni 复用同一套 zbus，无额外依赖）
+zbus = { version = "5", default-features = false, features = ["blocking-api", "async-io"] }

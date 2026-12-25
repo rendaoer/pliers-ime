@@ -6,9 +6,9 @@
 //! SNI 是现成的、所有 tray 都认的标准。
 //!
 //! 图标是 `pliers-popup` 画的单色「中」/「英」/「?」，22/33/44px 各一份
-//!（1.5x 屏正好用 33px，不会被缩放糊掉）。托盘每 500ms 通过控制 socket 读一次
-//! `status`，菜单里的输入方案/双拼键位/开关都跟着它走；左键直接切中英文，
-//! 右键是配置菜单。
+//!（1.5x 屏正好用 33px，不会被缩放糊掉），并准备浅色/深色两套配色，随系统主题自动切换。
+//! 托盘每 500ms 通过控制 socket 读一次 `status`，菜单里的输入方案/双拼键位/主题/布局/开关
+//! 都跟着它走；左键直接切中英文，右键是配置菜单。
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,29 +17,50 @@ use std::time::Duration;
 use ksni::blocking::{Handle, TrayMethods};
 use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
 use ksni::{Icon, ToolTip, Tray};
+use pliers_engine::skin::{self, SystemColorScheme};
 
-use crate::control;
+use crate::{control, theme};
 
 const UNKNOWN: u8 = 0;
 const CHINESE: u8 = 1;
 const ENGLISH: u8 = 2;
 
-/// 单色前景：白字带一圈深色描边，深/浅 bar 上都看得见
-const INK: [u8; 4] = [0xE8, 0xE8, 0xE8, 0xFF];
+/// 浅色状态栏前景：深墨色字 + 柔和浅描边
+const LIGHT_INK: [u8; 4] = [0x1F, 0x23, 0x28, 0xFF];
+const LIGHT_OUTLINE: [u8; 4] = [0xFF, 0xFF, 0xFF, 0x70];
 
-/// 托盘图标的一套像素图（1x / 1.5x / 2x）
-struct Icons {
+/// 深色状态栏前景：柔白字 + 半透明深描边
+const DARK_INK: [u8; 4] = [0xEC, 0xEC, 0xF0, 0xFF];
+const DARK_OUTLINE: [u8; 4] = [0x00, 0x00, 0x00, 0x90];
+
+/// 一组单色图标（1x / 1.5x / 2x）
+struct GlyphSet {
     unknown: Vec<Icon>,
     chinese: Vec<Icon>,
     english: Vec<Icon>,
 }
 
-impl Icons {
+impl GlyphSet {
     fn for_mode(&self, mode: u8) -> &[Icon] {
         match mode {
             CHINESE => &self.chinese,
             ENGLISH => &self.english,
             _ => &self.unknown,
+        }
+    }
+}
+
+/// 浅色/深色两套托盘图标，随系统配色自动切换
+struct Icons {
+    light: GlyphSet,
+    dark: GlyphSet,
+}
+
+impl Icons {
+    fn for_state(&self, mode: u8, system_theme: SystemColorScheme) -> &[Icon] {
+        match system_theme {
+            SystemColorScheme::Light => self.light.for_mode(mode),
+            SystemColorScheme::Dark => self.dark.for_mode(mode),
         }
     }
 }
@@ -57,12 +78,21 @@ struct Snapshot {
     sentence: bool,
     punctuation: bool,
     english: bool,
+    predict: bool,
     indicator: bool,
     candidates: usize,
     toggle: String,
     wubi_ready: bool,
     /// 右键菜单样式：`grouped`（分组子菜单）/ `flat`（一层平铺）
     menu: String,
+    /// 配置中的主题名（`auto` / `light` / `dark` / 内置名 / 自定义皮肤）
+    popup_theme: String,
+    /// 候选框排列方向：`horizontal` / `vertical`
+    popup_layout: String,
+    /// 系统配色偏好（浅色 / 深色）
+    system_theme: SystemColorScheme,
+    /// 当前实际生效的主题名
+    effective_theme: String,
 }
 
 impl Default for Snapshot {
@@ -75,11 +105,16 @@ impl Default for Snapshot {
             sentence: false,
             punctuation: false,
             english: false,
+            predict: false,
             indicator: false,
             candidates: 9,
             toggle: String::new(),
             wubi_ready: false,
             menu: "grouped".into(),
+            popup_theme: skin::THEME_AUTO.into(),
+            popup_layout: "horizontal".into(),
+            system_theme: SystemColorScheme::Light,
+            effective_theme: "light".into(),
         }
     }
 }
@@ -100,11 +135,16 @@ impl Snapshot {
                 "sentence" => snapshot.sentence = value == "true",
                 "chinese_punctuation" => snapshot.punctuation = value == "true",
                 "english" => snapshot.english = value == "true",
+                "predict" => snapshot.predict = value == "true",
                 "indicator" => snapshot.indicator = value == "true",
                 "candidates" => snapshot.candidates = value.parse().unwrap_or(9),
                 "toggle" => snapshot.toggle = value.to_string(),
                 "wubi_ready" => snapshot.wubi_ready = value == "true",
                 "tray_menu" => snapshot.menu = value.to_string(),
+                "popup_theme" => snapshot.popup_theme = value.to_string(),
+                "popup_layout" => snapshot.popup_layout = value.to_string(),
+                "system_theme" => snapshot.system_theme = parse_system_theme(value),
+                "effective_theme" => snapshot.effective_theme = value.to_string(),
                 _ => {}
             }
         }
@@ -117,6 +157,23 @@ struct PliersTray {
     snapshot: Snapshot,
     icons: Arc<Icons>,
     socket: PathBuf,
+}
+
+impl PliersTray {
+    fn toggle_mode(&mut self) {
+        // `quiet`：托盘自己就是状态反馈，不用再在光标处弹「中/英」。
+        // 图标立刻翻过去，控制命令丢到后台线程发 —— 点击不等 socket 往返，
+        // 也不卡桌面的 DBus 线程；下一次 500ms 轮询会校正。
+        let next = match self.snapshot.mode {
+            CHINESE => ENGLISH,
+            ENGLISH => CHINESE,
+            _ => UNKNOWN,
+        };
+        if next != UNKNOWN {
+            self.snapshot.mode = next;
+        }
+        fire(self.socket.clone(), "toggle quiet");
+    }
 }
 
 impl Tray for PliersTray {
@@ -133,51 +190,45 @@ impl Tray for PliersTray {
     }
 
     fn icon_pixmap(&self) -> Vec<Icon> {
-        self.icons.for_mode(self.snapshot.mode).to_vec()
+        self.icons
+            .for_state(self.snapshot.mode, self.snapshot.system_theme)
+            .to_vec()
     }
 
     fn tool_tip(&self) -> ToolTip {
         let description = format!(
-            "{} · {} · 左键切中英文，右键配置",
+            "{} · {} · 主题：{} · 左键切中英，右键配置",
             mode_word(self.snapshot.mode),
             scheme_label(&self.snapshot),
+            theme_summary(&self.snapshot),
         );
         ToolTip {
             title: "pliers 输入法".into(),
             description,
-            icon_pixmap: self.icons.for_mode(self.snapshot.mode).to_vec(),
+            icon_pixmap: self
+                .icons
+                .for_state(self.snapshot.mode, self.snapshot.system_theme)
+                .to_vec(),
             ..Default::default()
         }
     }
 
     fn activate(&mut self, _x: i32, _y: i32) {
-        // `quiet`：托盘自己就是状态反馈，不用再在光标处弹「中/英」。
-        // 图标立刻翻过去，控制命令丢到后台线程发 —— 点击不等 socket 往返，
-        // 也不卡桌面的 DBus 线程；下一次 500ms 轮询会校正。
-        let next = match self.snapshot.mode {
-            CHINESE => ENGLISH,
-            ENGLISH => CHINESE,
-            _ => UNKNOWN,
-        };
-        if next != UNKNOWN {
-            self.snapshot.mode = next;
-        }
-        fire(self.socket.clone(), "toggle quiet");
+        self.toggle_mode();
     }
 
     fn menu(&self) -> Vec<MenuItem<Self>> {
         let s = &self.snapshot;
-        // 第一行是状态，第二行是菜单样式开关。Noctalia 的分组子菜单是向下展开的
-        // 独立弹层（会盖住下面的项、也没有"返回上一级"），所以留一个随时能切到
-        // 平铺的逃生口；切完菜单会关掉，重新打开就是新样式。
         let mut items: Vec<MenuItem<Self>> = vec![
+            // 第一行：当前状态摘要
             StandardItem {
                 label: format!("pliers · {} · {}", mode_word(s.mode), scheme_label(s)),
                 enabled: false,
                 ..Default::default()
             }
             .into(),
-            style_item(s),
+            // 第二行：一键切换中英文（对不触发左键 activate 的面板尤其方便）
+            mode_toggle_item(s),
             MenuItem::Separator,
         ];
         if s.menu == "flat" {
@@ -185,31 +236,35 @@ impl Tray for PliersTray {
         } else {
             items.extend(grouped_items(s));
         }
+        items.push(MenuItem::Separator);
+        items.extend(switch_items(s));
+        items.push(MenuItem::Separator);
+        items.extend(footer_items(s));
         items
     }
 }
 
-/// 菜单样式开关：分组（好看）/ 平铺（好翻）
-fn style_item(s: &Snapshot) -> MenuItem<PliersTray> {
-    let (label, next) = if s.menu == "flat" {
-        ("切换为分组菜单", "grouped")
-    } else {
-        ("切换为平铺菜单", "flat")
+/// 顶部快捷中英文切换项
+fn mode_toggle_item(s: &Snapshot) -> MenuItem<PliersTray> {
+    let (label, enabled) = match s.mode {
+        CHINESE => ("切换为英文模式", true),
+        ENGLISH => ("切换为中文模式", true),
+        _ => ("切换中英文", false),
     };
     StandardItem {
         label: label.into(),
-        activate: Box::new(move |tray: &mut PliersTray| {
-            tray.snapshot.menu = next.into();
-            save(tray, format!("tray.menu {next}"));
+        enabled,
+        activate: Box::new(|tray: &mut PliersTray| {
+            tray.toggle_mode();
         }),
         ..Default::default()
     }
     .into()
 }
 
-/// 分组子菜单：好看、紧凑，但 Noctalia 里子菜单弹出来之后退不回一级
+/// 分组子菜单：紧凑整洁；保留「关闭二级菜单」以兼容 Noctalia 的向下展开弹层
 fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
-    vec![
+    let mut items: Vec<MenuItem<PliersTray>> = vec![
         // Noctalia 里任何“叶子项”点下去都会关掉整个菜单；所以这个“关闭”项得
         // 做成一个带隐藏子项的 SubMenu：点击时宿主走 openSubmenuAtLevel(0, ...)，
         // 先把已经打开的子菜单收掉，再发现这层没有可显示的子项，就不会再开新的。
@@ -228,142 +283,292 @@ fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         }
         .into(),
         SubMenu {
-            label: format!("输入方案：{}", kind_label(&s.kind)),
-            submenu: vec![
-                RadioGroup {
-                    selected: kind_index(&s.kind),
-                    select: Box::new(|tray: &mut PliersTray, index: usize| {
-                        let kind = ["full-pinyin", "double-pinyin", "wubi"][index.min(2)];
-                        tray.snapshot.kind = kind.into();
-                        if kind != "double-pinyin" {
-                            tray.snapshot.layout.clear();
-                        }
-                        if kind == "wubi" {
-                            tray.snapshot.sentence = false;
-                        }
-                        save(tray, format!("scheme.kind {kind}"));
-                    }),
-                    options: vec![
-                        RadioItem {
-                            label: "全拼".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: "双拼".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: if s.wubi_ready {
-                                "五笔".into()
-                            } else {
-                                "五笔（没有 wubi.db）".into()
-                            },
-                            enabled: s.wubi_ready,
-                            ..Default::default()
-                        },
-                    ],
-                }
-                .into(),
-            ],
+            label: format!("输入方案：{}", scheme_label(s)),
+            submenu: vec![scheme_radio(s)],
             ..Default::default()
         }
         .into(),
+    ];
+
+    // 仅双拼时展示键位分组，避免全拼/五笔时灰占一行
+    if s.kind == "double-pinyin" {
+        items.push(
+            SubMenu {
+                label: format!("双拼键位：{}", layout_label(&s.layout)),
+                submenu: vec![layout_radio(s)],
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
+
+    items.push(
         SubMenu {
-            label: format!("双拼键位：{}", layout_label(&s.layout)),
-            enabled: s.kind == "double-pinyin",
-            submenu: vec![
-                RadioGroup {
-                    selected: layout_index(&s.layout),
-                    select: Box::new(|tray: &mut PliersTray, index: usize| {
-                        let layout = ["natural", "flypy", "mspy"][index.min(2)];
-                        tray.snapshot.layout = layout.into();
-                        save(tray, format!("scheme.layout {layout}"));
-                    }),
-                    options: vec![
-                        RadioItem {
-                            label: "自然码".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: "小鹤".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: "微软".into(),
-                            ..Default::default()
-                        },
-                    ],
-                }
-                .into(),
-            ],
+            label: format!("外观主题：{}", theme_summary(s)),
+            submenu: vec![theme_radio(s, false)],
             ..Default::default()
         }
         .into(),
+    );
+    items.push(
+        SubMenu {
+            label: format!("候选布局：{}", popup_layout_label(&s.popup_layout)),
+            submenu: vec![popup_layout_radio(s)],
+            ..Default::default()
+        }
+        .into(),
+    );
+    items.push(
         SubMenu {
             label: format!("中英切换键：{}", toggle_label(&s.toggle)),
-            submenu: vec![
-                RadioGroup {
-                    selected: toggle_index(&s.toggle),
-                    select: Box::new(|tray: &mut PliersTray, index: usize| {
-                        let keys = ["ctrl+space", "shift", "ctrl+space,shift"][index.min(2)];
-                        tray.snapshot.toggle = keys.into();
-                        save(tray, format!("engine.toggle_keys {keys}"));
-                    }),
-                    options: vec![
-                        RadioItem {
-                            label: "Ctrl+空格".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: "轻按 Shift".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: "两个都要".into(),
-                            ..Default::default()
-                        },
-                    ],
-                }
-                .into(),
-            ],
+            submenu: vec![toggle_radio(s)],
             ..Default::default()
         }
         .into(),
+    );
+    items.push(
         SubMenu {
-            label: format!("候选个数：{}", s.candidates),
-            submenu: vec![
-                RadioGroup {
-                    selected: candidates_index(s.candidates),
-                    select: Box::new(|tray: &mut PliersTray, index: usize| {
-                        let count = [5, 7, 9][index.min(2)];
-                        tray.snapshot.candidates = count;
-                        save(tray, format!("dict.max_candidates {count}"));
-                    }),
-                    options: vec![
-                        RadioItem {
-                            label: "5".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: "7".into(),
-                            ..Default::default()
-                        },
-                        RadioItem {
-                            label: "9".into(),
-                            ..Default::default()
-                        },
-                    ],
-                }
-                .into(),
-            ],
+            label: format!("候选个数：{} 个", s.candidates),
+            submenu: vec![candidates_radio(s)],
             ..Default::default()
         }
         .into(),
-        MenuItem::Separator,
+    );
+
+    items
+}
+
+/// 一层平铺：每组一个灰色标题 + 直接的选项，点一下就能选，不会被盖住
+fn flat_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
+    let mut items: Vec<MenuItem<PliersTray>> = Vec::new();
+
+    items.push(section(format!("输入方案：{}", scheme_label(s))));
+    items.push(scheme_radio(s));
+
+    if s.kind == "double-pinyin" {
+        items.push(section(format!("双拼键位：{}", layout_label(&s.layout))));
+        items.push(layout_radio(s));
+    }
+
+    // 平铺模式只铺开最常用的 3 项（跟随系统 / 浅色 / 深色），避免菜单过长
+    items.push(section(format!("外观主题：{}", theme_summary(s))));
+    items.push(theme_radio(s, true));
+
+    items.push(section(format!(
+        "候选布局：{}",
+        popup_layout_label(&s.popup_layout)
+    )));
+    items.push(popup_layout_radio(s));
+
+    items.push(section(format!("中英切换键：{}", toggle_label(&s.toggle))));
+    items.push(toggle_radio(s));
+
+    items.push(section(format!("候选个数：{} 个", s.candidates)));
+    items.push(candidates_radio(s));
+
+    items
+}
+
+/// 输入方案单选组
+fn scheme_radio(s: &Snapshot) -> MenuItem<PliersTray> {
+    RadioGroup {
+        selected: kind_index(&s.kind),
+        select: Box::new(|tray: &mut PliersTray, index: usize| {
+            let kind = ["full-pinyin", "double-pinyin", "wubi"][index.min(2)];
+            tray.snapshot.kind = kind.into();
+            if kind != "double-pinyin" {
+                tray.snapshot.layout.clear();
+            }
+            if kind == "wubi" {
+                tray.snapshot.sentence = false;
+            }
+            save(tray, format!("scheme.kind {kind}"));
+        }),
+        options: vec![
+            RadioItem {
+                label: "全拼".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "双拼".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: if s.wubi_ready {
+                    "五笔".into()
+                } else {
+                    "五笔（无 wubi.db）".into()
+                },
+                enabled: s.wubi_ready,
+                ..Default::default()
+            },
+        ],
+    }
+    .into()
+}
+
+/// 双拼键位单选组
+fn layout_radio(s: &Snapshot) -> MenuItem<PliersTray> {
+    RadioGroup {
+        selected: layout_index(&s.layout),
+        select: Box::new(|tray: &mut PliersTray, index: usize| {
+            let layout = ["natural", "flypy", "mspy"][index.min(2)];
+            tray.snapshot.layout = layout.into();
+            save(tray, format!("scheme.layout {layout}"));
+        }),
+        options: vec![
+            RadioItem {
+                label: "自然码".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "小鹤".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "微软".into(),
+                ..Default::default()
+            },
+        ],
+    }
+    .into()
+}
+
+/// 完整主题列表（与 `POPUP_THEMES` 对齐，跟随系统与浅色置顶）
+const FULL_THEME_KEYS: &[&str] = &[
+    "auto",
+    "light",
+    "dark",
+    "catppuccin-latte",
+    "catppuccin-mocha",
+    "nord",
+    "tokyo-night",
+    "gruvbox-dark",
+];
+
+/// 平铺模式精简主题列表（高频三项，避免平铺过长）
+const COMPACT_THEME_KEYS: &[&str] = &["auto", "light", "dark"];
+
+/// 外观主题单选组（`compact = true` 仅展示跟随系统 / 浅色 / 深色）
+fn theme_radio(s: &Snapshot, compact: bool) -> MenuItem<PliersTray> {
+    let keys = if compact {
+        COMPACT_THEME_KEYS
+    } else {
+        FULL_THEME_KEYS
+    };
+    let options = keys
+        .iter()
+        .map(|&key| RadioItem {
+            label: if key == "auto" {
+                format!("跟随系统（当前：{}）", s.system_theme.label())
+            } else {
+                theme_name_label(key).to_string()
+            },
+            ..Default::default()
+        })
+        .collect();
+
+    RadioGroup {
+        selected: theme_index(&s.popup_theme, keys),
+        select: Box::new(move |tray: &mut PliersTray, index: usize| {
+            let chosen = keys[index.min(keys.len() - 1)];
+            tray.snapshot.popup_theme = chosen.into();
+            tray.snapshot.effective_theme = if chosen == "auto" {
+                tray.snapshot.system_theme.theme_name().into()
+            } else {
+                chosen.into()
+            };
+            save(tray, format!("popup.theme {chosen}"));
+        }),
+        options,
+    }
+    .into()
+}
+
+/// 候选框排列方向单选组
+fn popup_layout_radio(s: &Snapshot) -> MenuItem<PliersTray> {
+    RadioGroup {
+        selected: popup_layout_index(&s.popup_layout),
+        select: Box::new(|tray: &mut PliersTray, index: usize| {
+            let layout = ["horizontal", "vertical"][index.min(1)];
+            tray.snapshot.popup_layout = layout.into();
+            save(tray, format!("popup.layout {layout}"));
+        }),
+        options: vec![
+            RadioItem {
+                label: "横排".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "竖排".into(),
+                ..Default::default()
+            },
+        ],
+    }
+    .into()
+}
+
+/// 中英切换键单选组
+fn toggle_radio(s: &Snapshot) -> MenuItem<PliersTray> {
+    RadioGroup {
+        selected: toggle_index(&s.toggle),
+        select: Box::new(|tray: &mut PliersTray, index: usize| {
+            let keys = ["ctrl+space", "shift", "ctrl+space,shift"][index.min(2)];
+            tray.snapshot.toggle = keys.into();
+            save(tray, format!("engine.toggle_keys {keys}"));
+        }),
+        options: vec![
+            RadioItem {
+                label: "Ctrl+空格".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "轻按 Shift".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "两个都要".into(),
+                ..Default::default()
+            },
+        ],
+    }
+    .into()
+}
+
+/// 候选个数单选组
+fn candidates_radio(s: &Snapshot) -> MenuItem<PliersTray> {
+    RadioGroup {
+        selected: candidates_index(s.candidates),
+        select: Box::new(|tray: &mut PliersTray, index: usize| {
+            let count = [5, 7, 9][index.min(2)];
+            tray.snapshot.candidates = count;
+            save(tray, format!("dict.max_candidates {count}"));
+        }),
+        options: vec![
+            RadioItem {
+                label: "5 个".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "7 个".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "9 个".into(),
+                ..Default::default()
+            },
+        ],
+    }
+    .into()
+}
+
+/// 常用功能开关区（分组与平铺共用）
+fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
+    vec![
         CheckmarkItem {
             label: "整句候选".into(),
             checked: s.sentence,
-            enabled: s.kind != "wubi",
+            enabled: s.kind != "wubi" && s.kind != "custom",
             activate: Box::new(|tray: &mut PliersTray| {
                 let next = !tray.snapshot.sentence;
                 tray.snapshot.sentence = next;
@@ -395,6 +600,17 @@ fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         }
         .into(),
         CheckmarkItem {
+            label: "联想候选".into(),
+            checked: s.predict,
+            activate: Box::new(|tray: &mut PliersTray| {
+                let next = !tray.snapshot.predict;
+                tray.snapshot.predict = next;
+                save(tray, format!("engine.predict {next}"));
+            }),
+            ..Default::default()
+        }
+        .into(),
+        CheckmarkItem {
             label: "中英提示".into(),
             checked: s.indicator,
             activate: Box::new(|tray: &mut PliersTray| {
@@ -405,7 +621,13 @@ fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
             ..Default::default()
         }
         .into(),
-        MenuItem::Separator,
+    ]
+}
+
+/// 底部工具区：菜单样式切换 + 重新读配置（不抢占顶部常用操作视线）
+fn footer_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
+    vec![
+        style_item(s),
         StandardItem {
             label: "重新读配置".into(),
             activate: Box::new(|tray: &mut PliersTray| {
@@ -417,200 +639,22 @@ fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
     ]
 }
 
-/// 一层平铺：每组一个灰色标题 + 直接的选项，点一下就能选，不会被盖住
-fn flat_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
-    let mut items: Vec<MenuItem<PliersTray>> = Vec::new();
-
-    items.push(section(format!("输入方案：{}", kind_label(&s.kind))));
-    items.push(
-        RadioGroup {
-            selected: kind_index(&s.kind),
-            select: Box::new(|tray: &mut PliersTray, index: usize| {
-                let kind = ["full-pinyin", "double-pinyin", "wubi"][index.min(2)];
-                tray.snapshot.kind = kind.into();
-                if kind != "double-pinyin" {
-                    tray.snapshot.layout.clear();
-                }
-                if kind == "wubi" {
-                    tray.snapshot.sentence = false;
-                }
-                save(tray, format!("scheme.kind {kind}"));
-            }),
-            options: vec![
-                RadioItem {
-                    label: "全拼".into(),
-                    ..Default::default()
-                },
-                RadioItem {
-                    label: "双拼".into(),
-                    ..Default::default()
-                },
-                RadioItem {
-                    label: if s.wubi_ready {
-                        "五笔".into()
-                    } else {
-                        "五笔（无 wubi.db）".into()
-                    },
-                    enabled: s.wubi_ready,
-                    ..Default::default()
-                },
-            ],
-        }
-        .into(),
-    );
-
-    // 不是双拼时这一组整块收起来：灰着一整组反而更碍事
-    if s.kind == "double-pinyin" {
-        items.push(section(format!("双拼键位：{}", layout_label(&s.layout))));
-        items.push(
-            RadioGroup {
-                selected: layout_index(&s.layout),
-                select: Box::new(|tray: &mut PliersTray, index: usize| {
-                    let layout = ["natural", "flypy", "mspy"][index.min(2)];
-                    tray.snapshot.layout = layout.into();
-                    save(tray, format!("scheme.layout {layout}"));
-                }),
-                options: vec![
-                    RadioItem {
-                        label: "自然码".into(),
-                        ..Default::default()
-                    },
-                    RadioItem {
-                        label: "小鹤".into(),
-                        ..Default::default()
-                    },
-                    RadioItem {
-                        label: "微软".into(),
-                        ..Default::default()
-                    },
-                ],
-            }
-            .into(),
-        );
+/// 菜单样式开关：分组（紧凑）/ 平铺（好翻）
+fn style_item(s: &Snapshot) -> MenuItem<PliersTray> {
+    let (label, next) = if s.menu == "flat" {
+        ("切换为分组菜单", "grouped")
+    } else {
+        ("切换为平铺菜单", "flat")
+    };
+    StandardItem {
+        label: label.into(),
+        activate: Box::new(move |tray: &mut PliersTray| {
+            tray.snapshot.menu = next.into();
+            save(tray, format!("tray.menu {next}"));
+        }),
+        ..Default::default()
     }
-
-    items.push(section(format!("中英切换键：{}", toggle_label(&s.toggle))));
-    items.push(
-        RadioGroup {
-            selected: toggle_index(&s.toggle),
-            select: Box::new(|tray: &mut PliersTray, index: usize| {
-                let keys = ["ctrl+space", "shift", "ctrl+space,shift"][index.min(2)];
-                tray.snapshot.toggle = keys.into();
-                save(tray, format!("engine.toggle_keys {keys}"));
-            }),
-            options: vec![
-                RadioItem {
-                    label: "Ctrl+空格".into(),
-                    ..Default::default()
-                },
-                RadioItem {
-                    label: "轻按 Shift".into(),
-                    ..Default::default()
-                },
-                RadioItem {
-                    label: "两个都要".into(),
-                    ..Default::default()
-                },
-            ],
-        }
-        .into(),
-    );
-
-    items.push(section(format!("候选个数：{}", s.candidates)));
-    items.push(
-        RadioGroup {
-            selected: candidates_index(s.candidates),
-            select: Box::new(|tray: &mut PliersTray, index: usize| {
-                let count = [5, 7, 9][index.min(2)];
-                tray.snapshot.candidates = count;
-                save(tray, format!("dict.max_candidates {count}"));
-            }),
-            options: vec![
-                RadioItem {
-                    label: "5 个".into(),
-                    ..Default::default()
-                },
-                RadioItem {
-                    label: "7 个".into(),
-                    ..Default::default()
-                },
-                RadioItem {
-                    label: "9 个".into(),
-                    ..Default::default()
-                },
-            ],
-        }
-        .into(),
-    );
-
-    items.push(MenuItem::Separator);
-    items.push(
-        CheckmarkItem {
-            label: "整句候选".into(),
-            checked: s.sentence,
-            enabled: s.kind != "wubi",
-            activate: Box::new(|tray: &mut PliersTray| {
-                let next = !tray.snapshot.sentence;
-                tray.snapshot.sentence = next;
-                save(tray, format!("scheme.sentence {next}"));
-            }),
-            ..Default::default()
-        }
-        .into(),
-    );
-    items.push(
-        CheckmarkItem {
-            label: "中文标点".into(),
-            checked: s.punctuation,
-            activate: Box::new(|tray: &mut PliersTray| {
-                let next = !tray.snapshot.punctuation;
-                tray.snapshot.punctuation = next;
-                save(tray, format!("engine.chinese_punctuation {next}"));
-            }),
-            ..Default::default()
-        }
-        .into(),
-    );
-    items.push(
-        CheckmarkItem {
-            label: "英文候选".into(),
-            checked: s.english,
-            activate: Box::new(|tray: &mut PliersTray| {
-                let next = !tray.snapshot.english;
-                tray.snapshot.english = next;
-                save(tray, format!("english.enabled {next}"));
-            }),
-            ..Default::default()
-        }
-        .into(),
-    );
-    items.push(
-        CheckmarkItem {
-            label: "中英提示".into(),
-            checked: s.indicator,
-            activate: Box::new(|tray: &mut PliersTray| {
-                let next = !tray.snapshot.indicator;
-                tray.snapshot.indicator = next;
-                save(tray, format!("engine.indicator {next}"));
-            }),
-            ..Default::default()
-        }
-        .into(),
-    );
-
-    items.push(MenuItem::Separator);
-    items.push(
-        StandardItem {
-            label: "重新读配置".into(),
-            activate: Box::new(|tray: &mut PliersTray| {
-                fire(tray.socket.clone(), "reload");
-            }),
-            ..Default::default()
-        }
-        .into(),
-    );
-
-    items
+    .into()
 }
 
 /// 菜单里的分组标题：灰掉、点不了，只给下面几项起个名（顺便显示当前值）
@@ -643,8 +687,13 @@ fn save(tray: &mut PliersTray, command: String) {
 pub fn spawn(socket: &Path, debug: bool) {
     let socket = socket.to_path_buf();
     let icons = Arc::new(render_icons());
+    let initial_system_theme = theme::detect();
     let tray = PliersTray {
-        snapshot: Snapshot::default(),
+        snapshot: Snapshot {
+            system_theme: initial_system_theme,
+            effective_theme: initial_system_theme.theme_name().into(),
+            ..Snapshot::default()
+        },
         icons,
         socket: socket.clone(),
     };
@@ -670,7 +719,11 @@ pub fn spawn(socket: &Path, debug: bool) {
                     std::thread::sleep(Duration::from_millis(100));
                     read_state(&socket)
                 })
-                .unwrap_or_default();
+                .unwrap_or_else(|| Snapshot {
+                    system_theme: initial_system_theme,
+                    effective_theme: initial_system_theme.theme_name().into(),
+                    ..Snapshot::default()
+                });
             let _ = handle.update(|tray| tray.snapshot = initial.clone());
             poll(handle, socket, initial, debug);
         });
@@ -700,7 +753,12 @@ fn poll(handle: Handle<PliersTray>, socket: PathBuf, initial: Snapshot, debug: b
             return;
         }
         if debug {
-            eprintln!("pliers: 托盘状态 → {}", mode_word(last.mode));
+            eprintln!(
+                "pliers: 托盘状态 → {}（主题：{} / 系统：{}）",
+                mode_word(last.mode),
+                last.effective_theme,
+                last.system_theme.as_str()
+            );
         }
     }
 }
@@ -730,14 +788,11 @@ fn mode_word(mode: u8) -> &'static str {
     }
 }
 
-fn kind_label(kind: &str) -> &'static str {
-    match kind {
-        "full-pinyin" => "全拼",
-        "double-pinyin" => "双拼",
-        "wubi" => "五笔",
-        "custom" => "自定义",
-        "" => "未知",
-        _ => "未知",
+fn parse_system_theme(value: &str) -> SystemColorScheme {
+    if value.eq_ignore_ascii_case("dark") {
+        SystemColorScheme::Dark
+    } else {
+        SystemColorScheme::Light
     }
 }
 
@@ -765,6 +820,36 @@ fn layout_label(layout: &str) -> &'static str {
         "mspy" => "微软",
         "" => "—",
         _ => "自定义",
+    }
+}
+
+fn theme_name_label(theme: &str) -> &str {
+    match theme.trim().to_ascii_lowercase().as_str() {
+        "" | "auto" | "system" => "跟随系统",
+        "light" => "浅色",
+        "dark" => "深色",
+        "catppuccin-latte" => "Catppuccin Latte",
+        "catppuccin-mocha" => "Catppuccin Mocha",
+        "nord" => "Nord",
+        "tokyo-night" => "Tokyo Night",
+        "gruvbox-dark" => "Gruvbox Dark",
+        _ => theme,
+    }
+}
+
+fn theme_summary(s: &Snapshot) -> String {
+    let raw = s.popup_theme.trim();
+    if raw.is_empty() || skin::is_auto_theme(raw) {
+        format!("跟随系统（{}）", s.system_theme.label())
+    } else {
+        theme_name_label(raw).to_string()
+    }
+}
+
+fn popup_layout_label(layout: &str) -> &'static str {
+    match layout {
+        "vertical" => "竖排",
+        _ => "横排",
     }
 }
 
@@ -798,6 +883,26 @@ fn layout_index(layout: &str) -> usize {
     }
 }
 
+fn theme_index(theme: &str, keys: &[&str]) -> usize {
+    let trimmed = theme.trim();
+    let normalized = if trimmed.is_empty() || skin::is_auto_theme(trimmed) {
+        "auto".to_string()
+    } else {
+        trimmed.to_ascii_lowercase()
+    };
+    keys.iter()
+        .position(|&k| k == normalized)
+        .unwrap_or(keys.len())
+}
+
+fn popup_layout_index(layout: &str) -> usize {
+    match layout {
+        "horizontal" | "" => 0,
+        "vertical" => 1,
+        _ => 2,
+    }
+}
+
 fn toggle_index(toggle: &str) -> usize {
     match toggle {
         "ctrl+space" => 0,
@@ -819,19 +924,31 @@ fn candidates_index(count: usize) -> usize {
 fn render_icons() -> Icons {
     let painter = pliers_popup::Painter::new();
     Icons {
-        unknown: glyphs(&painter, "?"),
-        chinese: glyphs(&painter, "中"),
-        english: glyphs(&painter, "英"),
+        light: GlyphSet {
+            unknown: glyphs(&painter, "?", LIGHT_INK, LIGHT_OUTLINE),
+            chinese: glyphs(&painter, "中", LIGHT_INK, LIGHT_OUTLINE),
+            english: glyphs(&painter, "英", LIGHT_INK, LIGHT_OUTLINE),
+        },
+        dark: GlyphSet {
+            unknown: glyphs(&painter, "?", DARK_INK, DARK_OUTLINE),
+            chinese: glyphs(&painter, "中", DARK_INK, DARK_OUTLINE),
+            english: glyphs(&painter, "英", DARK_INK, DARK_OUTLINE),
+        },
     }
 }
 
 /// 同一套图标画 22px / 33px / 44px 三份，托盘按自己的尺寸挑。
-/// 透明底、不填色 —— 颜色交给桌面主题，中/英靠字区分。
-fn glyphs(painter: &pliers_popup::Painter, text: &str) -> Vec<Icon> {
+/// 透明底、不填背景色 —— 仅文字与轻微描边，浅色/深色状态栏各用一套配色。
+fn glyphs(
+    painter: &pliers_popup::Painter,
+    text: &str,
+    ink: [u8; 4],
+    outline: [u8; 4],
+) -> Vec<Icon> {
     // 22 = 1x，33 = 1.5x，44 = 2x。给 1.5x 屏一张整数倍的图，避免被缩放糊掉
     [22, 33, 44]
         .into_iter()
-        .map(|size| to_icon(&painter.render_glyph(text, size, INK)))
+        .map(|size| to_icon(&painter.render_glyph_styled(text, size, ink, outline)))
         .collect()
 }
 
@@ -889,6 +1006,8 @@ mod tests {
         let reply = "OK\tkind=double-pinyin\tlayout=flypy\tsentence=true\
                      \tdict=…\tcandidates=7\tpool=90\ttoggle=ctrl+space,shift\
                      \tindicator=false\tchinese_punctuation=true\tenglish=false\
+                     \tpredict=true\tpopup_theme=auto\tpopup_layout=vertical\
+                     \tsystem_theme=dark\teffective_theme=dark\
                      \tenglish_limit=5\tmode=英";
         let snapshot = Snapshot::parse(reply);
         assert_eq!(snapshot.mode, ENGLISH);
@@ -897,9 +1016,14 @@ mod tests {
         assert!(snapshot.sentence);
         assert!(snapshot.punctuation);
         assert!(!snapshot.english);
+        assert!(snapshot.predict);
         assert!(!snapshot.indicator);
         assert_eq!(snapshot.candidates, 7);
         assert_eq!(snapshot.toggle, "ctrl+space,shift");
+        assert_eq!(snapshot.popup_theme, "auto");
+        assert_eq!(snapshot.popup_layout, "vertical");
+        assert_eq!(snapshot.system_theme, SystemColorScheme::Dark);
+        assert_eq!(snapshot.effective_theme, "dark");
     }
 
     fn tray_with(kind: &str) -> PliersTray {
@@ -916,16 +1040,52 @@ mod tests {
                 sentence: true,
                 punctuation: true,
                 english: true,
+                predict: false,
                 indicator: true,
                 candidates: 9,
                 toggle: "ctrl+space".into(),
                 wubi_ready: false,
                 menu: "grouped".into(),
+                popup_theme: "auto".into(),
+                popup_layout: "horizontal".into(),
+                system_theme: SystemColorScheme::Light,
+                effective_theme: "light".into(),
             },
             icons: Arc::new(Icons {
-                unknown: Vec::new(),
-                chinese: Vec::new(),
-                english: Vec::new(),
+                light: GlyphSet {
+                    unknown: vec![Icon {
+                        width: 1,
+                        height: 1,
+                        data: vec![255, 0, 0, 0],
+                    }],
+                    chinese: vec![Icon {
+                        width: 1,
+                        height: 1,
+                        data: vec![255, 1, 1, 1],
+                    }],
+                    english: vec![Icon {
+                        width: 1,
+                        height: 1,
+                        data: vec![255, 2, 2, 2],
+                    }],
+                },
+                dark: GlyphSet {
+                    unknown: vec![Icon {
+                        width: 1,
+                        height: 1,
+                        data: vec![255, 250, 250, 250],
+                    }],
+                    chinese: vec![Icon {
+                        width: 1,
+                        height: 1,
+                        data: vec![255, 240, 240, 240],
+                    }],
+                    english: vec![Icon {
+                        width: 1,
+                        height: 1,
+                        data: vec![255, 230, 230, 230],
+                    }],
+                },
             }),
             socket: PathBuf::new(),
         }
@@ -947,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn 平铺菜单只有一层() {
+    fn 平铺菜单只有一层且含主题与布局() {
         // 平铺模式是为了绕开 Noctalia 的"二级菜单退不回一级"：选项全在同一层
         let menu = flat_tray("double-pinyin").menu();
         assert!(
@@ -957,15 +1117,18 @@ mod tests {
         );
 
         let groups = radio_groups(&menu);
-        assert_eq!(groups.len(), 4);
+        assert_eq!(groups.len(), 6, "方案/键位/主题/布局/切换键/候选数 共 6 组");
         assert_eq!(groups[0].selected, 1); // 双拼
         assert_eq!(groups[1].selected, 1); // 小鹤
-        assert_eq!(groups[2].selected, 0); // Ctrl+空格
-        assert_eq!(groups[3].selected, 2); // 9 个
+        assert_eq!(groups[2].selected, 0); // 跟随系统
+        assert_eq!(groups[2].options.len(), 3, "平铺主题精简为 3 项");
+        assert_eq!(groups[3].selected, 0); // 横排
+        assert_eq!(groups[4].selected, 0); // Ctrl+空格
+        assert_eq!(groups[5].selected, 2); // 9 个
     }
 
     #[test]
-    fn 分组菜单保持子菜单() {
+    fn 分组菜单包含主题布局且非双拼隐藏键位() {
         let menu = tray_with("double-pinyin").menu();
         let submenus: Vec<&ksni::menu::SubMenu<PliersTray>> = menu
             .iter()
@@ -974,13 +1137,34 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(submenus.len(), 5, "四个设置组 + 一个“关闭二级菜单”");
+        assert_eq!(
+            submenus.len(),
+            7,
+            "关闭二级菜单 + 方案/键位/主题/布局/切换键/候选数"
+        );
         assert!(
             submenus
                 .iter()
                 .any(|submenu| submenu.label == "关闭二级菜单"),
             "分组模式要有能收掉子菜单的项"
         );
+        assert!(
+            submenus
+                .iter()
+                .any(|submenu| submenu.label == "外观主题：跟随系统（浅色）"),
+            "分组菜单应展示当前主题摘要"
+        );
+
+        // 非双拼时隐藏双拼键位分组
+        let full_menu = tray_with("full-pinyin").menu();
+        let full_submenus: Vec<&ksni::menu::SubMenu<PliersTray>> = full_menu
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::SubMenu(submenu) => Some(submenu),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(full_submenus.len(), 6, "全拼不占双拼键位一行");
     }
 
     #[test]
@@ -1007,22 +1191,24 @@ mod tests {
     #[test]
     fn 平铺模式不是双拼就不占键位那一组() {
         let menu = flat_tray("full-pinyin").menu();
-        assert_eq!(radio_groups(&menu).len(), 3);
+        assert_eq!(radio_groups(&menu).len(), 5);
     }
 
     #[test]
     fn 平铺菜单认不出的自定义值不硬指一个预设() {
         let mut tray = flat_tray("double-pinyin");
+        tray.snapshot.popup_theme = "nord".into();
         tray.snapshot.toggle = "super+space".into();
         tray.snapshot.candidates = 6;
         let menu = tray.menu();
         let groups = radio_groups(&menu);
-        assert_eq!(groups[2].selected, 3, "自定义切换键不该冒充 Ctrl+空格");
-        assert_eq!(groups[3].selected, 3, "6 个候选不该冒充 9 个");
+        assert_eq!(groups[2].selected, 3, "非三项预设主题不硬指跟随系统");
+        assert_eq!(groups[4].selected, 3, "自定义切换键不该冒充 Ctrl+空格");
+        assert_eq!(groups[5].selected, 3, "6 个候选不该冒充 9 个");
     }
 
     #[test]
-    fn 两种菜单都有样式开关() {
+    fn 两种菜单都有快捷中英切换和样式开关() {
         for style in ["grouped", "flat"] {
             let mut tray = tray_with("double-pinyin");
             tray.snapshot.menu = style.into();
@@ -1040,6 +1226,28 @@ mod tests {
                 "切换为平铺菜单"
             };
             assert!(labels.contains(&want), "{style} 模式缺样式开关");
+            assert!(
+                labels.contains(&"切换为英文模式"),
+                "{style} 模式应包含中英文快捷切换项"
+            );
         }
+    }
+
+    #[test]
+    fn 托盘图标随系统浅色和深色主题切换() {
+        let mut tray = tray_with("full-pinyin");
+        tray.snapshot.system_theme = SystemColorScheme::Light;
+        let light_icon = tray.icon_pixmap();
+
+        tray.snapshot.system_theme = SystemColorScheme::Dark;
+        let dark_icon = tray.icon_pixmap();
+
+        assert_ne!(light_icon[0].data, dark_icon[0].data);
+        let menu = tray.menu();
+        let has_dark_label = menu.iter().any(|item| match item {
+            MenuItem::SubMenu(sub) => sub.label == "外观主题：跟随系统（深色）",
+            _ => false,
+        });
+        assert!(has_dark_label, "系统切深色后菜单标题应同步显示深色");
     }
 }

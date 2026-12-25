@@ -19,6 +19,7 @@ mod keyboard;
 mod poll;
 mod popup;
 mod repeat;
+pub mod theme;
 pub mod tray;
 
 use std::error::Error;
@@ -40,6 +41,7 @@ use xkbcommon::xkb;
 
 use control::Control;
 use keyboard::Keyboard;
+use pliers_engine::skin::SystemColorScheme;
 use pliers_engine::{Action, Config, Engine, KeyInput, Mode, Preedit};
 use pliers_popup::Painter;
 use popup::PopupSurface;
@@ -123,13 +125,19 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
     let conn = Connection::connect_to_env()?;
     let mut queue = conn.new_event_queue();
     let qh = queue.handle();
-    let skin = config.resolve_skin().unwrap_or_default();
+    let theme_watcher = theme::Watcher::start(debug);
+    let system_theme = theme_watcher
+        .as_ref()
+        .map_or(SystemColorScheme::Light, theme::Watcher::current);
+    let skin = config.resolve_skin_for(system_theme).unwrap_or_default();
     let config_stamp = watch_stamp(&config);
     let mut state = State {
         config_stamp,
         engine: Some(engine),
         config,
         control: bind_control(),
+        system_theme,
+        theme_watcher,
         debug,
         // 找字体要扫系统字体目录（几十毫秒），放启动时做，别卡在第一次敲键上
         painter: Some(Painter::from_skin(skin)),
@@ -220,15 +228,18 @@ fn run_loop(
                 continue; // 还有没派发的，回到循环开头
             };
             let wayland = guard.connection_fd().as_raw_fd();
-            let fds: Vec<std::os::fd::RawFd> = match state.control.as_ref() {
-                Some(control) => vec![wayland, control.fd()],
-                None => vec![wayland],
-            };
+            let mut fds: Vec<std::os::fd::RawFd> = vec![wayland];
+            if let Some(control) = state.control.as_ref() {
+                fds.push(control.fd());
+            }
+            if let Some(watcher) = state.theme_watcher.as_ref() {
+                fds.push(watcher.fd());
+            }
             let ready = poll::readable(&fds, Some(state.poll_timeout()))?;
             if ready[0] {
                 guard.read()?;
             } else {
-                drop(guard); // 是命令来了（或者只是超时）：取消这次读，下一轮再派发
+                drop(guard); // 是命令来了、系统主题变了，或者只是超时：取消这次读，下一轮再派发
             }
         }
         // 提示到点了就自己收掉，别等下一个按键（切完中英文不打字的话，
@@ -236,6 +247,7 @@ fn run_loop(
         state.expire_notice();
         state.repeat_due();
         state.serve_control();
+        state.sync_system_theme();
         state.reload_if_config_changed();
     }
     Ok(())
@@ -317,6 +329,10 @@ struct State {
     control: Option<Control>,
     /// 配置文件及相关自定义皮肤/方案文件的快照：任一变更就自动重读
     config_stamp: Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>,
+    /// 当前检测到的系统配色偏好（浅色 / 深色）
+    system_theme: SystemColorScheme,
+    /// XDG Portal 系统主题变更监听器
+    theme_watcher: Option<theme::Watcher>,
     debug: bool,
     quit: bool,
 }
@@ -421,16 +437,18 @@ impl State {
                         self.config.tray.menu = config.tray.menu;
                         Ok(())
                     }
-                    Ok(config) if key.starts_with("popup.") => match config.resolve_skin() {
-                        Ok(skin) => {
-                            self.config.popup = config.popup;
-                            if let Some(painter) = self.painter.as_mut() {
-                                painter.apply_skin(skin);
+                    Ok(config) if key.starts_with("popup.") => {
+                        match config.resolve_skin_for(self.system_theme) {
+                            Ok(skin) => {
+                                self.config.popup = config.popup;
+                                if let Some(painter) = self.painter.as_mut() {
+                                    painter.apply_skin(skin);
+                                }
+                                Ok(())
                             }
-                            Ok(())
+                            Err(e) => Err(e.into()),
                         }
-                        Err(e) => Err(e.into()),
-                    },
+                    }
                     Ok(config) => self.apply_config(config),
                     Err(e) => Err(e),
                 };
@@ -471,6 +489,33 @@ impl State {
         }
     }
 
+    /// 检测系统浅色/深色主题是否变化；变化且当前配置为跟随系统时立即刷新候选框皮肤
+    fn sync_system_theme(&mut self) {
+        let Some(watcher) = self.theme_watcher.as_ref() else {
+            return;
+        };
+        watcher.drain();
+        let next = watcher.current();
+        if next == self.system_theme {
+            return;
+        }
+        self.system_theme = next;
+        if let Ok(skin) = self.config.resolve_skin_for(next)
+            && let Some(painter) = self.painter.as_mut()
+            && painter.skin() != &skin
+        {
+            if self.debug {
+                eprintln!("pliers: 候选框随系统切换主题 → {}", skin.name);
+            }
+            painter.apply_skin(skin);
+            // 若当前正在展示候选框，立即重绘一帧
+            let preedit = self.engine().preedit();
+            if !preedit.candidates.is_empty() {
+                self.sync_popup(&preedit);
+            }
+        }
+    }
+
     /// 配置文件、自定义皮肤或自定义方案文件被改了就自动重读。
     ///
     /// 改坏了不慌：新配置建不出引擎就保持原样，只在 stderr 上吼一声
@@ -499,7 +544,7 @@ impl State {
         let mode = self.engine().mode();
         let composing = self.engine().text().to_string();
 
-        let skin = config.resolve_skin()?;
+        let skin = config.resolve_skin_for(self.system_theme)?;
         let engine = Engine::from_config(&config)?;
         self.engine = Some(engine);
         self.engine().set_mode(mode);
@@ -528,7 +573,7 @@ impl State {
         let applied: Result<(), Box<dyn Error>> = if key == "tray.menu" {
             Ok(())
         } else if key.starts_with("popup.") {
-            match self.config.resolve_skin() {
+            match self.config.resolve_skin_for(self.system_theme) {
                 Ok(skin) => {
                     if let Some(painter) = self.painter.as_mut() {
                         painter.apply_skin(skin);
@@ -577,7 +622,10 @@ impl State {
         let scheme_label = self.engine().scheme_label();
         // 词条数：导入工具把总数写进了 meta，这里只是读小抄（不会扫 100 万行）
         let stats = self.engine().dict_stats().ok();
-        let resolved_skin = self.config.resolve_skin().unwrap_or_default();
+        let resolved_skin = self
+            .config
+            .resolve_skin_for(self.system_theme)
+            .unwrap_or_default();
         let config = &self.config;
         let dict_path = config.active_dict_path();
         let dict = match std::fs::metadata(&dict_path) {
@@ -666,6 +714,8 @@ impl State {
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),
+            format!("system_theme={}", self.system_theme.as_str()),
+            format!("effective_theme={}", resolved_skin.name),
             format!("popup_layout={}", resolved_skin.layout.as_str()),
             format!(
                 "popup_font={}",

@@ -7,7 +7,7 @@
 //! 默认写到 `target/popup.png`。输出会放大 3 倍，底下垫棋盘格：
 //! 能一眼看出哪里是透明的（圆角、框底那点半透明）。
 
-use pliers_popup::{Image, Painter, Preedit};
+use pliers_popup::{Image, Painter, PopupLayout, Preedit, ResolvedSkin, Theme};
 
 /// 输出放大几倍
 const ZOOM: u32 = 3;
@@ -17,8 +17,19 @@ const CHECKER: u32 = 12;
 const MARGIN: u32 = 16;
 
 fn main() {
-    let path = std::env::args()
-        .nth(1)
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--themes") {
+        let path = args
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| "target/themes.png".to_string());
+        dump_all_themes(&path);
+        return;
+    }
+
+    let path = args
+        .first()
+        .cloned()
         .unwrap_or_else(|| "target/popup.png".to_string());
 
     let painter = Painter::new();
@@ -80,6 +91,95 @@ fn main() {
 
     write_png(&path, width, height, &canvas).expect("写 PNG");
     println!("写到 {path}");
+}
+
+/// 一次性渲染全部 7 套内置主题（横排 2x + 竖排带编码栏 2x），放在柔和中灰底上直观对比
+fn dump_all_themes(path: &str) {
+    let sample = {
+        let mut p = composition("nihao", &["你好", "尼好", "妮好", "拟好", "逆好"], 0);
+        p.page = 0;
+        p.pages = 5;
+        p
+    };
+    let themes = [
+        ("light", Theme::light(), [0xEA, 0xEE, 0xF5, 0xFF]),
+        ("catppuccin-latte", Theme::catppuccin_latte(), [0xE6, 0xE9, 0xEF, 0xFF]),
+        ("dark", Theme::dark(), [0x11, 0x13, 0x18, 0xFF]),
+        ("catppuccin-mocha", Theme::catppuccin_mocha(), [0x11, 0x11, 0x1B, 0xFF]),
+        ("nord", Theme::nord(), [0x1D, 0x22, 0x2B, 0xFF]),
+        ("tokyo-night", Theme::tokyo_night(), [0x10, 0x12, 0x1C, 0xFF]),
+        ("gruvbox-dark", Theme::gruvbox_dark(), [0x18, 0x16, 0x14, 0xFF]),
+    ];
+
+    let mut rows: Vec<([u8; 4], Image, Image, Image)> = Vec::new();
+    for (name, _, backdrop) in &themes {
+        let skin_h = ResolvedSkin::from_builtin(name).unwrap();
+        let painter_h = Painter::from_skin(skin_h.clone());
+        let img_h = painter_h.render(&sample, 2);
+        let img_n = painter_h.render_notice("中", 2);
+
+        let mut skin_v = skin_h;
+        skin_v.layout = PopupLayout::Vertical;
+        skin_v.show_preedit = true;
+        let painter_v = Painter::from_skin(skin_v);
+        let img_v = painter_v.render(&composition("nihao", &["你好", "尼好", "妮好"], 0), 2);
+        rows.push((*backdrop, img_h, img_n, img_v));
+    }
+
+    let pad = 28u32;
+    let gap = 24u32;
+    let width = rows
+        .iter()
+        .map(|(_, h, n, v)| pad * 2 + h.width as u32 + gap + n.width as u32 + gap + v.width as u32)
+        .max()
+        .unwrap_or(1);
+    let band_heights: Vec<u32> = rows
+        .iter()
+        .map(|(_, h, n, v)| (h.height.max(n.height).max(v.height) as u32) + pad * 2)
+        .collect();
+    let total_height: u32 = band_heights.iter().sum();
+
+    let mut canvas = vec![0u8; (width * total_height * 4) as usize];
+    let mut y0 = 0u32;
+    for ((backdrop, img_h, img_n, img_v), band_h) in rows.iter().zip(&band_heights) {
+        for y in y0..(y0 + *band_h) {
+            for x in 0..width {
+                let j = ((y * width + x) * 4) as usize;
+                canvas[j..j + 4].copy_from_slice(backdrop);
+            }
+        }
+        let cy = |img: &Image| y0 + (*band_h - img.height as u32) / 2;
+        let x_h = pad;
+        let x_n = x_h + img_h.width as u32 + gap;
+        let x_v = x_n + img_n.width as u32 + gap;
+        composite_1x(&mut canvas, width, x_h, cy(img_h), img_h);
+        composite_1x(&mut canvas, width, x_n, cy(img_n), img_n);
+        composite_1x(&mut canvas, width, x_v, cy(img_v), img_v);
+        y0 += *band_h;
+    }
+
+    write_png(path, width, total_height, &canvas).expect("写 PNG");
+    println!("已输出 7 套内置主题预览：{path}");
+}
+
+fn composite_1x(canvas: &mut [u8], canvas_width: u32, x0: u32, y0: u32, image: &Image) {
+    for y in 0..image.height as u32 {
+        for x in 0..image.width as u32 {
+            let i = ((y * image.width as u32 + x) * 4) as usize;
+            let (b, g, r, a) = (
+                image.pixels[i] as u32,
+                image.pixels[i + 1] as u32,
+                image.pixels[i + 2] as u32,
+                image.pixels[i + 3] as u32,
+            );
+            let keep = 255 - a;
+            let j = (((y0 + y) * canvas_width + (x0 + x)) * 4) as usize;
+            for (channel, src) in [r, g, b].into_iter().enumerate() {
+                canvas[j + channel] = (src + canvas[j + channel] as u32 * keep / 255) as u8;
+            }
+            canvas[j + 3] = 0xFF;
+        }
+    }
 }
 
 fn composition(text: &str, candidates: &[&str], selected: usize) -> Preedit {

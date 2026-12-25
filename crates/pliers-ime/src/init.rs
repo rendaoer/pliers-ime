@@ -147,20 +147,56 @@ fn run_wizard() -> Result<()> {
             ui::command("pliers build wubi <码表.txt>")
         );
     } else {
-        let cn_specs: Vec<_> = pliers_engine::packs::CATALOG
-            .iter()
-            .filter(|s| s.kind == pliers_engine::packs::PackKind::Pinyin)
-            .collect();
-        let cn_options: Vec<(&str, String, bool)> = cn_specs
-            .iter()
-            .map(|s| (s.id, format!("{} — {}（{}）", s.title, s.desc, s.size_hint), s.default_selected))
-            .collect();
-        let cn_ref: Vec<(&str, &str, bool)> = cn_options
-            .iter()
-            .map(|(id, note, on)| (*id, note.as_str(), *on))
-            .collect();
-        let cn_picked = wizard::choose_many("选择要下载的中文分类词包（空格勾选，回车确认）：", &cn_ref)?
-            .ok_or_else(wizard::cancelled)?;
+        // 第一步：单选中文主词库（默认“大而全”万象，轻量用户可切换雾凇/白霜，避免误混多个主词库）
+        let base_choices = [
+            (
+                "cn-wanxiang",
+                "万象现代全量词库（默认·大而全：单字/基础/多音/地名/名人，约 45 MB，CC-BY-4.0）",
+            ),
+            (
+                "cn-ice",
+                "雾凇纯净词库（轻量克制、极少生僻词，约 6 MB，GPL-3.0）",
+            ),
+            (
+                "cn-base",
+                "白霜基础词库（极简轻量，可按需叠加白霜扩展包，约 3 MB，GPL-3.0）",
+            ),
+            ("none", "暂不下载中文主词库（稍后运行 `pliers dict` 安装）"),
+        ];
+        let base_idx =
+            wizard::choose("选择中文主词库（大而全默认万象，之后随时可用 `pliers dict` 切换）：", &base_choices, 0)?
+                .ok_or_else(wizard::cancelled)?;
+        let base_id = base_choices[base_idx].0;
+
+        let mut cn_selected: Vec<&str> = Vec::new();
+        if base_id != "none" {
+            cn_selected.push(base_id);
+            if base_id == "cn-base" {
+                let addon_ids = ["cn-zhwiki", "cn-ext", "cn-tencent", "cn-others"];
+                let addon_options: Vec<(&str, String, bool)> = addon_ids
+                    .iter()
+                    .filter_map(|id| pliers_engine::packs::find_spec(id))
+                    .map(|s| {
+                        let on = matches!(s.id, "cn-zhwiki" | "cn-ext");
+                        (s.id, format!("{} — {}（{}）", s.title, s.desc, s.size_hint), on)
+                    })
+                    .collect();
+                let addon_ref: Vec<(&str, &str, bool)> = addon_options
+                    .iter()
+                    .map(|(id, note, on)| (*id, note.as_str(), *on))
+                    .collect();
+                let picked = wizard::choose_many("选择要叠加的中文扩展词包（空格勾选，回车确认）：", &addon_ref)?
+                    .ok_or_else(wizard::cancelled)?;
+                for i in picked {
+                    cn_selected.push(addon_options[i].0);
+                }
+            } else if wizard::confirm(
+                "同时安装中文维基百科扩展词库（cn-zhwiki，补齐科技/历史/地理/专有名词，约 12 MB）？",
+                true,
+            )? {
+                cn_selected.push("cn-zhwiki");
+            }
+        }
 
         let en_specs: Vec<_> = pliers_engine::packs::CATALOG
             .iter()
@@ -168,7 +204,7 @@ fn run_wizard() -> Result<()> {
             .collect();
         let mut en_options: Vec<(&str, String, bool)> = vec![(
             "en-common",
-            "通用英语词表 — 约 2.5 万高频日常英语（约 500 KB）".to_string(),
+            "通用英语主词表 — Google 书面语 2 万高频词（约 500 KB，MIT）".to_string(),
             true,
         )];
         en_options.extend(en_specs.iter().map(|s| {
@@ -182,13 +218,12 @@ fn run_wizard() -> Result<()> {
             .iter()
             .map(|(id, note, on)| (*id, note.as_str(), *on))
             .collect();
-        let en_picked = wizard::choose_many("选择要下载的英文分类词包（空格勾选，回车确认）：", &en_ref)?
+        let en_picked = wizard::choose_many("选择要下载的英文词库（默认全选，空格勾选，回车确认）：", &en_ref)?
             .ok_or_else(wizard::cancelled)?;
 
         let cfg = pliers_engine::Config::load().unwrap_or_default();
         let mut enabled_cn = Vec::new();
-        for idx in cn_picked {
-            let id = cn_specs[idx].id;
+        for id in cn_selected {
             if let Err(e) = dict_cmd::install_pack_for_init(&cfg, id, false, false, None) {
                 eprintln!("pliers: 安装 {id} 失败：{e}");
             } else {
@@ -220,15 +255,15 @@ fn run_wizard() -> Result<()> {
         if enabled_cn.is_empty() && !cfg.dict_path().is_file() {
             println!(
                 "\n未安装中文词包，之后随时可用：{} 或 {}",
-                ui::command("pliers dict install cn-base cn-ext"),
+                ui::command("pliers dict"),
                 ui::command("pliers fetch pinyin")
             );
         }
     }
 
     println!(
-        "\n下一步：{} 查看词包，{} 自检，{} 启动输入法",
-        ui::command("pliers dict list"),
+        "\n下一步：{} 交互管理词包，{} 自检，{} 启动输入法",
+        ui::command("pliers dict"),
         ui::command("pliers doctor"),
         ui::command("pliers")
     );

@@ -40,35 +40,72 @@ pub fn init_with(
         config_cmd::write_template(force)?;
     }
 
-    // ---- 英文词表（顺带装一份；离线也能装，写的是二进制里那份兜底）----
+    // ---- 英文词表（主词表 + 全部 4 个英文分类词包）----
     english::install_if_missing(force)?;
 
-    // ---- 拼音词库 ----
-    let dest = path();
-    if dest.exists() && !force {
-        println!("词库：{}（已有，没动它）", dest.display());
-        if let Err(e) = describe_path(&dest) {
-            println!("{}", ui::row("大小", ui::size(&dest).unwrap_or_default()));
-            println!("{}", ui::row("内容", format!("读不了：{e}")));
-            println!("{}", ui::note("输入法正开着的话词库被它独占着，退掉再看"));
-        }
-        println!();
-        println!(
-            "想重装：pliers fetch pinyin --force（整套：pliers fetch all；自己构建：pliers build pinyin）"
-        );
-        return Ok(());
-    }
+    // 若显式指定 `--build` 或 `--url`，保留传统单文件 pinyin.db 构建/下载流程
     if build_it {
         return build(false);
     }
-    println!("拼音词库大约 27 MB（解开 86 MB），下载中 … 断了就重跑同一条命令，会接着下");
-    crate::fetch::install("pinyin", url, mirror, true)?;
-    println!();
-    describe_path(&dest)?;
+    if url.is_some() {
+        let dest = path();
+        println!("拼音词库下载中 … 断了就重跑同一条命令，会接着下");
+        crate::fetch::install("pinyin", url, mirror, true)?;
+        println!();
+        describe_path(&dest)?;
+        println!();
+        println!(
+            "搞定 —— 现在跑 {} 就能开始打字（词库是启动时打开的）",
+            ui::bold("pliers")
+        );
+        return Ok(());
+    }
+
+    // ---- 默认大而全分类词包组合：万象现代词库 + 中文维基百科 + 全部 4 个英文分类词包 ----
+    let cfg = Config::load().unwrap_or_default();
+    let default_cn: Vec<&str> = pliers_engine::packs::CATALOG
+        .iter()
+        .filter(|s| s.kind == pliers_engine::packs::PackKind::Pinyin && s.default_selected)
+        .map(|s| s.id)
+        .collect();
+    let default_en: Vec<&str> = pliers_engine::packs::CATALOG
+        .iter()
+        .filter(|s| s.kind == pliers_engine::packs::PackKind::English && s.default_selected)
+        .map(|s| s.id)
+        .collect();
+
+    println!(
+        "正在安装默认大而全词库组合（中文：{}；英文：en-common + {}）…",
+        default_cn.join(" + "),
+        default_en.join(" + ")
+    );
+    let mut enabled_cn = Vec::new();
+    for id in &default_cn {
+        crate::dict_cmd::install_pack_for_init(&cfg, id, force, false, mirror)?;
+        enabled_cn.push((*id).to_string());
+    }
+    let mut enabled_en = Vec::new();
+    for id in &default_en {
+        crate::dict_cmd::install_pack_for_init(&cfg, id, force, false, mirror)?;
+        enabled_en.push((*id).to_string());
+    }
+    if !pliers_engine::config::config_is_read_only(&config) {
+        if !enabled_cn.is_empty() {
+            pliers_engine::config::write_setting(&config, "dict.packs", &enabled_cn.join(","))?;
+        }
+        if !enabled_en.is_empty() {
+            pliers_engine::config::write_setting(
+                &config,
+                "english.packs",
+                &enabled_en.join(","),
+            )?;
+        }
+    }
     println!();
     println!(
-        "搞定 —— 现在跑 {} 就能开始打字（词库是启动时打开的）",
-        ui::bold("pliers")
+        "搞定 —— 现在跑 {} 就能开始打字（想换轻量词库随时跑 {} 切换 `cn-ice` 或 `cn-base`）",
+        ui::bold("pliers"),
+        ui::command("pliers dict")
     );
     println!(
         "{}",

@@ -51,6 +51,7 @@ pub const DICT_SCHEMA: &[&str] = &[
         weight INTEGER NOT NULL,
         PRIMARY KEY (scheme, code, text)
     )",
+    "CREATE INDEX IF NOT EXISTS idx_word_lookup ON word (scheme, code, weight DESC)",
     "CREATE TABLE IF NOT EXISTS syllable (syl TEXT PRIMARY KEY)",
     "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
 ];
@@ -179,6 +180,30 @@ pub fn restrict_private_permissions(path: &Path) {
 const ABBR_MIN_WEIGHT: i64 = 2_000;
 /// 每个简拼键最多保留多少个候选词
 const ABBR_PER_KEY: usize = 16;
+/// `exact_cache` 每个 `(scheme, code)` 最多缓存的词条数与总键上限
+const EXACT_CACHE_PER_CODE: i64 = 64;
+const EXACT_CACHE_MAX_KEYS: usize = 8_192;
+
+/// 为只读词库连接开启大内存映射与页缓存，避免频繁 `read()` 系统调用与页抖动
+fn tune_read_conn(conn: &Connection, read_only: bool) {
+    let _ = conn.execute_batch(
+        "PRAGMA mmap_size = 268435456;
+         PRAGMA cache_size = -32000;
+         PRAGMA temp_store = MEMORY;",
+    );
+    if read_only {
+        let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    }
+}
+
+/// 为挂接的 `user.db` 启用 WAL + `synchronous=NORMAL`，把空格上屏落盘从多次 fsync(~25ms) 降到 <0.3ms
+fn tune_user_db(conn: &Connection) {
+    let _ = conn.execute_batch(
+        "PRAGMA user.journal_mode = WAL;
+         PRAGMA user.synchronous = NORMAL;
+         PRAGMA user.temp_store = MEMORY;",
+    );
+}
 
 fn now_unix_secs() -> i64 {
     SystemTime::now()
@@ -379,6 +404,8 @@ fn detect_pack_weight_cap(pack: &Path, conn: &Connection) -> Option<i64> {
     None
 }
 
+type ExactCache = std::collections::HashMap<(String, String), Vec<(String, i64)>>;
+
 /// 只读分类词包连接及运行时权重封顶
 struct ExtraDb {
     conn: Connection,
@@ -401,6 +428,12 @@ pub struct Dict {
     /// 个人 bigram 缓存：prev -> (next -> count)，启动时从 user.user_bigram 读一次，
     /// 写入/删除同步更新。整句 Viterbi 内层循环查它不走 SQL（零延迟）
     bigrams: std::cell::RefCell<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
+    /// 个人词频缓存：text -> (count, last_used)，启动时从 user.user_word 读一次，
+    /// 写入/删除/淘汰同步更新。多词包查词与简拼调频直接走内存 O(1)（零 SQL 延迟）
+    user_words: std::cell::RefCell<std::collections::HashMap<String, (i64, i64)>>,
+    /// 只读词条基础权重缓存：`(scheme, code) -> 按权重降序的 top-N 词`。
+    /// 连续打字时相邻按键反复查同一批音节/词段，命中后完全跳过 SQLite（零延迟）
+    exact_cache: std::cell::RefCell<ExactCache>,
     /// 全拼首字母简拼索引（懒加载）：首次查简拼时构建一次，双拼/码表方案完全不触发（零启动开销）
     abbr_index: std::cell::OnceCell<std::collections::HashMap<String, Vec<(String, i64)>>>,
 }
@@ -425,9 +458,11 @@ impl Dict {
         }
         // `ATTACH` 是标准 SQLite 语法，直接认 `user.xxx` 这种跨库写法
         let conn = Connection::open(path)?;
+        tune_read_conn(&conn, false);
         // 用户数据那个文件挂成 `user` 库（文件不存在的话 SQLite 会建一个）
         conn.execute(&attach_user(user_path), ())
             .map_err(|e| format!("挂不上用户数据 {}：{e}", user_path.display()))?;
+        tune_user_db(&conn);
         // 顺手补一下表结构：全是 CREATE TABLE IF NOT EXISTS，成本可以忽略，
         // 但老库（新加的表）就不用重新导入了 —— 加新表时省事
         create_schema(&conn)?;
@@ -442,6 +477,8 @@ impl Dict {
             syllables: Vec::new(),
             complained: std::cell::Cell::new(false),
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
+            user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
+            exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             abbr_index: std::cell::OnceCell::new(),
         };
         dict.migrate_legacy_user_tables()?;
@@ -455,6 +492,7 @@ impl Dict {
             .into());
         }
         dict.load_bigrams()?;
+        dict.load_user_words()?;
         Ok(dict)
     }
 
@@ -468,6 +506,7 @@ impl Dict {
         let conn = Connection::open_in_memory()?;
         conn.execute(&attach_user(user_path), ())
             .map_err(|e| format!("挂不上用户数据 {}：{e}", user_path.display()))?;
+        tune_user_db(&conn);
         create_schema(&conn)?;
         for statement in USER_SCHEMA {
             conn.execute(statement, ())?;
@@ -484,10 +523,13 @@ impl Dict {
             syllables,
             complained: std::cell::Cell::new(false),
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
+            user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
+            exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             abbr_index: std::cell::OnceCell::new(),
         };
         let _ = dict.prune_stale();
         dict.load_bigrams()?;
+        dict.load_user_words()?;
         Ok(dict)
     }
 
@@ -525,6 +567,7 @@ impl Dict {
                     | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(|e| format!("打不开词包 {}：{e}", pack.display()))?;
+            tune_read_conn(&conn, true);
             if let Ok(mut stmt) = conn.prepare("SELECT syl FROM syllable")
                 && let Ok(mut rows) = stmt.query(())
             {
@@ -628,6 +671,38 @@ impl Dict {
         Ok(())
     }
 
+    fn load_user_words(&self) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT text, count, last_used FROM user.user_word")?;
+        let mut rows = stmt.query(())?;
+        let mut map = self.user_words.borrow_mut();
+        while let Some(row) = rows.next()? {
+            let text: String = row.get(0)?;
+            let count: i64 = row.get(1)?;
+            let last_used: i64 = row.get(2)?;
+            if count > 0 {
+                map.insert(text, (count, last_used));
+            }
+        }
+        Ok(())
+    }
+
+    /// 把一轮上屏触发的多笔 `user.db` 写入合并进单个事务，避免多次落盘开销
+    pub fn with_user_tx<F>(&self, f: F)
+    where
+        F: FnOnce(),
+    {
+        if self.conn.execute("BEGIN", ()).is_ok() {
+            f();
+            if self.conn.execute("COMMIT", ()).is_err() {
+                let _ = self.conn.execute("ROLLBACK", ());
+            }
+        } else {
+            f();
+        }
+    }
+
     /// 一个**完整**的码对应哪些词，按权重从高到低（融合历史词频与近期活跃加分）。
     /// 返回 `(词, 分数)`：一次输入可能对应好几个码（`xian` 既是「先」也是「西安」），
     /// 要把它们并起来重新排序，所以分数得一起带出来
@@ -666,18 +741,22 @@ impl Dict {
             );
         }
 
-        // 多词包模式：各库按基础权重取 top，按词取最大权重，再统一叠加一次 user_word 调频与近期分
+        // 多词包模式：优先命中只读词条内存缓存，再直接从内存叠加 user_word 调频与近期分（零 SQL）
         let per_db = (limit.saturating_mul(2) + 12) as i64;
-        let merged = self.collect_exact_weights(scheme, code, per_db);
-        if merged.is_empty() {
+        let cached = self.collect_exact_weights(scheme, code, per_db);
+        if cached.is_empty() {
             return Vec::new();
         }
-        let texts: Vec<String> = merged.keys().cloned().collect();
-        let boosts = self.user_boost_scores(&texts);
-        let mut out: Vec<(String, i64)> = merged
+        let now = now_unix_secs();
+        let uw = self.user_words.borrow();
+        let mut out: Vec<(String, i64)> = cached
             .into_iter()
             .map(|(text, weight)| {
-                let boost = boosts.get(&text).copied().unwrap_or(0);
+                let boost = uw.get(&text).map_or(0, |&(count, last_used)| {
+                    let c = count.min(USER_BOOST_CAP);
+                    let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                    c * USER_BOOST + rec
+                });
                 (text, weight.saturating_add(boost))
             })
             .collect();
@@ -686,22 +765,39 @@ impl Dict {
         out
     }
 
-    /// 跨主库 + 所有分类词包收集 `scheme/code` 命中的词及最大基础权重
+    /// 跨主库 + 所有分类词包收集 `scheme/code` 命中的词及最大基础权重（带只读结果缓存 + 预编译语句）
     fn collect_exact_weights(
         &self,
         scheme: &str,
         code: &str,
         per_db: i64,
-    ) -> std::collections::HashMap<String, i64> {
+    ) -> Vec<(String, i64)> {
+        let fetch_limit = per_db.max(EXACT_CACHE_PER_CODE);
+        let cacheable = per_db <= EXACT_CACHE_PER_CODE;
+        if cacheable
+            && let Some(hit) = self
+                .exact_cache
+                .borrow()
+                .get(&(scheme.to_string(), code.to_string()))
+        {
+            return hit.clone();
+        }
+
         let mut merged: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         let sql = "SELECT text, weight FROM word WHERE scheme = ?1 AND code = ?2 ORDER BY weight DESC LIMIT ?3";
+        let is_single_syl = !code.contains(' ');
         let dbs = std::iter::once((&self.conn, None))
             .chain(self.extra_dbs.iter().map(|e| (&e.conn, e.weight_cap)));
         for (conn, cap) in dbs {
-            let Ok(mut stmt) = conn.prepare(sql) else {
+            // 无权重百科词包（封顶 <= 500，如 zhwiki）主要是多字词条，主词库已命中单音节时直接跳过，
+            // 可省掉双拼奇数键 20~35 次无效的 178MB SQLite 查询
+            if is_single_syl && cap.is_some_and(|c| c <= 500) && !merged.is_empty() {
+                continue;
+            }
+            let Ok(mut stmt) = conn.prepare_cached(sql) else {
                 continue;
             };
-            let Ok(mut rows) = stmt.query(rusqlite::params![scheme, code, per_db]) else {
+            let Ok(mut rows) = stmt.query(rusqlite::params![scheme, code, fetch_limit]) else {
                 continue;
             };
             while let Ok(Some(row)) = rows.next() {
@@ -714,7 +810,16 @@ impl Dict {
                 }
             }
         }
-        merged
+        let mut out: Vec<(String, i64)> = merged.into_iter().collect();
+        out.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+        if cacheable {
+            let mut cache = self.exact_cache.borrow_mut();
+            if cache.len() >= EXACT_CACHE_MAX_KEYS {
+                cache.clear();
+            }
+            cache.insert((scheme.to_string(), code.to_string()), out.clone());
+        }
+        out
     }
 
     /// 全拼首字母简拼查询（`nh` → 你好、`wsm` → 为什么、`srf` → 输入法）。
@@ -833,34 +938,16 @@ impl Dict {
         map
     }
 
-    /// 批量查 `user_word` 的 `(count, last_used)`，供简拼索引叠加个人词频与近期活跃分
+    /// 批量查 `user_word` 的 `(count, last_used)`（直接读内存缓存，零 SQL）
     fn user_word_stats(&self, texts: &[String]) -> std::collections::HashMap<String, (i64, i64)> {
         let mut out = std::collections::HashMap::new();
         if texts.is_empty() {
             return out;
         }
-        let placeholders = (1..=texts.len())
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let params: Vec<rusqlite::types::Value> =
-            texts.iter().map(|text| text.clone().into()).collect();
-        let sql = format!(
-            "SELECT text, count, last_used FROM user.user_word WHERE text IN ({placeholders})"
-        );
-        let Ok(mut stmt) = self.conn.prepare(&sql) else {
-            return out;
-        };
-        let Ok(mut rows) = stmt.query(rusqlite::params_from_iter(params.iter())) else {
-            return out;
-        };
-        while let Ok(Some(row)) = rows.next() {
-            if let (Ok(text), Ok(count), Ok(last_used)) = (
-                row.get::<_, String>(0),
-                row.get::<_, i64>(1),
-                row.get::<_, i64>(2),
-            ) {
-                out.insert(text, (count, last_used));
+        let uw = self.user_words.borrow();
+        for text in texts {
+            if let Some(&stat) = uw.get(text) {
+                out.insert(text.clone(), stat);
             }
         }
         out
@@ -894,12 +981,11 @@ impl Dict {
         if merged.is_empty() {
             return Vec::new();
         }
-        let texts: Vec<String> = merged.keys().cloned().collect();
-        let stats = self.user_word_stats(&texts);
+        let uw = self.user_words.borrow();
         let mut out: Vec<(String, i64)> = merged
             .into_iter()
             .map(|(text, weight)| {
-                let count = stats.get(&text).map_or(0, |(c, _)| *c);
+                let count = uw.get(&text).map_or(0, |&(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
                 (text, weight.saturating_add(excess.saturating_mul(USER_BOOST)))
             })
@@ -941,7 +1027,7 @@ impl Dict {
                 (limit as i64).into(),
             ];
             let result = (|| -> Result<Vec<(String, i64, i64)>> {
-                let mut stmt = self.conn.prepare(sql)?;
+                let mut stmt = self.conn.prepare_cached(sql)?;
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut out = Vec::new();
                 while let Some(row) = rows.next()? {
@@ -965,12 +1051,11 @@ impl Dict {
         if merged.is_empty() {
             return Vec::new();
         }
-        let texts: Vec<String> = merged.keys().cloned().collect();
-        let stats = self.user_word_stats(&texts);
+        let uw = self.user_words.borrow();
         let mut scored: Vec<(String, i64, i64, i64)> = merged
             .into_iter()
             .map(|(text, weight)| {
-                let count = stats.get(&text).map_or(0, |(c, _)| *c);
+                let count = uw.get(&text).map_or(0, |&(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
                 let unit = if text.chars().count() == 1 {
                     SINGLE_CHAR_SENTENCE_BOOST
@@ -1026,7 +1111,7 @@ impl Dict {
     }
 
     fn try_query(&self, sql: &str, params: &[rusqlite::types::Value]) -> Result<Vec<(String, i64)>> {
-        let mut stmt = self.conn.prepare(sql)?;
+        let mut stmt = self.conn.prepare_cached(sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
         let mut out = Vec::new();
         while let Some(row) = rows.next()? {
@@ -1037,25 +1122,19 @@ impl Dict {
         Ok(out)
     }
 
-    /// 这批词里用户各选过多少次（`user_word` 表）。英文候选靠它把"你用过的词"往前排。
-    ///
-    /// 中文那边是在 SQL 里 JOIN 出来一起排序的；英文词表不在库里（它编译在二进制里），
-    /// 所以只能拿着候选单独问一次 —— 一次 `IN (...)`，五个词上下，跟一次普通查询差不多
+    /// 这批词里用户各选过多少次（`user_word` 内存缓存，O(1) 零 SQL）。英文候选靠它把"你用过的词"往前排
     pub fn boosts(&self, texts: &[String]) -> std::collections::HashMap<String, i64> {
+        let mut out = std::collections::HashMap::new();
         if texts.is_empty() {
-            return std::collections::HashMap::new();
+            return out;
         }
-        let placeholders = (1..=texts.len())
-            .map(|index| format!("?{index}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let params: Vec<rusqlite::types::Value> = texts.iter().map(|text| text.clone().into()).collect();
-        self.query(
-            &format!("SELECT text, count FROM user.user_word WHERE text IN ({placeholders})"),
-            &params,
-        )
-        .into_iter()
-        .collect()
+        let uw = self.user_words.borrow();
+        for text in texts {
+            if let Some(&(count, _)) = uw.get(text) {
+                out.insert(text.clone(), count);
+            }
+        }
+        out
     }
 
     /// 这个键（用户敲的原文）上，他自己拼过的句子。按用得多的排前面
@@ -1118,6 +1197,7 @@ impl Dict {
             "DELETE FROM user.user_word WHERE text = ?1",
             rusqlite::params![text],
         )?;
+        self.user_words.borrow_mut().remove(text);
         Ok(changed > 0)
     }
 
@@ -1184,11 +1264,18 @@ impl Dict {
     /// 用户选了某个词：次数 +1。下次它就会排得更靠前
     pub fn note_used(&self, text: &str) -> Result<()> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
-        self.conn.execute(
+        let mut stmt = self.conn.prepare_cached(
             "INSERT INTO user.user_word (text, count, last_used) VALUES (?1, 1, ?2)
              ON CONFLICT(text) DO UPDATE SET count = count + 1, last_used = ?2",
-            rusqlite::params![text, now],
         )?;
+        stmt.execute(rusqlite::params![text, now])?;
+        let mut map = self.user_words.borrow_mut();
+        map.entry(text.to_string())
+            .and_modify(|(c, ts)| {
+                *c += 1;
+                *ts = now;
+            })
+            .or_insert((1, now));
         Ok(())
     }
 
@@ -1198,6 +1285,8 @@ impl Dict {
         if removed > 0 {
             self.bigrams.borrow_mut().clear();
             self.load_bigrams()?;
+            self.user_words.borrow_mut().clear();
+            self.load_user_words()?;
         }
         Ok(removed)
     }

@@ -1674,22 +1674,31 @@ impl Engine {
     fn note_pick_candidate(&mut self, candidate: &Candidate) {
         let word = candidate.text.as_str();
         let can_learn = self.learning();
-        if can_learn && let Err(e) = self.dict.note_used(word) {
-            eprintln!("pliers: 记用户词频失败：{e}");
-        }
-        if candidate.segments.len() >= 2 {
-            if can_learn {
-                if let Some(prev) = self.prev_word.as_deref()
-                    && let Err(e) = self.dict.note_bigram(prev, &candidate.segments[0])
+        let prev_owned = self.prev_word.clone();
+        if can_learn {
+            self.dict.with_user_tx(|| {
+                if let Err(e) = self.dict.note_used(word) {
+                    eprintln!("pliers: 记用户词频失败：{e}");
+                }
+                if candidate.segments.len() >= 2 {
+                    if let Some(prev) = prev_owned.as_deref()
+                        && let Err(e) = self.dict.note_bigram(prev, &candidate.segments[0])
+                    {
+                        eprintln!("pliers: 记相邻词失败：{e}");
+                    }
+                    for pair in candidate.segments.windows(2) {
+                        if let Err(e) = self.dict.note_bigram(&pair[0], &pair[1]) {
+                            eprintln!("pliers: 记相邻词失败：{e}");
+                        }
+                    }
+                } else if let Some(prev) = prev_owned.as_deref()
+                    && let Err(e) = self.dict.note_bigram(prev, word)
                 {
                     eprintln!("pliers: 记相邻词失败：{e}");
                 }
-                for pair in candidate.segments.windows(2) {
-                    if let Err(e) = self.dict.note_bigram(&pair[0], &pair[1]) {
-                        eprintln!("pliers: 记相邻词失败：{e}");
-                    }
-                }
-            }
+            });
+        }
+        if candidate.segments.len() >= 2 {
             self.prev_word = if self.sensitive {
                 None
             } else {
@@ -1700,12 +1709,6 @@ impl Engine {
                     .cloned()
             };
         } else {
-            if can_learn
-                && let Some(prev) = self.prev_word.as_deref()
-                && let Err(e) = self.dict.note_bigram(prev, word)
-            {
-                eprintln!("pliers: 记相邻词失败：{e}");
-            }
             self.prev_word = if self.sensitive {
                 None
             } else {

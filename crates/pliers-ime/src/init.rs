@@ -100,8 +100,12 @@ fn run_wizard() -> Result<()> {
         wizard::choose("中英文切换快捷键？", &toggles, 0)?.ok_or_else(wizard::cancelled)?;
     let toggle_keys = toggles[toggle_idx].0;
 
-    let counts = [("5", "一页 5 个"), ("7", "一页 7 个"), ("9", "一页 9 个")];
-    let count = wizard::choose("候选框一页放几个？", &counts, 2)?.ok_or_else(wizard::cancelled)?;
+    let counts = [
+        ("5", "一页 5 个"),
+        ("7", "一页 7 个（默认）"),
+        ("9", "一页 9 个"),
+    ];
+    let count = wizard::choose("候选框一页放几个？", &counts, 1)?.ok_or_else(wizard::cancelled)?;
     let count = counts[count].0;
 
     let themes = [

@@ -82,6 +82,7 @@ struct Snapshot {
     indicator: bool,
     candidates: usize,
     toggle: String,
+    page_keys: String,
     wubi_ready: bool,
     /// 右键菜单样式：`grouped`（分组子菜单）/ `flat`（一层平铺）
     menu: String,
@@ -107,8 +108,9 @@ impl Default for Snapshot {
             english: false,
             predict: false,
             indicator: false,
-            candidates: 9,
+            candidates: 7,
             toggle: String::new(),
+            page_keys: "arrows,page".into(),
             wubi_ready: false,
             menu: "grouped".into(),
             popup_theme: skin::THEME_AUTO.into(),
@@ -137,8 +139,9 @@ impl Snapshot {
                 "english" => snapshot.english = value == "true",
                 "predict" => snapshot.predict = value == "true",
                 "indicator" => snapshot.indicator = value == "true",
-                "candidates" => snapshot.candidates = value.parse().unwrap_or(9),
+                "candidates" => snapshot.candidates = value.parse().unwrap_or(7),
                 "toggle" => snapshot.toggle = value.to_string(),
+                "page_keys" => snapshot.page_keys = value.to_string(),
                 "wubi_ready" => snapshot.wubi_ready = value == "true",
                 "tray_menu" => snapshot.menu = value.to_string(),
                 "popup_theme" => snapshot.popup_theme = value.to_string(),
@@ -328,6 +331,14 @@ fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
     );
     items.push(
         SubMenu {
+            label: format!("候选翻页键：{}", page_keys_label(&s.page_keys)),
+            submenu: vec![page_keys_radio(s)],
+            ..Default::default()
+        }
+        .into(),
+    );
+    items.push(
+        SubMenu {
             label: format!("候选个数：{} 个", s.candidates),
             submenu: vec![candidates_radio(s)],
             ..Default::default()
@@ -362,6 +373,12 @@ fn flat_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
 
     items.push(section(format!("中英切换键：{}", toggle_label(&s.toggle))));
     items.push(toggle_radio(s));
+
+    items.push(section(format!(
+        "候选翻页键：{}",
+        page_keys_label(&s.page_keys)
+    )));
+    items.push(page_keys_radio(s));
 
     items.push(section(format!("候选个数：{} 个", s.candidates)));
     items.push(candidates_radio(s));
@@ -528,6 +545,38 @@ fn toggle_radio(s: &Snapshot) -> MenuItem<PliersTray> {
             },
             RadioItem {
                 label: "两个都要".into(),
+                ..Default::default()
+            },
+        ],
+    }
+    .into()
+}
+
+/// 候选翻页键单选组
+fn page_keys_radio(s: &Snapshot) -> MenuItem<PliersTray> {
+    const PRESETS: &[&str] = &[
+        "arrows,page",
+        "arrows,page,bracket",
+        "arrows,page,minus_equal",
+    ];
+    RadioGroup {
+        selected: page_keys_index(&s.page_keys),
+        select: Box::new(|tray: &mut PliersTray, index: usize| {
+            let keys = PRESETS[index.min(PRESETS.len() - 1)];
+            tray.snapshot.page_keys = keys.into();
+            save(tray, format!("engine.page_keys {keys}"));
+        }),
+        options: vec![
+            RadioItem {
+                label: "↑/↓ + PgUp/PgDn（默认）".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "↑/↓ + PgUp/PgDn + [ / ]".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "↑/↓ + PgUp/PgDn + - / =".into(),
                 ..Default::default()
             },
         ],
@@ -863,6 +912,16 @@ fn toggle_label(toggle: &str) -> &'static str {
     }
 }
 
+fn page_keys_label(keys: &str) -> &'static str {
+    match keys {
+        "arrows,page" | "page,arrows" => "↑/↓ + PgUp/Dn",
+        "arrows,page,bracket" => "↑/↓ + PgUp/Dn + []",
+        "arrows,page,minus_equal" => "↑/↓ + PgUp/Dn + -=",
+        "" => "无",
+        _ => "自定义",
+    }
+}
+
 // 下面几个 `index` 都是"当前值在选项里的下标"；认不出来的自定义值返回
 // 选项个数（= 一个都不选中），别硬指到某个预设上、误导人
 fn kind_index(kind: &str) -> usize {
@@ -908,6 +967,15 @@ fn toggle_index(toggle: &str) -> usize {
         "ctrl+space" => 0,
         "shift" => 1,
         "ctrl+space,shift" => 2,
+        _ => 3,
+    }
+}
+
+fn page_keys_index(keys: &str) -> usize {
+    match keys {
+        "arrows,page" | "page,arrows" => 0,
+        "arrows,page,bracket" => 1,
+        "arrows,page,minus_equal" => 2,
         _ => 3,
     }
 }
@@ -1042,8 +1110,9 @@ mod tests {
                 english: true,
                 predict: false,
                 indicator: true,
-                candidates: 9,
+                candidates: 7,
                 toggle: "ctrl+space".into(),
+                page_keys: "arrows,page".into(),
                 wubi_ready: false,
                 menu: "grouped".into(),
                 popup_theme: "auto".into(),
@@ -1117,14 +1186,15 @@ mod tests {
         );
 
         let groups = radio_groups(&menu);
-        assert_eq!(groups.len(), 6, "方案/键位/主题/布局/切换键/候选数 共 6 组");
+        assert_eq!(groups.len(), 7, "方案/键位/主题/布局/切换键/翻页键/候选数 共 7 组");
         assert_eq!(groups[0].selected, 1); // 双拼
         assert_eq!(groups[1].selected, 1); // 小鹤
         assert_eq!(groups[2].selected, 0); // 跟随系统
         assert_eq!(groups[2].options.len(), 3, "平铺主题精简为 3 项");
         assert_eq!(groups[3].selected, 0); // 横排
         assert_eq!(groups[4].selected, 0); // Ctrl+空格
-        assert_eq!(groups[5].selected, 2); // 9 个
+        assert_eq!(groups[5].selected, 0); // ↑/↓ + PgUp/PgDn
+        assert_eq!(groups[6].selected, 1); // 7 个
     }
 
     #[test]
@@ -1139,8 +1209,8 @@ mod tests {
             .collect();
         assert_eq!(
             submenus.len(),
-            7,
-            "关闭二级菜单 + 方案/键位/主题/布局/切换键/候选数"
+            8,
+            "关闭二级菜单 + 方案/键位/主题/布局/切换键/翻页键/候选数"
         );
         assert!(
             submenus
@@ -1164,7 +1234,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(full_submenus.len(), 6, "全拼不占双拼键位一行");
+        assert_eq!(full_submenus.len(), 7, "全拼不占双拼键位一行");
     }
 
     #[test]
@@ -1191,7 +1261,7 @@ mod tests {
     #[test]
     fn 平铺模式不是双拼就不占键位那一组() {
         let menu = flat_tray("full-pinyin").menu();
-        assert_eq!(radio_groups(&menu).len(), 5);
+        assert_eq!(radio_groups(&menu).len(), 6);
     }
 
     #[test]
@@ -1199,12 +1269,14 @@ mod tests {
         let mut tray = flat_tray("double-pinyin");
         tray.snapshot.popup_theme = "nord".into();
         tray.snapshot.toggle = "super+space".into();
+        tray.snapshot.page_keys = "comma_period".into();
         tray.snapshot.candidates = 6;
         let menu = tray.menu();
         let groups = radio_groups(&menu);
         assert_eq!(groups[2].selected, 3, "非三项预设主题不硬指跟随系统");
         assert_eq!(groups[4].selected, 3, "自定义切换键不该冒充 Ctrl+空格");
-        assert_eq!(groups[5].selected, 3, "6 个候选不该冒充 9 个");
+        assert_eq!(groups[5].selected, 3, "自定义翻页键不该冒充默认预设");
+        assert_eq!(groups[6].selected, 3, "6 个候选不该冒充 9 个");
     }
 
     #[test]

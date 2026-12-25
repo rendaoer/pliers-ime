@@ -87,6 +87,7 @@ impl SettingSpec {
             "dict.max_candidates" => config.dict.max_candidates.to_string(),
             "dict.pool_size" => config.dict.pool_size.to_string(),
             "engine.toggle_keys" => config.engine.toggle_keys.join(","),
+            "engine.page_keys" => config.engine.page_keys.join(","),
             "engine.start_mode" => match config.engine.start_mode {
                 Mode::Chinese => "chinese".into(),
                 Mode::English => "english".into(),
@@ -322,6 +323,19 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "popup_show_preedit",
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "在候选框顶部显示当前输入编码（竖排推荐开启）",
+    },
+    SettingSpec {
+        key: "engine.page_keys",
+        label: "候选翻页键",
+        group: "习惯",
+        status_field: "page_keys",
+        kind: ValueKind::Choice(&[
+            "arrows,page",
+            "arrows,page,bracket",
+            "arrows,page,minus_equal",
+            "arrows,page,comma_period",
+        ]),
+        desc: "候选框整页翻页键（arrows / page / bracket / minus_equal / comma_period）",
     },
 ];
 

@@ -342,6 +342,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("candidates={}", config.dict.max_candidates),
         format!("pool={}", config.dict.pool_size),
         format!("toggle={}", config.engine.toggle_keys.join(",")),
+        format!("page_keys={}", config.engine.page_keys.join(",")),
         format!(
             "start={}",
             match config.engine.start_mode {

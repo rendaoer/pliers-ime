@@ -91,12 +91,26 @@ pub fn command(args: &[String]) -> Result<()> {
     }
 }
 
+/// 白霜（cn-base）的次级扩展词包：在列表里缩进显示在白霜下方
+const BASE_SUB_PACKS: &[&str] = &["cn-ext", "cn-tencent", "cn-others"];
+
+/// 列表显示用的包名：次级扩展加树形缩进
+fn display_id(id: &str) -> String {
+    match BASE_SUB_PACKS.iter().position(|s| *s == id) {
+        Some(i) if i + 1 == BASE_SUB_PACKS.len() => format!("└ {id}"),
+        Some(_) => format!("├ {id}"),
+        None => id.to_string(),
+    }
+}
+
 fn role_tag(row: &PackRow) -> &'static str {
     match row.kind {
         PackKind::English => "[英文]",
         PackKind::Pinyin => {
             if find_spec(&row.id).is_some_and(|s| s.is_base) {
                 "[主词库]"
+            } else if BASE_SUB_PACKS.contains(&row.id.as_str()) {
+                "[白霜扩展]"
             } else if row.official {
                 "[扩展]"
             } else {
@@ -153,10 +167,12 @@ fn manage_cmd(args: &[String]) -> Result<()> {
                 }
             })
             .collect();
+        let names: Vec<String> = rows.iter().map(|r| display_id(&r.id)).collect();
         let options: Vec<(&str, &str, bool)> = rows
             .iter()
             .zip(labels.iter())
-            .map(|(row, detail)| (row.id.as_str(), detail.as_str(), row.enabled))
+            .zip(names.iter())
+            .map(|((row, detail), name)| (name.as_str(), detail.as_str(), row.enabled))
             .collect();
 
         match wizard::choose_many_ex(
@@ -428,7 +444,7 @@ fn list(args: &[String]) -> Result<()> {
             let tag = if row.official { "" } else { " [自定义]" };
             println!(
                 "  {}  {}  {}{}",
-                ui::command(pick::pad(&row.id, 14)),
+                ui::command(pick::pad(&display_id(&row.id), 14)),
                 pick::pad(&badge, 12),
                 row.title,
                 ui::dim(tag)

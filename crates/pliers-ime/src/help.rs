@@ -494,7 +494,7 @@ pub fn subcommand(cmd: &str) -> String {
             out.push('\n');
             out.push_str(&line_cmd(
                 "pliers user [stats] [--json]",
-                "查看 user.db 路径、权限与各表条目数",
+                "查看 user.db 统计（终端下直接运行会给出裁剪/清空等操作菜单）",
             ));
             out.push_str(&line_cmd(
                 "pliers user prune",

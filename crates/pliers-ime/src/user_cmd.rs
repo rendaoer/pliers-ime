@@ -10,7 +10,7 @@ use pliers_engine::Config;
 use pliers_engine::dict::{ClearScope, clear_user_data_at, prune_user_data_at, user_stats_at};
 
 use crate::args::{FlagSpec, Parsed};
-use crate::{client, help, ui};
+use crate::{client, help, ui, wizard};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -21,6 +21,7 @@ pub fn command(args: &[String]) -> Result<()> {
             print!("{}", help::subcommand("user"));
             Ok(())
         }
+        None if wizard::interactive() => interactive(),
         None => stats(&[]),
         Some("stats") => stats(&args[1..]),
         Some("prune") => prune(&args[1..]),
@@ -86,7 +87,64 @@ fn stats(args: &[String]) -> Result<()> {
     println!("  相邻搭配    {} 条（user_bigram）", stats.bigrams);
     println!("  自造词句    {} 条（user_phrase）", stats.phrases);
     println!("  屏蔽名单    {} 条（user_hidden）", stats.hidden);
+    if !wizard::interactive() {
+        println!();
+        println!("{}", ui::heading("更多操作"));
+        println!("  {}  淘汰陈旧一次性记录", ui::command("pliers user prune"));
+        println!(
+            "  {}  清空指定范围（all|bigrams|words|phrases|hidden）",
+            ui::command("pliers user clear <范围>")
+        );
+        println!(
+            "  {}  隐私模式（暂停学习）",
+            ui::command("pliers config set engine.learn false")
+        );
+    }
     Ok(())
+}
+
+/// 终端直接运行 `pliers user`：先显示统计，再给出可选操作菜单
+fn interactive() -> Result<()> {
+    let mut focus = 0usize;
+    loop {
+        stats(&[])?;
+        println!();
+        let options = [
+            ("裁剪陈旧记录", "淘汰 90 天以上一次性记录并按上限裁剪"),
+            ("清空相邻搭配", "user_bigram：保留常用词频，只忘掉词语搭配"),
+            ("清空个人词频", "user_word：候选排序恢复为词库默认"),
+            ("清空自造词句", "user_phrase：删除自己输入被记住的词"),
+            ("清空屏蔽名单", "user_hidden：恢复被屏蔽隐藏的候选"),
+            ("全部清空", "删除全部学习记录并 VACUUM 擦除"),
+            ("退出", ""),
+        ];
+        let Some(choice) =
+            wizard::choose("选择操作（↑↓ 选择，Enter 执行，q 退出）", &options, focus)?
+        else {
+            return Ok(());
+        };
+        focus = choice;
+        let scope = match choice {
+            0 => {
+                prune(&[])?;
+                println!();
+                continue;
+            }
+            1 => "bigrams",
+            2 => "words",
+            3 => "phrases",
+            4 => "hidden",
+            5 => "all",
+            _ => return Ok(()),
+        };
+        let label = scope_label(parse_scope(scope)?);
+        if wizard::confirm(&format!("确认清空「{label}」？此操作不可恢复"), false)? {
+            clear(&[scope.to_string(), "--yes".to_string()])?;
+        } else {
+            println!("已取消。");
+        }
+        println!();
+    }
 }
 
 fn prune(args: &[String]) -> Result<()> {

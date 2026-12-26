@@ -330,6 +330,8 @@ fn chinese_punctuation(ch: char) -> Option<&'static str> {
 pub struct Preedit {
     /// 预编辑串：交给应用显示在输入框里的原文（拼音）
     pub text: String,
+    /// 编码编辑光标在 `text` 中的 UTF-8 字节偏移（默认在末尾 `text.len()`）
+    pub cursor_byte: usize,
     /// **当前这一页**的候选词。空 = 没在组词
     pub candidates: Vec<String>,
     /// 这一页里选中的是第几个（从 0 开始）
@@ -545,6 +547,8 @@ pub struct Engine {
 
     /// 攒着的东西：要么是拼音（全小写），要么是英文原文（混进了大写字母）
     buffer: String,
+    /// 编码编辑光标在 `buffer` 中的字符位置（`0..=buffer.chars().count()`）
+    edit_cursor: usize,
     /// 选中的是**池子里**第几个候选（当前是第几页由它算出来）
     cursor: usize,
     /// 被我们吃掉的按键：它们的抬起事件也得吃掉，
@@ -609,6 +613,7 @@ impl Engine {
             last_quote: None,
             after_digit: false,
             buffer: String::new(),
+            edit_cursor: 0,
             cursor: 0,
             consumed: Vec::new(),
         }
@@ -676,6 +681,7 @@ impl Engine {
     pub fn set_text(&mut self, text: &str) {
         self.buffer.clear();
         self.buffer.push_str(text);
+        self.edit_cursor = self.buffer.chars().count();
         self.cursor = 0;
         self.refresh_pool();
     }
@@ -731,13 +737,54 @@ impl Engine {
         &self.buffer
     }
 
-    /// 现在这一屏该显示什么：当前页的候选 + 这一页里选中的是第几个
+    /// 当前编码光标在 `self.buffer` 中的 UTF-8 字节偏移
+    fn edit_cursor_byte(&self) -> usize {
+        self.buffer
+            .char_indices()
+            .nth(self.edit_cursor)
+            .map_or(self.buffer.len(), |(idx, _)| idx)
+    }
+
+    /// 在当前编码光标位置插入一个字符，并将光标右移一格
+    fn insert_char(&mut self, ch: char) {
+        let byte_idx = self.edit_cursor_byte();
+        self.buffer.insert(byte_idx, ch);
+        self.edit_cursor += 1;
+    }
+
+    /// 删除编码光标左侧的一个字符（若已在开头则无操作）
+    fn backspace_char(&mut self) {
+        if self.edit_cursor == 0 {
+            return;
+        }
+        let target_char = self.edit_cursor - 1;
+        if let Some((byte_idx, _)) = self.buffer.char_indices().nth(target_char) {
+            self.buffer.remove(byte_idx);
+            self.edit_cursor -= 1;
+        }
+    }
+
+    /// 若编码光标不在末尾，删除光标右侧的一个字符并返回 `true`；已在末尾时返回 `false`
+    fn delete_char_forward(&mut self) -> bool {
+        let len = self.buffer.chars().count();
+        if self.edit_cursor >= len {
+            return false;
+        }
+        if let Some((byte_idx, _)) = self.buffer.char_indices().nth(self.edit_cursor) {
+            self.buffer.remove(byte_idx);
+            return true;
+        }
+        false
+    }
+
+    /// 现在这一屏该显示什么：当前页的候选 + 这一页里选中的是第几个 + 编码光标字节位置
     pub fn preedit(&self) -> Preedit {
         let page = self.page();
         let start = page * self.limit;
         let end = (start + self.limit).min(self.pool.len());
         Preedit {
             text: self.buffer.clone(),
+            cursor_byte: self.edit_cursor_byte(),
             candidates: self.pool[start..end]
                 .iter()
                 .map(|candidate| self.format_output(&candidate.text, candidate.english))
@@ -1265,6 +1312,7 @@ impl Engine {
     /// 一个"没按下过就抬起"的野按键
     fn clear_composing(&mut self) {
         self.buffer.clear();
+        self.edit_cursor = 0;
         self.cursor = 0;
         self.pool.clear();
     }
@@ -1486,7 +1534,7 @@ impl Engine {
             if predicting {
                 self.dismiss_prediction();
             }
-            self.buffer.push('=');
+            self.insert_char('=');
             self.eat(key.keycode);
             return self.changed();
         }
@@ -1497,7 +1545,7 @@ impl Engine {
                 _ => None,
             };
             if let Some(ch) = expr_ch {
-                self.buffer.push(ch);
+                self.insert_char(ch);
                 self.eat(key.keycode);
                 return self.changed();
             }
@@ -1509,7 +1557,7 @@ impl Engine {
             if predicting {
                 self.dismiss_prediction();
             }
-            self.buffer.push('/');
+            self.insert_char('/');
             self.eat(key.keycode);
             return self.changed();
         }
@@ -1519,14 +1567,14 @@ impl Engine {
                     && key.key.is_printable()
                     && let Key::Char(ch) = key.key
                 {
-                    self.buffer.push(ch);
+                    self.insert_char(ch);
                     self.eat(key.keycode);
                     return self.changed();
                 }
             } else if let Key::Char(ch) = key.key
                 && (ch.is_ascii_alphabetic() || symbols::is_path_connector(ch))
             {
-                self.buffer.push(ch);
+                self.insert_char(ch);
                 self.eat(key.keycode);
                 return self.changed();
             }
@@ -1544,7 +1592,7 @@ impl Engine {
                 self.scheme.accepts(ch.to_ascii_lowercase())
             }
         {
-            self.buffer.push(ch);
+            self.insert_char(ch);
             self.eat(key.keycode);
             let action = self.changed();
             // 码表方案开启 auto_commit 且达到最大码长、候选唯一（且不是原文兜底）时自动上屏
@@ -1566,7 +1614,7 @@ impl Engine {
             && let Key::Char(ch) = key.key
             && ch.is_ascii_uppercase()
         {
-            self.buffer.push(ch);
+            self.insert_char(ch);
             self.eat(key.keycode);
             return self.changed();
         }
@@ -1580,7 +1628,7 @@ impl Engine {
             && key.key.is_printable()
             && let Key::Char(ch) = key.key
         {
-            self.buffer.push(ch);
+            self.insert_char(ch);
             self.eat(key.keycode);
             return self.changed();
         }
@@ -1593,7 +1641,7 @@ impl Engine {
             && is_code_connector(ch)
             && self.english_or_code_buffer()
         {
-            self.buffer.push(ch);
+            self.insert_char(ch);
             self.eat(key.keycode);
             return self.changed();
         }
@@ -1670,40 +1718,62 @@ impl Engine {
                 Action::UpdatePreedit(Preedit::default())
             }
 
-            // Del：把选中的候选"忘掉" —— 用户自己拼出来的整句能删掉；
-            // 词库里真有的词只能清掉"我用过它"的偏好（词条是导入的，不该被删）
+            // Del：当编码光标位于编码中间时向后删编码字符；光标在末尾时重置当前候选权重/删用户自造词
             Key::Delete if composing || predicting => {
                 self.eat(key.keycode);
-                self.forget()
+                if composing && self.delete_char_forward() {
+                    self.changed()
+                } else {
+                    self.forget()
+                }
             }
 
-            // 退格：删掉一个字符（候选列表跟着重算，选中回到第一个）
+            // 退格：删除编码光标左侧一个字符（候选列表跟着重算，选中回到第一个）
             Key::Backspace if composing => {
                 self.eat(key.keycode);
-                self.buffer.pop();
+                self.backspace_char();
                 self.changed()
             }
 
-            // 候选框是**横排**的，所以方向键按"沿着这一行"和"换一行"分：
-            //   ←→ 在候选之间挪（挪出这一页会自动翻页，页是算出来的）
-            //   ↑↓ / PgUp PgDn（及可选的 - = / [ ] / , .）整页翻
-            // 组词当中方向键一律不去动输入框里的光标
-            Key::Right if composing => {
-                self.eat(key.keycode);
-                self.step(1)
-            }
-            Key::Tab if composing || predicting => {
-                self.eat(key.keycode);
-                self.step(1)
-            }
-
+            // 编码内光标移动：`←` / `→` 在预编辑编码里逐字符移动光标，`Home` / `End` 跳到开头与末尾
             Key::Left if composing => {
                 self.eat(key.keycode);
-                self.step(-1)
+                self.edit_cursor = self.edit_cursor.saturating_sub(1);
+                Action::UpdatePreedit(self.preedit())
+            }
+            Key::Right if composing => {
+                self.eat(key.keycode);
+                let len = self.buffer.chars().count();
+                self.edit_cursor = (self.edit_cursor + 1).min(len);
+                Action::UpdatePreedit(self.preedit())
+            }
+            Key::Home if composing => {
+                self.eat(key.keycode);
+                self.edit_cursor = 0;
+                Action::UpdatePreedit(self.preedit())
+            }
+            Key::End if composing => {
+                self.eat(key.keycode);
+                self.edit_cursor = self.buffer.chars().count();
+                Action::UpdatePreedit(self.preedit())
+            }
+
+            // Tab / Shift+Tab：多页时整页翻页（数字键 1–9 直接选词）；仅单页时在当前页候选间切换
+            Key::Tab if composing || predicting => {
+                self.eat(key.keycode);
+                if self.pool.len() > self.limit {
+                    self.turn_page(1)
+                } else {
+                    self.step(1)
+                }
             }
             Key::BackTab if composing || predicting => {
                 self.eat(key.keycode);
-                self.step(-1)
+                if self.pool.len() > self.limit {
+                    self.turn_page(-1)
+                } else {
+                    self.step(-1)
+                }
             }
 
             // 整页翻页键（由 `engine.page_keys` 控制，默认只开 arrows + page，释放 - =）
@@ -1814,6 +1884,17 @@ impl Engine {
         Action::UpdatePreedit(self.preedit())
     }
 
+    /// 整页翻页（绕圈，落在新一页第 1 项，方便直接按空格或数字键 1–9 选词）
+    fn turn_page(&mut self, delta_pages: i32) -> Action {
+        if self.pool.is_empty() {
+            return Action::Forward;
+        }
+        let pages = self.pool.len().div_ceil(self.limit) as i32;
+        let next_page = (self.page() as i32 + delta_pages).rem_euclid(pages) as usize;
+        self.cursor = (next_page * self.limit).min(self.pool.len().saturating_sub(1));
+        Action::UpdatePreedit(self.preedit())
+    }
+
     /// 上屏当前选中的候选（可能只吃掉前面一段：`nihaoma` 选「你好」还剩 `ma`）
     fn commit_candidate(&mut self, keycode: u32) -> Action {
         self.eat(keycode);
@@ -1877,6 +1958,7 @@ impl Engine {
             }
         } else {
             self.buffer = rest;
+            self.edit_cursor = self.buffer.chars().count();
             self.cursor = 0;
             self.refresh_pool();
             Some(Action::CommitAndContinue(picked_out, self.preedit()))
@@ -1934,6 +2016,7 @@ impl Engine {
         } else {
             // 剩下的接着组词：候选按剩下的那截重新查
             self.buffer = rest;
+            self.edit_cursor = self.buffer.chars().count();
             self.cursor = 0;
             self.refresh_pool();
             Picked::Part {
@@ -2292,10 +2375,10 @@ mod tests {
     use super::*;
     use crate::key::xkb::{
         BACKSPACE as KEY_BACKSPACE, COMMA as KEY_COMMA, DELETE as KEY_DELETE, DOWN as KEY_DOWN,
-        EQUAL as KEY_EQUAL, ESCAPE as KEY_ESCAPE, ISO_LEFT_TAB as KEY_ISO_LEFT_TAB,
-        LEFT as KEY_LEFT, MINUS as KEY_MINUS, PAGE_DOWN as KEY_PAGE_DOWN, PAGE_UP as KEY_PAGE_UP,
-        PERIOD as KEY_PERIOD, RETURN as KEY_RETURN, RIGHT as KEY_RIGHT, SPACE as KEY_SPACE,
-        TAB as KEY_TAB, UP as KEY_UP,
+        END as KEY_END, EQUAL as KEY_EQUAL, ESCAPE as KEY_ESCAPE, HOME as KEY_HOME,
+        ISO_LEFT_TAB as KEY_ISO_LEFT_TAB, LEFT as KEY_LEFT, MINUS as KEY_MINUS,
+        PAGE_DOWN as KEY_PAGE_DOWN, PAGE_UP as KEY_PAGE_UP, PERIOD as KEY_PERIOD,
+        RETURN as KEY_RETURN, RIGHT as KEY_RIGHT, SPACE as KEY_SPACE, TAB as KEY_TAB, UP as KEY_UP,
     };
 
     /// 造一个"有输入框、没按修饰键"的按键。
@@ -2535,9 +2618,9 @@ mod tests {
         );
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("heL".into()));
 
-        // 也可切到英文补全上屏
+        // 也可切到英文补全上屏（单页时用 Tab 切换或直接按数字键 2 上屏）
         type_letters(&mut engine, "heL");
-        engine.on_key(key(KEY_RIGHT));
+        engine.on_key(key(KEY_TAB));
         let picked = engine.preedit().current().unwrap().to_string();
         assert!(picked.starts_with("heL") && picked.len() > 3, "{picked}");
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit(picked));
@@ -2927,14 +3010,38 @@ mod tests {
     }
 
     #[test]
-    fn 左右键换候选空格上屏选中的() {
+    fn 左右键移动编码光标并支持中间插入与删除() {
         let mut engine = engine();
-        type_letters(&mut engine, "ni");
-        let second = engine.preedit().candidates[1].clone();
-        // → 选中第二个（↑↓ 是整页翻，见另一个测试）
-        assert_eq!(text_of(engine.on_key(key(KEY_RIGHT))).unwrap(), "ni");
-        assert_eq!(engine.preedit().selected, 1);
-        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit(second));
+        // 打错成 `nhao`，用 ← 移回第 1 个字符后插入 `i` → 变成 `nihao` → 「你好」
+        type_letters(&mut engine, "nhao");
+        assert_eq!(engine.preedit().cursor_byte, 4);
+        engine.on_key(key(KEY_LEFT));
+        engine.on_key(key(KEY_LEFT));
+        engine.on_key(key(KEY_LEFT));
+        assert_eq!(engine.preedit().cursor_byte, 1);
+        engine.on_key(key(b'i' as u32));
+        assert_eq!(engine.text(), "nihao");
+        assert_eq!(engine.preedit().cursor_byte, 2);
+        assert_eq!(engine.preedit().candidates[0], "你好");
+
+        // Home / End 跳转开头和末尾，→ 右移，中间 Backspace 删左字、Del 删右字
+        engine.on_key(key(KEY_HOME));
+        assert_eq!(engine.preedit().cursor_byte, 0);
+        // → 右移一格到 `n` 之后，按 Backspace 删掉 `n`
+        engine.on_key(key(KEY_RIGHT));
+        assert_eq!(engine.preedit().cursor_byte, 1);
+        engine.on_key(key(KEY_BACKSPACE));
+        assert_eq!(engine.text(), "ihao");
+        assert_eq!(engine.preedit().cursor_byte, 0);
+        // 插回 `n`，再按 Del 删掉紧随其后的 `i`，再插回 `i`
+        engine.on_key(key(b'n' as u32));
+        engine.on_key(key(KEY_DELETE));
+        assert_eq!(engine.text(), "nhao");
+        engine.on_key(key(b'i' as u32));
+        assert_eq!(engine.text(), "nihao");
+        engine.on_key(key(KEY_END));
+        assert_eq!(engine.preedit().cursor_byte, 5);
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
     }
 
     #[test]
@@ -2960,21 +3067,22 @@ mod tests {
     }
 
     #[test]
-    fn tab_也能挪候选() {
+    fn tab_和_shift_tab_整页翻页() {
         let mut engine = engine();
         type_letters(&mut engine, "ni");
+        assert_eq!(engine.preedit().pages, 3);
+        // 多页时 Tab 整页向后翻，Shift+Tab 整页向前翻（绕圈）
         engine.on_key(key(KEY_TAB));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (1, 0));
         engine.on_key(key(KEY_TAB));
-        assert_eq!(engine.preedit().selected, 2);
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (2, 0));
+        engine.on_key(key(KEY_TAB));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 0));
         engine.on_key(key(KEY_ISO_LEFT_TAB));
-        assert_eq!(engine.preedit().selected, 1);
-        // ← 走到头会绕回最后一个（Tab 跟 ←→ 是一路，都是"挪一个"）
-        engine.on_key(key(KEY_LEFT));
-        engine.on_key(key(KEY_LEFT));
-        assert_eq!(
-            engine.preedit().selected,
-            engine.preedit().candidates.len() - 1
-        );
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (2, 0));
+        // 翻页后直接用数字键 2 选当前页第 2 个词上屏
+        let second = engine.preedit().candidates[1].clone();
+        assert_eq!(engine.on_key(key(0x32)), Action::Commit(second));
     }
 
     #[test]
@@ -2988,25 +3096,23 @@ mod tests {
     }
 
     #[test]
-    fn 挪出这一页会自动翻页() {
-        // 注意先建 fresh：局部变量 engine 会把同名的测试 helper 遮蔽掉
-        let mut fresh = engine();
+    fn 单页内_tab_切换候选且绕圈() {
         let mut engine = engine();
-        type_letters(&mut engine, "ni");
-        // 按 7 次 → 正好跨到第 2 页的第一个
-        for _ in 0..7 {
-            engine.on_key(key(KEY_RIGHT));
-        }
-        let preedit = engine.preedit();
-        assert_eq!(preedit.page, 1);
-        assert_eq!(preedit.selected, 0);
-        // 从第一页往回挪：绕到最后一页的最后一个
-        type_letters(&mut fresh, "ni");
-        fresh.on_key(key(KEY_LEFT));
-        let preedit = fresh.preedit();
-        assert_eq!(preedit.page, 2, "20 个候选、每页 7 个 → 最后一页是第 3 页");
-        assert_eq!(preedit.candidates.len(), 6, "最后一页剩 6 个");
-        assert_eq!(preedit.selected, 5, "绕回来选的是最后一个");
+        type_letters(&mut engine, "hel");
+        assert_eq!(engine.preedit().pages, 1);
+        let second = engine.preedit().candidates[1].clone();
+        engine.on_key(key(KEY_TAB));
+        assert_eq!(engine.preedit().selected, 1);
+        engine.on_key(key(KEY_ISO_LEFT_TAB));
+        assert_eq!(engine.preedit().selected, 0);
+        engine.on_key(key(KEY_ISO_LEFT_TAB));
+        assert_eq!(
+            engine.preedit().selected,
+            engine.preedit().candidates.len() - 1
+        );
+        engine.on_key(key(KEY_TAB));
+        engine.on_key(key(KEY_TAB));
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit(second));
     }
 
     #[test]
@@ -3225,23 +3331,18 @@ mod tests {
     }
 
     #[test]
-    fn 左右挪选中上下整页翻() {
+    fn 上下与tab整页翻页() {
         let mut engine = engine();
         type_letters(&mut engine, "ni");
-        // ←→ 挪一个
-        engine.on_key(key(KEY_RIGHT));
-        assert_eq!(engine.preedit().selected, 1);
-        engine.on_key(key(KEY_RIGHT));
-        assert_eq!(engine.preedit().selected, 2);
-        engine.on_key(key(KEY_LEFT));
-        assert_eq!(engine.preedit().selected, 1);
-        // ↑↓ 翻一页，页内位置保持（候选框是横排的，上下就是"换一行"）
+        // ↑↓ 与 Tab/Shift+Tab 都整页翻页
         engine.on_key(key(KEY_DOWN));
-        let preedit = engine.preedit();
-        assert_eq!((preedit.page, preedit.selected), (1, 1));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (1, 0));
+        engine.on_key(key(KEY_TAB));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (2, 0));
         engine.on_key(key(KEY_UP));
-        let preedit = engine.preedit();
-        assert_eq!((preedit.page, preedit.selected), (0, 1));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (1, 0));
+        engine.on_key(key(KEY_ISO_LEFT_TAB));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 0));
     }
 
     #[test]
@@ -3297,10 +3398,10 @@ mod tests {
     fn 退格之后选中回到第一个() {
         let mut engine = engine();
         type_letters(&mut engine, "nihao");
-        engine.on_key(key(KEY_RIGHT));
-        assert_eq!(engine.preedit().selected, 1);
+        engine.on_key(key(KEY_TAB));
+        assert_eq!(engine.preedit().page, 1);
         engine.on_key(key(KEY_BACKSPACE));
-        assert_eq!(engine.preedit().selected, 0);
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 0));
     }
 
     #[test]
@@ -3798,7 +3899,7 @@ mod tests {
             .position(|c| c == "是后")
             .expect("候选中应有整句「是后」");
         for _ in 0..idx {
-            engine.on_key(key(KEY_RIGHT));
+            engine.on_key(key(KEY_TAB));
         }
         let Action::UpdatePreedit(after) = engine.on_key(key(KEY_DELETE)) else {
             panic!("有个人调频的非词库整句按 Del 应清偏好并刷新候选");
@@ -3858,8 +3959,8 @@ mod tests {
     #[test]
     fn 组词中敲符号上屏的是选中的那个候选() {
         let mut engine = engine();
-        type_letters(&mut engine, "nihao");
-        engine.on_key(key(KEY_RIGHT)); // 换到第二个候选
+        type_letters(&mut engine, "hel");
+        engine.on_key(key(KEY_TAB)); // 单页内换到第二个候选
         let second = engine.preedit().candidates[1].clone();
         assert_eq!(
             engine.on_key(key(0x30)), // '0'：不选词，当符号
@@ -3869,11 +3970,11 @@ mod tests {
 
     #[test]
     fn 功能键不会把拼音提前上屏() {
-        // F1 / Home / Insert 这些键不产生字符，照旧原样转发，组词不受影响
-        //（Del 有自己的活儿：删自己拼的词，见下面那个测试）
+        // F1 / F2 / Insert 这些键不产生字符，照旧原样转发，组词不受影响
+        //（Home / End 用于编码光标跳首尾，Del 用于删右侧字符或重置候选权重）
         let mut engine = engine();
         type_letters(&mut engine, "ni");
-        for keysym in [0xffbe, 0xff50, 0xff63] {
+        for keysym in [0xffbe, 0xffbf, 0xff63] {
             assert_eq!(engine.on_key(key(keysym)), Action::Forward);
             assert_eq!(engine.text(), "ni");
         }
@@ -4655,9 +4756,9 @@ mod tests {
             engine.on_key(key(ch as u32));
         }
         assert_eq!(engine.preedit().candidates[0], "398.4");
-        // 切到金额大写上屏
-        engine.on_key(key(KEY_RIGHT));
-        engine.on_key(key(KEY_RIGHT));
+        // 切到金额大写上屏（单页内用 Tab 切换）
+        engine.on_key(key(KEY_TAB));
+        engine.on_key(key(KEY_TAB));
         assert_eq!(
             engine.on_key(key(KEY_SPACE)),
             Action::Commit("叁佰玖拾捌元肆角整".into())

@@ -984,8 +984,8 @@ impl State {
     /// 把预编辑串发给应用（应用把它显示在输入框里），并同步候选框
     fn set_preedit(&mut self, preedit: &Preedit) {
         if let Some(im) = &self.im {
-            // 光标停在预编辑串末尾，应用据此把光标画在正确的位置
-            let cursor = preedit.text.len() as i32;
+            // 将引擎真实的编码编辑光标字节位置传给应用，编码内移动光标时输入框同步渲染
+            let cursor = preedit.cursor_byte.min(preedit.text.len()) as i32;
             im.set_preedit_string(preedit.text.clone(), cursor, cursor);
             // 协议是双缓冲的：set_preedit_string / commit_string 只是改"待生效"状态，
             // commit(serial) 才让合成器把它变成当前状态
@@ -1014,7 +1014,7 @@ impl State {
     /// 「前面的 nihc 变成你好，后面的 an 输入框里没提示」
     fn commit_and_continue(&mut self, text: &str, rest: &Preedit) {
         if let Some(im) = &self.im {
-            let cursor = rest.text.len() as i32;
+            let cursor = rest.cursor_byte.min(rest.text.len()) as i32;
             im.set_preedit_string(rest.text.clone(), cursor, cursor);
             im.commit_string(text.to_string());
             im.commit(self.serial);

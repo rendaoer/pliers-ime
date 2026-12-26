@@ -185,6 +185,7 @@ fn composite_1x(canvas: &mut [u8], canvas_width: u32, x0: u32, y0: u32, image: &
 fn composition(text: &str, candidates: &[&str], selected: usize) -> Preedit {
     Preedit {
         text: text.to_string(),
+        cursor_byte: text.len(),
         candidates: candidates.iter().map(|s| s.to_string()).collect(),
         selected,
         page: 0,

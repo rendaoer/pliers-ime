@@ -22,6 +22,8 @@ pub enum Key {
     Right,
     Up,
     Down,
+    Home,
+    End,
     PageUp,
     PageDown,
     /// 左右 Shift（用于「轻按 Shift 切中英文」）
@@ -68,6 +70,8 @@ impl Key {
             xkb::RIGHT => Self::Right,
             xkb::UP => Self::Up,
             xkb::DOWN => Self::Down,
+            xkb::HOME => Self::Home,
+            xkb::END => Self::End,
             xkb::PAGE_UP => Self::PageUp,
             xkb::PAGE_DOWN => Self::PageDown,
             xkb::SHIFT_L | xkb::SHIFT_R => Self::Shift,
@@ -142,12 +146,14 @@ pub mod xkb {
     pub const ESCAPE: u32 = 0xff1b;
     pub const TAB: u32 = 0xff09;
     pub const ISO_LEFT_TAB: u32 = 0xfe20;
+    pub const HOME: u32 = 0xff50;
     pub const LEFT: u32 = 0xff51;
     pub const UP: u32 = 0xff52;
     pub const RIGHT: u32 = 0xff53;
     pub const DOWN: u32 = 0xff54;
     pub const PAGE_UP: u32 = 0xff55;
     pub const PAGE_DOWN: u32 = 0xff56;
+    pub const END: u32 = 0xff57;
     pub const DELETE: u32 = 0xffff;
     pub const COMMA: u32 = 0x2c;
     pub const PERIOD: u32 = 0x2e;

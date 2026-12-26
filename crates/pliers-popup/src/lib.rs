@@ -300,11 +300,11 @@ impl Painter {
             })
             .collect();
         let page = (preedit.pages > 1).then_some((preedit.page, preedit.pages));
-        let preedit_text = (self.skin.show_preedit && !preedit.text.is_empty())
-            .then_some(preedit.text.as_str());
+        let preedit_info = (self.skin.show_preedit && !preedit.text.is_empty())
+            .then_some((preedit.text.as_str(), preedit.cursor_byte));
         match self.skin.layout {
-            PopupLayout::Horizontal => self.draw_horizontal(items, page, preedit_text, scale),
-            PopupLayout::Vertical => self.draw_vertical(items, page, preedit_text, scale),
+            PopupLayout::Horizontal => self.draw_horizontal(items, page, preedit_info, scale),
+            PopupLayout::Vertical => self.draw_vertical(items, page, preedit_info, scale),
         }
     }
 
@@ -371,7 +371,7 @@ impl Painter {
         &self,
         items: Vec<Item>,
         page: Option<(usize, usize)>,
-        preedit_text: Option<&str>,
+        preedit_info: Option<(&str, usize)>,
         scale: f32,
     ) -> Image {
         let px = |logical: f32| logical * scale;
@@ -399,9 +399,14 @@ impl Painter {
             .as_ref()
             .map_or(0.0, |(_, width)| width + (PAGE_GAP + 4.0) * scale);
 
-        let preedit_rasters = preedit_text.map(|text| {
+        let preedit_font_size = (self.skin.font_size * 0.78).max(11.0);
+        let preedit_rasters = preedit_info.map(|(text, cursor_byte)| {
             let trimmed: String = text.chars().take(MAX_CHARS * 2).collect();
-            self.rasterize(&trimmed, (self.skin.font_size * 0.78).max(11.0), scale)
+            let clamped = cursor_byte.min(trimmed.len());
+            let prefix = trimmed.get(..clamped).unwrap_or(&trimmed);
+            let (_, caret_x) = self.rasterize(prefix, preedit_font_size, scale);
+            let (rasters, width) = self.rasterize(&trimmed, preedit_font_size, scale);
+            (rasters, width, caret_x, clamped < trimmed.len())
         });
         let header_h = if preedit_rasters.is_some() {
             px((self.skin.font_size * 0.78 + 10.0).max(22.0)).round()
@@ -420,7 +425,7 @@ impl Painter {
             + page_width;
         let preedit_min_width = preedit_rasters
             .as_ref()
-            .map_or(0.0, |(_, w)| px(2.0 * pad) + w + px(8.0));
+            .map_or(0.0, |(_, w, _, _)| px(2.0 * pad) + w + px(8.0));
         let width = items_width.max(preedit_min_width);
 
         let top = items.iter().map(|item| item.ink.0).fold(f32::MAX, f32::min);
@@ -437,10 +442,22 @@ impl Painter {
         let mut canvas = Canvas::new(canvas_width, canvas_height);
         draw_frame(&mut canvas, canvas_width, canvas_height, px(radius), px(border_width), colors);
 
-        if let Some((rasters, _)) = &preedit_rasters {
+        if let Some((rasters, _, caret_x, in_middle)) = &preedit_rasters {
             let (ptop, pbottom) = ink_bounds(rasters);
             let pbaseline = (header_h - (pbottom - ptop)) / 2.0 - ptop + px(1.0);
             canvas.glyphs(rasters, px(pad + 6.0), pbaseline, colors.preedit);
+            if *in_middle {
+                let caret_h = (header_h - px(8.0)).max(px(10.0));
+                let caret_y = (header_h - caret_h) / 2.0;
+                canvas.round_rect(
+                    px(pad + 6.0) + *caret_x,
+                    caret_y,
+                    px(1.5),
+                    caret_h,
+                    px(0.5),
+                    colors.preedit,
+                );
+            }
             // 编码栏与候选行之间加一条极淡分割线
             let divider = [
                 colors.border[0],
@@ -525,7 +542,7 @@ impl Painter {
         &self,
         items: Vec<Item>,
         page: Option<(usize, usize)>,
-        preedit_text: Option<&str>,
+        preedit_info: Option<(&str, usize)>,
         scale: f32,
     ) -> Image {
         let px = |logical: f32| logical * scale;
@@ -549,9 +566,14 @@ impl Painter {
         let page_rasters = page.map(|(page, pages)| {
             self.rasterize(&format!("{}/{}", page + 1, pages), index_size, scale)
         });
-        let preedit_rasters = preedit_text.map(|text| {
+        let preedit_font_size = (self.skin.font_size * 0.78).max(11.0);
+        let preedit_rasters = preedit_info.map(|(text, cursor_byte)| {
             let trimmed: String = text.chars().take(MAX_CHARS * 2).collect();
-            self.rasterize(&trimmed, (self.skin.font_size * 0.78).max(11.0), scale)
+            let clamped = cursor_byte.min(trimmed.len());
+            let prefix = trimmed.get(..clamped).unwrap_or(&trimmed);
+            let (_, caret_x) = self.rasterize(prefix, preedit_font_size, scale);
+            let (rasters, width) = self.rasterize(&trimmed, preedit_font_size, scale);
+            (rasters, width, caret_x, clamped < trimmed.len())
         });
 
         let has_header = preedit_rasters.is_some() || page_rasters.is_some();
@@ -564,7 +586,7 @@ impl Painter {
 
         let row_h = px((self.skin.font_size + 14.0).max(30.0)).round();
         let max_item_w = items.iter().map(|i| i.width).fold(0.0f32, f32::max);
-        let header_w = preedit_rasters.as_ref().map_or(0.0, |(_, w)| *w)
+        let header_w = preedit_rasters.as_ref().map_or(0.0, |(_, w, _, _)| *w)
             + page_rasters.as_ref().map_or(0.0, |(_, w)| *w + px(14.0));
         let inner_w = max_item_w.max(header_w).max(px(140.0));
         let width = px(2.0 * pad) + inner_w;
@@ -586,10 +608,22 @@ impl Painter {
 
         let mut y = px(pad);
         if has_header {
-            if let Some((rasters, _)) = &preedit_rasters {
+            if let Some((rasters, _, caret_x, in_middle)) = &preedit_rasters {
                 let (ptop, pbottom) = ink_bounds(rasters);
                 let pbaseline = y + (header_h - (pbottom - ptop)) / 2.0 - ptop;
                 canvas.glyphs(rasters, px(pad + 6.0), pbaseline, colors.preedit);
+                if *in_middle {
+                    let caret_h = (header_h - px(8.0)).max(px(10.0));
+                    let caret_y = y + (header_h - caret_h) / 2.0;
+                    canvas.round_rect(
+                        px(pad + 6.0) + *caret_x,
+                        caret_y,
+                        px(1.5),
+                        caret_h,
+                        px(0.5),
+                        colors.preedit,
+                    );
+                }
             }
             if let Some((rasters, pw)) = &page_rasters {
                 let (ptop, pbottom) = ink_bounds(rasters);
@@ -838,6 +872,7 @@ mod tests {
     fn preedit(candidates: &[&str], selected: usize) -> Preedit {
         Preedit {
             text: "nihao".to_string(),
+            cursor_byte: 5,
             candidates: candidates.iter().map(|s| s.to_string()).collect(),
             selected,
             page: 0,

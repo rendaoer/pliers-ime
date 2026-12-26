@@ -313,6 +313,9 @@ pub struct EngineConfig {
     /// 记录个人词频、自造句与相邻词搭配到 `user.db`；设为 `false` 即进入隐私模式（只读不写）
     #[serde(default = "default_true")]
     pub learn: bool,
+    /// 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未开启 `[`/`]` 翻页时生效）
+    #[serde(default = "default_true")]
+    pub bracket_pick: bool,
 }
 
 impl Default for EngineConfig {
@@ -325,6 +328,7 @@ impl Default for EngineConfig {
             chinese_punctuation: true,
             predict: false,
             learn: true,
+            bracket_pick: true,
         }
     }
 }
@@ -685,6 +689,7 @@ impl Config {
             chinese_punctuation: self.engine.chinese_punctuation,
             predict: self.engine.predict,
             learn: self.engine.learn,
+            bracket_pick: self.engine.bracket_pick,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
@@ -1058,6 +1063,9 @@ impl Config {
             "engine.learn" => {
                 self.engine.learn = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
+            "engine.bracket_pick" => {
+                self.engine.bracket_pick = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
@@ -1303,6 +1311,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.chinese_punctuation"
         | "engine.predict"
         | "engine.learn"
+        | "engine.bracket_pick"
         | "english.enabled"
         | "popup.show_preedit" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),

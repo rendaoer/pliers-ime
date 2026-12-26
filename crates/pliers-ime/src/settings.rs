@@ -97,6 +97,7 @@ impl SettingSpec {
             "engine.chinese_punctuation" => config.engine.chinese_punctuation.to_string(),
             "engine.predict" => config.engine.predict.to_string(),
             "engine.learn" => config.engine.learn.to_string(),
+            "engine.bracket_pick" => config.engine.bracket_pick.to_string(),
             "english.enabled" => config.english.enabled.to_string(),
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
@@ -347,6 +348,14 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "learn",
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "是否将选词词频与搭配写入 user.db（false 即隐私模式，只读不写）",
+    },
+    SettingSpec {
+        key: "engine.bracket_pick",
+        label: "以词定字",
+        group: "习惯",
+        status_field: "bracket_pick",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "组词中按 [ 取当前词首字、按 ] 取尾字（未开启 bracket 翻页时生效）",
     },
     SettingSpec {
         key: "dict.packs",

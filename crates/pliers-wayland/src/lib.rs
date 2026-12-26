@@ -744,6 +744,7 @@ impl State {
             format!("chinese_punctuation={}", config.engine.chinese_punctuation),
             format!("predict={}", config.engine.predict),
             format!("learn={}", config.engine.learn),
+            format!("bracket_pick={}", config.engine.bracket_pick),
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),

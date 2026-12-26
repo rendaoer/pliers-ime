@@ -202,6 +202,8 @@ pub struct Settings {
     pub predict: bool,
     /// 记录个人词频、自造句与相邻词搭配到 `user.db`；关闭后进入隐私模式（只读不写）
     pub learn: bool,
+    /// 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未启用 `bracket` 翻页时生效）
+    pub bracket_pick: bool,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -231,6 +233,7 @@ impl Default for Settings {
             chinese_punctuation: true,
             predict: false,
             learn: true,
+            bracket_pick: true,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
@@ -464,6 +467,8 @@ pub struct Engine {
     predict: bool,
     /// 全局学习开关（false = 隐私模式，只读词库与已有偏好，不写入 user.db）
     learn: bool,
+    /// 以词定字开关（`[` 取首字、`]` 取尾字）
+    bracket_pick: bool,
     /// 当前焦点是否处于敏感输入框（如浏览器无痕窗口 / 密码框），由平台前端通知
     sensitive: bool,
     /// 上一次上屏的词（用来记个人 bigram 并按上文重排候选）
@@ -525,6 +530,7 @@ impl Engine {
             chinese_punctuation: settings.chinese_punctuation,
             predict: settings.predict,
             learn: settings.learn,
+            bracket_pick: settings.bracket_pick,
             sensitive: false,
             prev_word: None,
             glyph_filter: None,
@@ -1313,6 +1319,18 @@ impl Engine {
             }
         }
 
+        // 以词定字：`[` 取当前选中词的首字、`]` 取尾字（未开启 `[`/`]` 翻页且非原文态时生效；
+        // 仅对长度 ≥ 2 的非英文/非原文候选生效，单字或英文词回退为正常标点/转发）
+        if composing
+            && self.bracket_pick
+            && !self.page_keys.bracket
+            && !self.literal()
+            && matches!(key.key, Key::Char('[' | ']'))
+            && let Some(action) = self.commit_bracket_char(key.keycode, key.key == Key::Char('['))
+        {
+            return action;
+        }
+
         // 中文标点：中文模式下 `,` `.` `?` 这些直接打成全角，`"` / `'` 成对交替输出左右引号。
         // 组词当中还要先把候选上屏（`nihao,` → 「你好，」），一步到位 ——
         // 走的是 commit_string，不用转发原键，所以应用收到的一定是全角那个
@@ -1510,6 +1528,54 @@ impl Engine {
             Picked::Whole(text) => Action::Commit(text),
             // 只吃了一部分：上屏之后接着显示剩下的拼音和候选
             Picked::Part { text, rest } => Action::CommitAndContinue(text, rest),
+        }
+    }
+
+    /// 以词定字：从当前选中的多字中文词中取首字（`pick_first = true`）或尾字（`false`）上屏。
+    /// 若当前候选为单字、英文或原文兜底，返回 `None` 交由后续标点/转发逻辑处理。
+    fn commit_bracket_char(&mut self, keycode: u32, pick_first: bool) -> Option<Action> {
+        let candidate = self
+            .pool
+            .get(self.cursor)
+            .or_else(|| self.pool.first())
+            .cloned()?;
+        if candidate.raw || candidate.english || candidate.predicted {
+            return None;
+        }
+        let mut chars = candidate.text.chars();
+        let first = chars.next()?;
+        let last = chars.next_back()?; // 至少 2 个字才会是 Some
+        let picked_text = if pick_first { first } else { last }.to_string();
+
+        self.eat(keycode);
+        let consumed = candidate.consumed.min(self.buffer.chars().count());
+        let rest: String = self.buffer.chars().skip(consumed).collect();
+        let eaten: String = self.buffer.chars().take(consumed).collect();
+
+        // 以词定字不增加原多字词权重，仅在分段拼句时记下本段选出的单字，并更新上文为该单字
+        self.record_pick(&eaten, &picked_text);
+        self.prev_word = if self.sensitive {
+            None
+        } else {
+            Some(picked_text.clone())
+        };
+
+        if rest.is_empty() {
+            self.clear_composing();
+            self.remember_phrase();
+            let predict_key = self.prev_word.clone();
+            if let Some(prev) = predict_key.as_deref()
+                && self.load_predictions(prev)
+            {
+                Some(Action::CommitAndContinue(picked_text, self.preedit()))
+            } else {
+                Some(Action::Commit(picked_text))
+            }
+        } else {
+            self.buffer = rest;
+            self.cursor = 0;
+            self.refresh_pool();
+            Some(Action::CommitAndContinue(picked_text, self.preedit()))
         }
     }
 
@@ -4078,5 +4144,64 @@ mod tests {
         assert_eq!(cands[0], "星期", "{cands:?}");
         assert!(cands[1].starts_with("星期"), "{cands:?}");
         assert!(cands[2].starts_with('周'), "{cands:?}");
+    }
+
+    #[test]
+    fn 以词定字支持左右中括号取首尾字并避开翻页和单字() {
+        let mut engine = engine();
+        // `nihao` 首位是「你好」：按 `[` 取首字「你」
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.preedit().candidates[0], "你好");
+        assert_eq!(engine.on_key(key(b'[' as u32)), Action::Commit("你".into()));
+        assert_eq!(engine.text(), "");
+        // 被吃掉的 `[` 抬起也应吃掉
+        assert_eq!(
+            engine.on_key(KeyInput {
+                pressed: false,
+                ..key(b'[' as u32)
+            }),
+            Action::Swallow
+        );
+
+        // 按 `]` 取尾字「好」
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.on_key(key(b']' as u32)), Action::Commit("好".into()));
+
+        // 单字候选（如 `ni` → 「你」）按 `[` 回退为正常中文标点「【」
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.preedit().candidates[0], "你");
+        assert_eq!(
+            engine.on_key(key(b'[' as u32)),
+            Action::Commit("你【".into())
+        );
+
+        // 英文候选（`hello`）按 `[` 不做以词定字，回退正常标点
+        type_letters(&mut engine, "hello");
+        assert_eq!(
+            engine.on_key(key(b'[' as u32)),
+            Action::Commit("hello【".into())
+        );
+
+        // 关闭 bracket_pick 后，`nihao` + `[` 直接输出「你好【」
+        let mut off = engine_with(Settings {
+            bracket_pick: false,
+            ..Settings::default()
+        });
+        type_letters(&mut off, "nihao");
+        assert_eq!(
+            off.on_key(key(b'[' as u32)),
+            Action::Commit("你好【".into())
+        );
+
+        // 若显式启用 `[`/`]` 翻页，翻页优先于以词定字
+        let mut paged = engine_with(Settings {
+            page_keys: PageKeys::parse(&["bracket".into()]).unwrap(),
+            ..Settings::default()
+        });
+        type_letters(&mut paged, "nihao");
+        assert!(matches!(
+            paged.on_key(key(b']' as u32)),
+            Action::UpdatePreedit(_)
+        ));
     }
 }

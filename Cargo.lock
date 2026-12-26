@@ -710,6 +710,7 @@ dependencies = [
  "fontdb",
  "pliers-engine",
  "png",
+ "ttf-parser",
 ]
 
 [[package]]

@@ -8,7 +8,9 @@
 //! "字符 → 轮廓 → 灰度图"这三步就够了。形状复杂的脚本（阿拉伯文、天城文）得换
 //! cosmic-text 那种带整形（shaping）的库，中文和拉丁文不需要。
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use ab_glyph::{Font as _, FontVec, Glyph, PxScale, ScaleFont, VariableFont};
 
@@ -26,7 +28,7 @@ const FAMILIES: &[&str] = &[
     "PingFang SC",
 ];
 
-/// 生僻汉字向量回退字体家族（跳过像素化的 Unifont，避免和高清矢量字混排发虚）
+/// 生僻汉字与常用符号矢量回退字体家族（跳过像素化的 Unifont，避免和高清矢量字混排发虚）
 const FALLBACK_FAMILIES: &[&str] = &[
     "Noto Sans CJK TC",
     "Noto Sans CJK HK",
@@ -37,8 +39,20 @@ const FALLBACK_FAMILIES: &[&str] = &[
     "TH-Tshyn-P0",
     "TH-Tshyn-P1",
     "TH-Tshyn-P2",
+    "Noto Emoji",
+    "DejaVu Sans",
+    "Symbola",
     "WenQuanYi Micro Hei",
     "Droid Sans Fallback",
+];
+
+/// 全彩位图表情字体家族（CBDT/CBLC 或 sbix 内嵌 PNG）
+const COLOR_EMOJI_FAMILIES: &[&str] = &[
+    "Noto Color Emoji",
+    "Apple Color Emoji",
+    "Twemoji",
+    "JoyPixels",
+    "EmojiOne Color",
 ];
 
 /// 家族名里带这些词的，多半是能画中文的字体（发行版名字五花八门，用来兜底）
@@ -61,18 +75,23 @@ const CJK_HINTS: &[&str] = &[
     "unifont",
 ];
 
+/// 光栅像素数据：普通文字为单通道抗锯齿覆盖率，彩色表情为直通 RGBA 位图
+pub enum RasterPixels {
+    Alpha(Vec<u8>),
+    Rgba(Vec<u8>),
+}
+
 /// 一个字光栅化之后的样子。
 ///
 /// `x` 是它在整行里的横向位置，`(left, top)` 是它相对**基线原点**的位置
-/// （x 向右、y 向下，画的时候只要把灰度图贴到 `(x + left, 基线 + top)` 就行）。
+/// （x 向右、y 向下，画的时候只要把灰度图/彩色图贴到 `(x + left, 基线 + top)` 就行）。
 pub struct Raster {
     pub x: f32,
     pub left: i32,
     pub top: i32,
     pub width: u32,
     pub height: u32,
-    /// width×height 的覆盖率（0..255），行优先
-    pub cov: Vec<u8>,
+    pub pixels: RasterPixels,
 }
 
 /// 一组字画出来占的竖直范围 `(上, 下)`，相对基线，上小下大。
@@ -124,10 +143,169 @@ impl FontFace {
     }
 }
 
-/// 一套加载好的字体（主字体 + 若干生僻字矢量回退字面）
+type EmojiBitmapCache = HashMap<(char, u16), (u32, u32, Vec<u8>)>;
+
+/// 彩色位图表情字体（从 CBDT/CBLC 或 sbix 提取内嵌 PNG 并缓存缩放后的 RGBA 位图）
+struct ColorEmojiFont {
+    data: Vec<u8>,
+    index: u32,
+    cache: Mutex<EmojiBitmapCache>,
+}
+
+impl ColorEmojiFont {
+    fn from_data(data: Vec<u8>, index: u32) -> Option<Self> {
+        let face = ttf_parser::Face::parse(&data, index).ok()?;
+        let gid = face.glyph_index('👍')?;
+        let img = face.glyph_raster_image(gid, 128)?;
+        if img.format != ttf_parser::RasterImageFormat::PNG {
+            return None;
+        }
+        Some(Self {
+            data,
+            index,
+            cache: Mutex::new(HashMap::new()),
+        })
+    }
+
+    fn covers(&self, ch: char) -> bool {
+        let Ok(face) = ttf_parser::Face::parse(&self.data, self.index) else {
+            return false;
+        };
+        let Some(gid) = face.glyph_index(ch) else {
+            return false;
+        };
+        face.glyph_raster_image(gid, 128)
+            .is_some_and(|img| img.format == ttf_parser::RasterImageFormat::PNG)
+    }
+
+    fn raster(&self, ch: char, target_px: u16) -> Option<(u32, u32, Vec<u8>)> {
+        let target_px = target_px.max(8);
+        if let Ok(guard) = self.cache.lock()
+            && let Some(hit) = guard.get(&(ch, target_px))
+        {
+            return Some(hit.clone());
+        }
+        let face = ttf_parser::Face::parse(&self.data, self.index).ok()?;
+        let gid = face.glyph_index(ch)?;
+        let img = face.glyph_raster_image(gid, target_px.max(64))?;
+        if img.format != ttf_parser::RasterImageFormat::PNG {
+            return None;
+        }
+        let (src_w, src_h, rgba) = decode_png_rgba(img.data)?;
+        let scaled = downscale_rgba(&rgba, src_w, src_h, target_px as u32, target_px as u32);
+        let result = (target_px as u32, target_px as u32, scaled);
+        if let Ok(mut guard) = self.cache.lock() {
+            if guard.len() >= 512 {
+                guard.clear();
+            }
+            guard.insert((ch, target_px), result.clone());
+        }
+        Some(result)
+    }
+}
+
+fn decode_png_rgba(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0u8; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buf).ok()?;
+    let src = &buf[..info.buffer_size()];
+    let pixels = (info.width * info.height) as usize;
+    let rgba = match info.color_type {
+        png::ColorType::Rgba => src.to_vec(),
+        png::ColorType::Rgb => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for &[r, g, b] in src.as_chunks::<3>().0 {
+                out.extend_from_slice(&[r, g, b, 255]);
+            }
+            out
+        }
+        png::ColorType::GrayscaleAlpha => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for &[g, a] in src.as_chunks::<2>().0 {
+                out.extend_from_slice(&[g, g, g, a]);
+            }
+            out
+        }
+        png::ColorType::Grayscale => {
+            let mut out = Vec::with_capacity(pixels * 4);
+            for &g in src {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        png::ColorType::Indexed => return None,
+    };
+    Some((info.width, info.height, rgba))
+}
+
+/// 区域平均缩放 RGBA（按 alpha 加权平均，避免缩小彩色表情时边缘发黑或锯齿）
+fn downscale_rgba(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> Vec<u8> {
+    let mut out = vec![0u8; (dst_w * dst_h * 4) as usize];
+    if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
+        return out;
+    }
+    let scale_x = src_w as f32 / dst_w as f32;
+    let scale_y = src_h as f32 / dst_h as f32;
+    for dy in 0..dst_h {
+        let y0 = ((dy as f32 * scale_y).floor() as u32).min(src_h - 1);
+        let y1 = (((dy + 1) as f32 * scale_y).ceil() as u32).clamp(y0 + 1, src_h);
+        for dx in 0..dst_w {
+            let x0 = ((dx as f32 * scale_x).floor() as u32).min(src_w - 1);
+            let x1 = (((dx + 1) as f32 * scale_x).ceil() as u32).clamp(x0 + 1, src_w);
+            let mut sum_r = 0.0f32;
+            let mut sum_g = 0.0f32;
+            let mut sum_b = 0.0f32;
+            let mut sum_a = 0.0f32;
+            let mut count = 0.0f32;
+            for sy in y0..y1 {
+                for sx in x0..x1 {
+                    let i = ((sy * src_w + sx) * 4) as usize;
+                    let a = src[i + 3] as f32 / 255.0;
+                    sum_r += src[i] as f32 * a;
+                    sum_g += src[i + 1] as f32 * a;
+                    sum_b += src[i + 2] as f32 * a;
+                    sum_a += a;
+                    count += 1.0;
+                }
+            }
+            let oi = ((dy * dst_w + dx) * 4) as usize;
+            if sum_a > 1e-4 && count > 0.0 {
+                out[oi] = (sum_r / sum_a).round().clamp(0.0, 255.0) as u8;
+                out[oi + 1] = (sum_g / sum_a).round().clamp(0.0, 255.0) as u8;
+                out[oi + 2] = (sum_b / sum_a).round().clamp(0.0, 255.0) as u8;
+                out[oi + 3] = ((sum_a / count) * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    out
+}
+
+/// 应优先走彩色表情字体的 Unicode 符号/表情码位（普通文字、汉字、数字与 ASCII 标点不走它）
+fn prefers_color_emoji(ch: char) -> bool {
+    let cp = ch as u32;
+    matches!(
+        cp,
+        0x231A..=0x231B
+            | 0x23E9..=0x23F3
+            | 0x23F8..=0x23FA
+            | 0x2600..=0x27BF
+            | 0x2B50
+            | 0x2B55
+            | 0x1F000..=0x1FAFF
+    )
+}
+
+fn is_variation_selector(ch: char) -> bool {
+    matches!(ch, '\u{FE0E}' | '\u{FE0F}')
+}
+
+/// 一套加载好的字体（主字体 + 若干矢量回退字面 + 可选全彩位图表情字体）
 pub struct Font {
     primary: FontFace,
     fallbacks: Vec<FontFace>,
+    color_emoji: Option<ColorEmojiFont>,
     /// 字体名（只用来打日志：候选框里全是豆腐块的时候好知道选错哪套字体了）
     name: String,
 }
@@ -157,6 +335,7 @@ impl Font {
             {
                 Some(mut font) => {
                     font.fallbacks = load_fallback_faces(&db, None);
+                    font.color_emoji = load_color_emoji(&db);
                     return Some(font);
                 }
                 None => eprintln!("pliers: 读不出 PLIERS_FONT={path:?}，改用系统字体"),
@@ -173,6 +352,7 @@ impl Font {
                     .and_then(|data| Font::from_data(data, 0, name))
                 {
                     font.fallbacks = load_fallback_faces(&db, None);
+                    font.color_emoji = load_color_emoji(&db);
                     return Some(font);
                 }
                 eprintln!("pliers: 读不出指定字体 {}，改用系统字体", expanded.display());
@@ -190,6 +370,7 @@ impl Font {
             && let Some(mut font) = load_face(&db, id)
         {
             font.fallbacks = load_fallback_faces(&db, Some(id));
+            font.color_emoji = load_color_emoji(&db);
             return Some(font);
         }
 
@@ -203,6 +384,7 @@ impl Font {
             };
             if font.covers('你') {
                 font.fallbacks = load_fallback_faces(&db, Some(id));
+                font.color_emoji = load_color_emoji(&db);
                 return Some(font);
             }
         }
@@ -217,6 +399,7 @@ impl Font {
                 && font.covers('你')
             {
                 font.fallbacks = load_fallback_faces(&db, Some(id));
+                font.color_emoji = load_color_emoji(&db);
                 return Some(font);
             }
         }
@@ -233,6 +416,7 @@ impl Font {
             .or_else(|| db.faces().next().map(|face| face.id));
         let mut font = fallback.and_then(|id| load_face(&db, id))?;
         font.fallbacks = load_fallback_faces(&db, fallback);
+        font.color_emoji = load_color_emoji(&db);
         if !font.covers('你') {
             eprintln!(
                 "pliers: 选中的字体没有中文字形（装个 noto-fonts-cjk，\
@@ -258,6 +442,7 @@ impl Font {
         Some(Font {
             primary,
             fallbacks: Vec::new(),
+            color_emoji: None,
             name,
         })
     }
@@ -274,15 +459,26 @@ impl Font {
         &self.primary
     }
 
-    /// 这套字体（含回退字体）有某个字的字形吗（没有的话画出来会是豆腐块/口中间一个叉）
+    fn uses_color_emoji(&self, ch: char) -> bool {
+        prefers_color_emoji(ch)
+            && self
+                .color_emoji
+                .as_ref()
+                .is_some_and(|emoji| emoji.covers(ch))
+    }
+
+    /// 这套字体（含彩色表情与矢量回退字体）有某个字的字形吗（没有的话画出来会是豆腐块/口中间一个叉）
     pub fn covers(&self, ch: char) -> bool {
-        self.primary.covers(ch) || self.fallbacks.iter().any(|fb| fb.covers(ch))
+        is_variation_selector(ch)
+            || self.uses_color_emoji(ch)
+            || self.primary.covers(ch)
+            || self.fallbacks.iter().any(|fb| fb.covers(ch))
     }
 
     /// 整段文本里每个可见字符是否都能正常渲染（不出现 `.notdef` 缺字框）
     pub fn covers_text(&self, text: &str) -> bool {
         text.chars()
-            .filter(|ch| !ch.is_whitespace() && !ch.is_control())
+            .filter(|ch| !ch.is_whitespace() && !ch.is_control() && !is_variation_selector(*ch))
             .all(|ch| self.covers(ch))
     }
 
@@ -290,6 +486,12 @@ impl Font {
     pub fn width(&self, text: &str, size: f32) -> f32 {
         text.chars()
             .map(|ch| {
+                if is_variation_selector(ch) {
+                    return 0.0;
+                }
+                if self.uses_color_emoji(ch) {
+                    return size * 1.12;
+                }
                 let face = self.face_for(ch);
                 let scaled = face.inner.as_scaled(face.px(size));
                 scaled.h_advance(scaled.glyph_id(ch))
@@ -297,13 +499,33 @@ impl Font {
             .sum()
     }
 
-    /// 把一行字光栅化，返回每个字的位置和灰度图。
+    /// 把一行字光栅化，返回每个字的位置和灰度图 / 彩色位图。
     ///
-    /// 一帧也就十来个字，直接重画；真要抠性能的话可以在 `(char, size)` 上做缓存。
+    /// 一帧也就十来个字，直接重画；彩色表情自带缩放缓存。
     pub fn glyphs(&self, text: &str, size: f32) -> Vec<Raster> {
         let mut out = Vec::with_capacity(text.chars().count());
         let mut pen = 0.0f32;
         for ch in text.chars() {
+            if is_variation_selector(ch) {
+                continue;
+            }
+            if self.uses_color_emoji(ch)
+                && let Some(emoji) = &self.color_emoji
+            {
+                let side = (size * 1.04).round().clamp(8.0, 256.0) as u16;
+                if let Some((width, height, rgba)) = emoji.raster(ch, side) {
+                    out.push(Raster {
+                        x: pen,
+                        left: ((size * 1.12 - width as f32) * 0.5).round() as i32,
+                        top: -(size * 0.86).round() as i32,
+                        width,
+                        height,
+                        pixels: RasterPixels::Rgba(rgba),
+                    });
+                    pen += size * 1.12;
+                    continue;
+                }
+            }
             let face = self.face_for(ch);
             let scale = face.px(size);
             let scaled = face.inner.as_scaled(scale);
@@ -332,7 +554,7 @@ impl Font {
                     top: bounds.min.y.round() as i32,
                     width,
                     height,
-                    cov,
+                    pixels: RasterPixels::Alpha(cov),
                 });
             }
             pen += scaled.h_advance(id);
@@ -341,7 +563,7 @@ impl Font {
     }
 }
 
-/// 加载最多 4 个不同家族的矢量 CJK 回退字面（用于补齐主字体缺少的 Ext-A/Ext-B 生僻字）
+/// 加载最多 5 个不同家族的矢量回退字面（补齐生僻字与无彩色字体时的符号表情）
 fn load_fallback_faces(db: &fontdb::Database, primary_id: Option<fontdb::ID>) -> Vec<FontFace> {
     let mut out = Vec::new();
     let mut seen = Vec::new();
@@ -349,7 +571,7 @@ fn load_fallback_faces(db: &fontdb::Database, primary_id: Option<fontdb::ID>) ->
         seen.push(id);
     }
     for family in FALLBACK_FAMILIES {
-        if out.len() >= 4 {
+        if out.len() >= 5 {
             break;
         }
         let Some(id) = best_face_for(db, family) else {
@@ -364,12 +586,29 @@ fn load_fallback_faces(db: &fontdb::Database, primary_id: Option<fontdb::ID>) ->
         else {
             continue;
         };
-        if face.covers('你') {
+        if face.covers('你') || face.covers('★') || face.covers('👍') {
             seen.push(id);
             out.push(face);
         }
     }
     out
+}
+
+fn load_color_emoji(db: &fontdb::Database) -> Option<ColorEmojiFont> {
+    for family in COLOR_EMOJI_FAMILIES {
+        let Some(id) = best_face_for(db, family) else {
+            continue;
+        };
+        if let Some(emoji) = db
+            .with_face_data(id, |data, index| {
+                ColorEmojiFont::from_data(data.to_vec(), index)
+            })
+            .flatten()
+        {
+            return Some(emoji);
+        }
+    }
+    None
 }
 
 /// 从 fontdb 里把某个字面加载出来
@@ -577,8 +816,13 @@ mod tests {
         assert_eq!(rasters.len(), 2);
         for raster in &rasters {
             assert!(raster.width > 0 && raster.height > 0);
-            assert_eq!(raster.cov.len(), (raster.width * raster.height) as usize);
-            assert!(raster.cov.iter().any(|&c| c > 200), "应该有实心的笔画");
+            match &raster.pixels {
+                RasterPixels::Alpha(cov) => {
+                    assert_eq!(cov.len(), (raster.width * raster.height) as usize);
+                    assert!(cov.iter().any(|&c| c > 200), "应该有实心的笔画");
+                }
+                RasterPixels::Rgba(_) => panic!("普通汉字应为灰度抗锯齿轮廓"),
+            }
         }
         // 第二个字排在第一个字右边
         assert!(rasters[1].x >= rasters[0].x + 15.0);
@@ -635,5 +879,14 @@ mod tests {
         assert!(font.covers_text("nix NixOS"));
         // 含私用区未定义码位应判定为无法完整渲染
         assert!(!font.covers_text("恩\u{E000}"));
+        // 若系统安装了 Noto Color Emoji，👍 / 😂 / ❤️ 应完整覆盖并产出彩色 RGBA 位图
+        if font.color_emoji.is_some() {
+            assert!(font.covers_text("👍"));
+            assert!(font.covers_text("😂"));
+            assert!(font.covers_text("❤️"));
+            let rasters = font.glyphs("👍", 20.0);
+            assert_eq!(rasters.len(), 1);
+            assert!(matches!(rasters[0].pixels, RasterPixels::Rgba(ref px) if !px.is_empty()));
+        }
     }
 }

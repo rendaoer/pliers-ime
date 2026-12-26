@@ -6,7 +6,7 @@
 //! 每个像素在内存里是 `B G R A`；而且 alpha 是**预乘**的 ——
 //! 50% 透明的白色要存成 `(128,128,128,128)`，不是 `(255,255,255,128)`。
 
-use crate::font::Raster;
+use crate::font::{Raster, RasterPixels};
 
 /// 一块画布，`pixels` 可以直接丢给 `wl_shm`
 pub struct Canvas {
@@ -131,14 +131,28 @@ impl Canvas {
 
     /// 贴一行已经光栅化好的字：`rax` 是整行的起点，`baseline` 是基线
     pub fn glyphs(&mut self, rasters: &[Raster], rax: f32, baseline: f32, color: [u8; 4]) {
+        let global_alpha = color[3] as f32 / 255.0;
         for raster in rasters {
             let gx = (rax + raster.x).round() as i32 + raster.left;
             let gy = baseline.round() as i32 + raster.top;
-            for row in 0..raster.height as i32 {
-                for col in 0..raster.width as i32 {
-                    let coverage =
-                        raster.cov[(row * raster.width as i32 + col) as usize] as f32 / 255.0;
-                    self.blend(gx + col, gy + row, color, coverage);
+            match &raster.pixels {
+                RasterPixels::Alpha(cov) => {
+                    for row in 0..raster.height as i32 {
+                        for col in 0..raster.width as i32 {
+                            let coverage =
+                                cov[(row * raster.width as i32 + col) as usize] as f32 / 255.0;
+                            self.blend(gx + col, gy + row, color, coverage);
+                        }
+                    }
+                }
+                RasterPixels::Rgba(rgba) => {
+                    for row in 0..raster.height as i32 {
+                        for col in 0..raster.width as i32 {
+                            let i = ((row * raster.width as i32 + col) * 4) as usize;
+                            let px = [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
+                            self.blend(gx + col, gy + row, px, global_alpha);
+                        }
+                    }
                 }
             }
         }

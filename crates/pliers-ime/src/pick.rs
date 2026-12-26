@@ -360,6 +360,18 @@ pub struct Picker {
     query: String,
     /// 已经画了几行（擦的时候要往上退这么多行）
     drawn: usize,
+    /// 额外快捷键（按下直接返回 `PickEvent::Hotkey`）与底部提示
+    hotkey: Option<(char, String)>,
+}
+
+/// `Picker::run_ex` 的结果
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PickEvent {
+    /// Enter 选中（原始下标）
+    Chosen(usize),
+    /// 按了额外快捷键（光标所在项的原始下标）
+    Hotkey(usize),
+    Cancel,
 }
 
 impl Picker {
@@ -377,7 +389,14 @@ impl Picker {
             searching: false,
             query: String::new(),
             drawn: 0,
+            hotkey: None,
         }
+    }
+
+    /// 增加一个快捷键（如空格）及其底部说明
+    pub fn with_hotkey(mut self, key: char, hint: &str) -> Self {
+        self.hotkey = Some((key, hint.to_string()));
+        self
     }
 
     /// 启用 `/` 过滤搜索（适合长列表）
@@ -541,7 +560,14 @@ impl Picker {
         } else {
             "  ↑↓ 选择 · Enter 确认 · q 退出"
         };
-        lines.push(ui::style(footer, "2"));
+        let footer = match (&self.hotkey, self.searching) {
+            (Some((key, hint)), false) => {
+                let name = if *key == ' ' { "空格".to_string() } else { key.to_string() };
+                format!("{footer} · {name} {hint}")
+            }
+            _ => footer.to_string(),
+        };
+        lines.push(ui::style(&footer, "2"));
         lines
     }
 
@@ -574,8 +600,16 @@ impl Picker {
 
     /// 跑起来：返回选中的**原始下标**，取消（q / Esc / Ctrl+C）返回 None
     pub fn run(&mut self) -> io::Result<Option<usize>> {
+        Ok(match self.run_ex()? {
+            PickEvent::Chosen(i) => Some(i),
+            _ => None,
+        })
+    }
+
+    /// 同 `run`，但能区分 Enter 与额外快捷键
+    pub fn run_ex(&mut self) -> io::Result<PickEvent> {
         if self.items.is_empty() {
-            return Ok(None);
+            return Ok(PickEvent::Cancel);
         }
         self.draw()?;
         loop {
@@ -585,7 +619,7 @@ impl Picker {
                     Key::Enter => {
                         if let Some(&raw) = self.filtered.get(self.cursor) {
                             self.erase()?;
-                            return Ok(Some(raw));
+                            return Ok(PickEvent::Chosen(raw));
                         }
                     }
                     Key::Escape => {
@@ -595,7 +629,7 @@ impl Picker {
                     }
                     Key::Ctrl('c') => {
                         self.erase()?;
-                        return Ok(None);
+                        return Ok(PickEvent::Cancel);
                     }
                     Key::Up => {
                         self.step(-1);
@@ -655,6 +689,12 @@ impl Picker {
                     }
                     self.draw()?;
                 }
+                Key::Char(c) if self.hotkey.as_ref().is_some_and(|(k, _)| *k == c) => {
+                    if let Some(&raw) = self.filtered.get(self.cursor) {
+                        self.erase()?;
+                        return Ok(PickEvent::Hotkey(raw));
+                    }
+                }
                 Key::Char('/') if self.searchable => {
                     self.searching = true;
                     self.draw()?;
@@ -662,7 +702,7 @@ impl Picker {
                 Key::Enter => {
                     if let Some(&raw) = self.filtered.get(self.cursor) {
                         self.erase()?;
-                        return Ok(Some(raw));
+                        return Ok(PickEvent::Chosen(raw));
                     }
                 }
                 Key::Escape if !self.query.is_empty() => {
@@ -671,7 +711,7 @@ impl Picker {
                 }
                 Key::Escape | Key::Char('q') | Key::Ctrl('c') => {
                     self.erase()?;
-                    return Ok(None);
+                    return Ok(PickEvent::Cancel);
                 }
                 _ => {}
             }

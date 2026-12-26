@@ -491,41 +491,98 @@ pub fn interactive(target: Target) -> Result<()> {
     line_interactive(target)
 }
 
+/// 主菜单每轮结束后、下一轮重画前要做的事（先清屏画标题，再在标题下显示结果）
+enum Deferred {
+    None,
+    Apply(&'static str, String),
+    Reload,
+    Status,
+    Note(String),
+}
+
+fn fancy_header(target: Target, fields: &Fields) {
+    print!("\x1b[2J\x1b[H");
+    println!("{}  {}", ui::heading("交互式设置"), ui::dim(target.label()));
+    println!("  {}\n", ui::dim(client::status_summary(fields)));
+}
+
 fn fancy(target: Target) -> Result<()> {
     let _raw = RawMode::enable()?;
     let mut fields = load_fields(target)?;
-    println!("{}  {}", ui::heading("交互式设置"), ui::dim(target.label()));
-    println!("  {}\n", ui::dim(client::status_summary(&fields)));
-
     let mut last = 0usize;
+    let mut deferred = Deferred::None;
     loop {
-        let mut menu = Picker::new("要改哪一项？", menu_entries(&fields)).searchable(true);
+        fancy_header(target, &fields);
+        match std::mem::replace(&mut deferred, Deferred::None) {
+            Deferred::None => {}
+            Deferred::Apply(key, value) => {
+                apply(target, key, &value, &mut fields, true)?;
+                println!();
+            }
+            Deferred::Reload => {
+                apply(target, "reload", "", &mut fields, true)?;
+                println!();
+            }
+            Deferred::Status => {
+                client::print_status(&fields);
+                println!();
+            }
+            Deferred::Note(text) => println!("  {text}\n"),
+        }
+
+        let mut menu = Picker::new("要改哪一项？", menu_entries(&fields))
+            .searchable(true)
+            .with_hotkey(' ', "快速切换");
         menu.focus(last);
-        let Some(choice) = menu.run()? else { break };
+        let (choice, quick) = match menu.run_ex()? {
+            pick::PickEvent::Chosen(i) => (i, false),
+            pick::PickEvent::Hotkey(i) => (i, true),
+            pick::PickEvent::Cancel => break,
+        };
         last = choice;
 
         if let Some(spec) = settings::SETTINGS.get(choice) {
             let current = fields.get(spec.status_field).to_string();
+            if quick {
+                // 空格：枚举项直接切到下一个值（开/关即互相切换）；文本项请用 Enter 编辑
+                deferred = match spec.kind {
+                    ValueKind::Choice(allowed) if !allowed.is_empty() => {
+                        let next = allowed
+                            .iter()
+                            .position(|v| *v == current)
+                            .map_or(0, |i| (i + 1) % allowed.len());
+                        Deferred::Apply(spec.key, allowed[next].to_string())
+                    }
+                    _ => Deferred::Note(format!(
+                        "{} 是自由文本项，请按 Enter 编辑",
+                        ui::dim(spec.label)
+                    )),
+                };
+                continue;
+            }
+            // 进入子页面：保留标题，再弹出取值选择
+            fancy_header(target, &fields);
+            println!("  {} {}\n", ui::dim("›"), ui::bold(spec.label));
             let Some(value) = prompt_value_in_raw(spec, &current)? else {
                 continue;
             };
-            if value == current {
-                println!("  {} 没改：{} 仍是 {current}", ui::dim("·"), spec.key);
+            deferred = if value == current {
+                Deferred::Note(format!(
+                    "{} 没改：{} 仍是 {current}",
+                    ui::dim("·"),
+                    spec.key
+                ))
             } else {
-                apply(target, spec.key, &value, &mut fields, true)?;
-            }
+                Deferred::Apply(spec.key, value)
+            };
             continue;
         }
 
-        match ACTIONS.get(choice - settings::SETTINGS.len()) {
-            Some(("reload", _)) => apply(target, "reload", "", &mut fields, true)?,
-            Some(("status", _)) => {
-                println!();
-                client::print_status(&fields);
-                println!();
-            }
-            _ => {}
-        }
+        deferred = match ACTIONS.get(choice - settings::SETTINGS.len()) {
+            Some(("reload", _)) => Deferred::Reload,
+            Some(("status", _)) => Deferred::Status,
+            _ => Deferred::None,
+        };
     }
     println!("好，就这样。");
     Ok(())

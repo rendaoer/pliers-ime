@@ -275,13 +275,16 @@ fn manage_cmd(args: &[String]) -> Result<()> {
         .map(|r| r.id.clone())
         .collect();
 
+    let mut synced_via_set = false;
     if next_cn != prev_cn {
-        persist_enabled_exact(&mut config, PackKind::Pinyin, &next_cn)?;
+        synced_via_set |= persist_enabled_exact(&mut config, PackKind::Pinyin, &next_cn)?;
     }
     if next_en != prev_en {
-        persist_enabled_exact(&mut config, PackKind::English, &next_en)?;
+        synced_via_set |= persist_enabled_exact(&mut config, PackKind::English, &next_en)?;
     }
-    reload_running_if_any();
+    if !synced_via_set {
+        reload_running_if_any();
+    }
 
     if !newly_installed.is_empty() {
         println!("{} 新安装并启用：{}", ui::good("✓"), newly_installed.join(", "));
@@ -292,7 +295,6 @@ fn manage_cmd(args: &[String]) -> Result<()> {
     if !disabled_diff.is_empty() {
         println!("{} 已关闭：{}", ui::warn("○"), disabled_diff.join(", "));
     }
-    println!("{}", ui::dim("（若输入法正在运行已自动热重载）"));
     Ok(())
 }
 
@@ -629,9 +631,12 @@ fn install_cmd(args: &[String]) -> Result<()> {
         }
     }
 
-    persist_enabled_additions(&mut config, PackKind::Pinyin, &installed_cn)?;
-    persist_enabled_additions(&mut config, PackKind::English, &installed_en)?;
-    reload_running_if_any();
+    let mut synced_via_set = false;
+    synced_via_set |= persist_enabled_additions(&mut config, PackKind::Pinyin, &installed_cn)?;
+    synced_via_set |= persist_enabled_additions(&mut config, PackKind::English, &installed_en)?;
+    if !synced_via_set {
+        reload_running_if_any();
+    }
     println!(
         "\n{} 完成（若输入法正在运行已自动热重载）",
         ui::good("✓")
@@ -983,14 +988,17 @@ fn toggle_enabled(args: &[String], enable: bool) -> Result<()> {
         }
     }
 
+    let mut synced_via_set = false;
     if enable {
-        persist_enabled_additions(&mut config, PackKind::Pinyin, &cn_targets)?;
-        persist_enabled_additions(&mut config, PackKind::English, &en_targets)?;
+        synced_via_set |= persist_enabled_additions(&mut config, PackKind::Pinyin, &cn_targets)?;
+        synced_via_set |= persist_enabled_additions(&mut config, PackKind::English, &en_targets)?;
     } else {
-        persist_enabled_removals(&mut config, PackKind::Pinyin, &cn_targets)?;
-        persist_enabled_removals(&mut config, PackKind::English, &en_targets)?;
+        synced_via_set |= persist_enabled_removals(&mut config, PackKind::Pinyin, &cn_targets)?;
+        synced_via_set |= persist_enabled_removals(&mut config, PackKind::English, &en_targets)?;
     }
-    reload_running_if_any();
+    if !synced_via_set {
+        reload_running_if_any();
+    }
     println!(
         "{} 已{}：{}",
         ui::good("✓"),
@@ -1095,9 +1103,12 @@ fn remove_cmd(args: &[String]) -> Result<()> {
         }
     }
 
-    persist_enabled_removals(&mut config, PackKind::Pinyin, &cn_rm)?;
-    persist_enabled_removals(&mut config, PackKind::English, &en_rm)?;
-    reload_running_if_any();
+    let mut synced_via_set = false;
+    synced_via_set |= persist_enabled_removals(&mut config, PackKind::Pinyin, &cn_rm)?;
+    synced_via_set |= persist_enabled_removals(&mut config, PackKind::English, &en_rm)?;
+    if !synced_via_set {
+        reload_running_if_any();
+    }
     Ok(())
 }
 
@@ -1162,8 +1173,10 @@ fn import_cmd(args: &[String]) -> Result<()> {
         }
     };
 
-    persist_enabled_additions(&mut config, kind, std::slice::from_ref(&id))?;
-    reload_running_if_any();
+    let synced_via_set = persist_enabled_additions(&mut config, kind, std::slice::from_ref(&id))?;
+    if !synced_via_set {
+        reload_running_if_any();
+    }
     println!(
         "{} 已导入{}词包 {}（{} 词）→ {}",
         ui::good("✓"),
@@ -1214,7 +1227,7 @@ fn update_cmd(args: &[String]) -> Result<()> {
 }
 
 /// 直接写入指定类别的最终启用词包集合（若目录里仍有已装包但全部关闭，则写入 `["none"]` 防止被自动全开）
-fn persist_enabled_exact(config: &mut Config, kind: PackKind, enabled: &[String]) -> Result<()> {
+fn persist_enabled_exact(config: &mut Config, kind: PackKind, enabled: &[String]) -> Result<bool> {
     let packs_dir = config.packs_dir();
     let mut next: Vec<String> = enabled
         .iter()
@@ -1228,9 +1241,13 @@ fn persist_enabled_exact(config: &mut Config, kind: PackKind, enabled: &[String]
 }
 
 /// 将新增包写入 `dict.packs` 或 `english.packs`（若配置为空则把当前已安装列表一并显式化）
-fn persist_enabled_additions(config: &mut Config, kind: PackKind, additions: &[String]) -> Result<()> {
+fn persist_enabled_additions(
+    config: &mut Config,
+    kind: PackKind,
+    additions: &[String],
+) -> Result<bool> {
     if additions.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let packs_dir = config.packs_dir();
     let current = match kind {
@@ -1257,9 +1274,13 @@ fn persist_enabled_additions(config: &mut Config, kind: PackKind, additions: &[S
     persist_enabled_exact(config, kind, &next)
 }
 
-fn persist_enabled_removals(config: &mut Config, kind: PackKind, removals: &[String]) -> Result<()> {
+fn persist_enabled_removals(
+    config: &mut Config,
+    kind: PackKind,
+    removals: &[String],
+) -> Result<bool> {
     if removals.is_empty() {
-        return Ok(());
+        return Ok(false);
     }
     let packs_dir = config.packs_dir();
     let current = match kind {
@@ -1282,7 +1303,9 @@ fn persist_enabled_removals(config: &mut Config, kind: PackKind, removals: &[Str
     persist_enabled_exact(config, kind, &next)
 }
 
-fn write_pack_list_setting(config: &mut Config, kind: PackKind, list: Vec<String>) -> Result<()> {
+/// 写回词包启用列表；若 `config.toml` 只读（Nix/Hjem 管理），则直接通过控制 socket `set`
+/// 推送到运行中实例立即热生效（无需重启），返回 `true` 表示已通过 `set` 同步。
+fn write_pack_list_setting(config: &mut Config, kind: PackKind, list: Vec<String>) -> Result<bool> {
     let key = match kind {
         PackKind::Pinyin => "dict.packs",
         PackKind::English => "english.packs",
@@ -1292,22 +1315,57 @@ fn write_pack_list_setting(config: &mut Config, kind: PackKind, list: Vec<String
         PackKind::English => config.english.packs = list.clone(),
     }
     let cfg_path = pliers_engine::config::config_path();
+    let csv = list.join(",");
     if pliers_engine::config::config_is_read_only(&cfg_path) {
+        let live_applied = if csv.is_empty() {
+            false
+        } else {
+            match client::ask(&format!("set {key} {csv}")) {
+                Ok(client::Reply::Done(_)) => {
+                    println!(
+                        "{} 已实时热重载词库（无需重启输入法）",
+                        ui::good("✓")
+                    );
+                    true
+                }
+                Ok(client::Reply::Failed(err)) => {
+                    println!("{} 实时热重载失败：{err}", ui::warn("!"));
+                    false
+                }
+                Err(_) => {
+                    println!(
+                        "{}",
+                        ui::dim("（当前未检测到运行中的输入法，下次启动生效）")
+                    );
+                    false
+                }
+            }
+        };
         println!(
-            "{} {} 为只读配置（Nix/Hjem 管理），请在你的 Nix 配置里同步设置 `{key} = {:?}`",
+            "{} {} 为只读配置（Nix/Hjem 管理）；如需重启后保留精确勾选，请在 Nix 配置中设置 `{key} = {:?}`（不写 `{key}` 时自动加载目录内全部已装词包）",
             ui::warn("!"),
             cfg_path.display(),
             list
         );
-        return Ok(());
+        return Ok(live_applied);
     }
     if !cfg_path.exists() {
         crate::config_cmd::write_template(false)?;
     }
-    pliers_engine::config::write_setting(&cfg_path, key, &list.join(","))?;
-    Ok(())
+    pliers_engine::config::write_setting(&cfg_path, key, &csv)?;
+    Ok(false)
 }
 
 fn reload_running_if_any() {
-    let _ = client::ask("reload");
+    match client::ask("reload") {
+        Ok(client::Reply::Done(_)) => {
+            println!("{} 已通知运行中的输入法热重载词库（立即生效）", ui::good("✓"));
+        }
+        Ok(client::Reply::Failed(err)) => {
+            println!("{} 自动热重载失败：{err}", ui::warn("!"));
+        }
+        Err(_) => {
+            println!("{}", ui::dim("（当前未检测到运行中的输入法，下次启动生效）"));
+        }
+    }
 }

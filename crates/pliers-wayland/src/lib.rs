@@ -542,26 +542,49 @@ impl State {
         }
     }
 
-    /// 配置文件、自定义皮肤或自定义方案文件被改了就自动重读。
+    /// 配置文件、词包目录/词库、短语文件、自定义皮肤或自定义方案变化时自动热重载。
     ///
-    /// 改坏了不慌：新配置建不出引擎就保持原样，只在 stderr 上吼一声
+    /// - 若 `config.toml` 本身发生变化，重新从磁盘读取配置并重建引擎；
+    /// - 若仅是词包目录、词库文件、`snippets.toml`、皮肤或方案文件发生变化，
+    ///   则保留当前内存中的 `self.config`（不覆盖只读 Nix 配置下通过 `set`/`dict` 临时生效的词包设置）直接重建引擎。
     fn reload_if_config_changed(&mut self) {
         let stamp = watch_stamp(&self.config);
         if stamp == self.config_stamp {
             return;
         }
+        let cfg_file = pliers_engine::config::config_path();
+        let old_cfg_meta = self
+            .config_stamp
+            .iter()
+            .find(|(p, _)| *p == cfg_file)
+            .and_then(|(_, m)| *m);
+        let new_cfg_meta = stamp
+            .iter()
+            .find(|(p, _)| *p == cfg_file)
+            .and_then(|(_, m)| *m);
+        let config_file_changed = old_cfg_meta != new_cfg_meta;
         self.config_stamp = stamp;
-        match Config::load() {
-            Ok(config) => match self.apply_config(config) {
-                Ok(()) => {
-                    self.config_stamp = watch_stamp(&self.config);
-                    if self.debug {
-                        eprintln!("pliers: 配置或自定义皮肤/方案变了，已经重读");
-                    }
+
+        let next_config = if config_file_changed {
+            match Config::load() {
+                Ok(config) => config,
+                Err(e) => {
+                    eprintln!("pliers: 重读配置失败，继续用旧的：{e}");
+                    return;
                 }
-                Err(e) => eprintln!("pliers: 配置文件有问题，继续用旧的：{e}"),
-            },
-            Err(e) => eprintln!("pliers: 重读配置失败，继续用旧的：{e}"),
+            }
+        } else {
+            self.config.clone()
+        };
+
+        match self.apply_config(next_config) {
+            Ok(()) => {
+                self.config_stamp = watch_stamp(&self.config);
+                if self.debug {
+                    eprintln!("pliers: 配置或词库/短语/皮肤已变化，已经自动热重载");
+                }
+            }
+            Err(e) => eprintln!("pliers: 热重载失败，继续用旧的：{e}"),
         }
     }
 

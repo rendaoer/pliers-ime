@@ -596,9 +596,19 @@ impl Config {
         }
     }
 
-    /// 需要热监听的所有文件：`config.toml` + `snippets.toml` + 当前自定义皮肤文件 + 当前自定义方案文件（及其纯文本码表）
+    /// 需要热监听的所有路径：`config.toml`、`snippets.toml`、词库与分类词包目录/文件、
+    /// 自定义皮肤文件与自定义方案文件（刻意不含 `user.db`，避免每次选词触发重载）。
     pub fn watched_paths(&self) -> Vec<PathBuf> {
-        let mut paths = vec![config_path(), self.snippets_path()];
+        let mut paths = vec![
+            config_path(),
+            self.snippets_path(),
+            self.active_dict_path(),
+            self.english_path(),
+            self.packs_dir().join(crate::packs::PackKind::Pinyin.as_str()),
+            self.packs_dir().join(crate::packs::PackKind::English.as_str()),
+        ];
+        paths.extend(self.active_pinyin_packs());
+        paths.extend(self.active_english_packs());
         if let Ok(resolved) = self.resolve_skin()
             && let Some(skin_path) = resolved.source_path
         {

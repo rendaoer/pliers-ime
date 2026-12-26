@@ -116,7 +116,7 @@ impl Default for Snapshot {
             indicator: false,
             candidates: 7,
             toggle: String::new(),
-            page_keys: "arrows,page".into(),
+            page_keys: "arrows,page,tab".into(),
             wubi_ready: false,
             menu: "grouped".into(),
             popup_theme: skin::THEME_AUTO.into(),
@@ -564,9 +564,10 @@ fn toggle_radio(s: &Snapshot) -> MenuItem<PliersTray> {
 /// 候选翻页键单选组
 fn page_keys_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     const PRESETS: &[&str] = &[
-        "arrows,page",
-        "arrows,page,bracket",
-        "arrows,page,minus_equal",
+        "arrows,page,tab",
+        "page,tab",
+        "arrows,page,tab,bracket",
+        "arrows,page,tab,minus_equal",
     ];
     RadioGroup {
         selected: page_keys_index(&s.page_keys),
@@ -577,15 +578,19 @@ fn page_keys_radio(s: &Snapshot) -> MenuItem<PliersTray> {
         }),
         options: vec![
             RadioItem {
-                label: "↑/↓ + PgUp/PgDn（默认）".into(),
+                label: "↑/↓ + Tab + PgUp/PgDn（默认）".into(),
                 ..Default::default()
             },
             RadioItem {
-                label: "↑/↓ + PgUp/PgDn + [ / ]".into(),
+                label: "Tab + PgUp/PgDn（↑/↓逐个选词）".into(),
                 ..Default::default()
             },
             RadioItem {
-                label: "↑/↓ + PgUp/PgDn + - / =".into(),
+                label: "↑/↓ + Tab + PgUp/PgDn + [ / ]".into(),
+                ..Default::default()
+            },
+            RadioItem {
+                label: "↑/↓ + Tab + PgUp/PgDn + - / =".into(),
                 ..Default::default()
             },
         ],
@@ -956,9 +961,11 @@ fn toggle_label(toggle: &str) -> &'static str {
 
 fn page_keys_label(keys: &str) -> &'static str {
     match keys {
-        "arrows,page" | "page,arrows" => "↑/↓ + PgUp/Dn",
-        "arrows,page,bracket" => "↑/↓ + PgUp/Dn + []",
-        "arrows,page,minus_equal" => "↑/↓ + PgUp/Dn + -=",
+        "arrows,page,tab" | "arrows,tab,page" | "page,arrows,tab" => "↑/↓ + Tab + PgUp/Dn",
+        "page,tab" | "tab,page" => "Tab + PgUp/Dn（↑/↓选词）",
+        "arrows,page" | "page,arrows" => "↑/↓ + PgUp/Dn（Tab选词）",
+        "arrows,page,tab,bracket" | "arrows,page,bracket" => "含 [] 翻页",
+        "arrows,page,tab,minus_equal" | "arrows,page,minus_equal" => "含 -= 翻页",
         "" => "无",
         _ => "自定义",
     }
@@ -1015,10 +1022,11 @@ fn toggle_index(toggle: &str) -> usize {
 
 fn page_keys_index(keys: &str) -> usize {
     match keys {
-        "arrows,page" | "page,arrows" => 0,
-        "arrows,page,bracket" => 1,
-        "arrows,page,minus_equal" => 2,
-        _ => 3,
+        "arrows,page,tab" | "arrows,tab,page" | "page,arrows,tab" => 0,
+        "page,tab" | "tab,page" => 1,
+        "arrows,page,tab,bracket" | "arrows,page,bracket" => 2,
+        "arrows,page,tab,minus_equal" | "arrows,page,minus_equal" => 3,
+        _ => 4,
     }
 }
 
@@ -1157,7 +1165,7 @@ mod tests {
                 indicator: true,
                 candidates: 7,
                 toggle: "ctrl+space".into(),
-                page_keys: "arrows,page".into(),
+                page_keys: "arrows,page,tab".into(),
                 wubi_ready: false,
                 menu: "grouped".into(),
                 popup_theme: "auto".into(),
@@ -1320,7 +1328,7 @@ mod tests {
         let groups = radio_groups(&menu);
         assert_eq!(groups[2].selected, 3, "非三项预设主题不硬指跟随系统");
         assert_eq!(groups[4].selected, 3, "自定义切换键不该冒充 Ctrl+空格");
-        assert_eq!(groups[5].selected, 3, "自定义翻页键不该冒充默认预设");
+        assert_eq!(groups[5].selected, 4, "自定义翻页键不该冒充默认预设");
         assert_eq!(groups[6].selected, 3, "6 个候选不该冒充 9 个");
     }
 

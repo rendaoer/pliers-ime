@@ -143,8 +143,9 @@ pool_size = 90                           # 一次准备多少个候选 = 最多�
 
 ```toml
 [engine]
-toggle_keys = ["ctrl+space"]   # 中英切换键：ctrl+space / shift（轻按）；[] = 不切
-page_keys = ["arrows", "page"] # 整页翻页键：arrows(↑↓) / page(PgUp/Dn) / bracket([]) / minus_equal(-=) / comma_period(,.)
+toggle_keys = ["ctrl+space"]          # 中英切换键：ctrl+space / shift（轻按）；[] = 不切
+page_keys = ["arrows", "page", "tab"] # 整页翻页键：arrows(↑↓) / page(PgUp/Dn) / tab / bracket([]) / minus_equal(-=) / comma_period(,.)；去掉 arrows 或 tab 时对应键变为逐个选词
+left_right = "cursor"                 # 组词中 ←/→ 行为：cursor（编码光标编辑，默认）| candidate（左右逐个选词）
 start_mode = "chinese"         # 启动模式：chinese | english
 indicator = true               # 切换时那个「中」/「英」小方块
 chinese_punctuation = true     # 中文模式下 , → ，（配对引号 “”/‘’；数字后 . : 保持半角）

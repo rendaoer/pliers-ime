@@ -23,7 +23,7 @@ use crate::dict::{Dict, Result};
 use crate::scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
 use crate::skin::{self, ColorOverrides, PopupLayout, ResolvedSkin, SystemColorScheme};
 use crate::snippets::{SnippetValue, Snippets};
-use crate::{Mode, PageKeys, Settings, ToggleKeys};
+use crate::{LeftRightMode, Mode, PageKeys, Settings, ToggleKeys};
 
 /// 默认配置文件路径（找不到就用内置默认值）
 pub fn config_path() -> PathBuf {
@@ -306,11 +306,15 @@ pub struct EngineConfig {
     /// 中英文切换键，可以写多个：`"ctrl+space"`、`"shift"`。空数组 = 不要切换键
     #[serde(default = "default_toggle_keys")]
     pub toggle_keys: Vec<String>,
-    /// 候选框整页翻页键，默认 `["arrows", "page"]`（释放 `-` `=`）；
-    /// 可选：`"arrows"`（↑/↓）、`"page"`（PageUp/PageDown）、`"minus_equal"`（-/=）、
+    /// 候选框整页翻页键，默认 `["arrows", "page", "tab"]`（释放 `-` `=` 与 `[` `]`）；
+    /// 可选：`"arrows"`（↑/↓，关闭后 ↑/↓ 改为上下逐个选词）、`"page"`（PageUp/PageDown）、
+    /// `"tab"`（Tab/Shift+Tab，关闭后改为逐个选词）、`"minus_equal"`（-/=）、
     /// `"bracket"`（[/]）、`"comma_period"`（,/.，关中文标点时生效）
     #[serde(default = "default_page_keys")]
     pub page_keys: Vec<String>,
+    /// 组词中 `←` / `→` 方向键的行为：`"cursor"`（编码内光标编辑，默认）| `"candidate"`（左右逐个选词）
+    #[serde(default)]
+    pub left_right: LeftRightMode,
     /// 启动时用哪种模式：`"chinese"` / `"english"`
     #[serde(default)]
     pub start_mode: Mode,
@@ -355,6 +359,7 @@ impl Default for EngineConfig {
         Self {
             toggle_keys: default_toggle_keys(),
             page_keys: default_page_keys(),
+            left_right: LeftRightMode::default(),
             start_mode: Mode::default(),
             indicator: true,
             chinese_punctuation: true,
@@ -376,7 +381,7 @@ fn default_toggle_keys() -> Vec<String> {
 }
 
 fn default_page_keys() -> Vec<String> {
-    vec!["arrows".to_string(), "page".to_string()]
+    vec!["arrows".to_string(), "page".to_string(), "tab".to_string()]
 }
 
 fn default_true() -> bool {
@@ -746,6 +751,7 @@ impl Config {
             capital_english: self.engine.capital_english,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
+            left_right: self.engine.left_right,
             start_mode: self.engine.start_mode,
             indicator: self.engine.indicator,
             english: self.english.enabled,
@@ -1097,6 +1103,9 @@ impl Config {
                 PageKeys::parse(&keys)?;
                 self.engine.page_keys = keys;
             }
+            "engine.left_right" => {
+                self.engine.left_right = LeftRightMode::parse(value)?;
+            }
             "engine.start_mode" => {
                 self.engine.start_mode = match value {
                     "chinese" | "中" | "中文" => Mode::Chinese,
@@ -1420,6 +1429,10 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         }
         "popup.layout" => match PopupLayout::parse(value) {
             Ok(layout) => toml_edit::value(layout.as_str()),
+            Err(_) => toml_edit::value(value),
+        },
+        "engine.left_right" => match LeftRightMode::parse(value) {
+            Ok(mode) => toml_edit::value(mode.as_str()),
             Err(_) => toml_edit::value(value),
         },
         _ => toml_edit::value(value),

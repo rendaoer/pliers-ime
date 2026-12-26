@@ -137,13 +137,15 @@ impl ToggleKeys {
 /// 哪些按键用来在候选框里整页翻页
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PageKeys {
-    /// ↑ / ↓ 方向键
+    /// ↑ / ↓ 方向键（未启用时，组词中 ↑/↓ 改为上下逐个切换候选）
     pub arrows: bool,
     /// PageUp / PageDown
     pub page: bool,
+    /// Tab / Shift+Tab（多页时整页翻页；未启用时始终逐个切换候选）
+    pub tab: bool,
     /// `-` / `=`（传统微软拼音习惯）
     pub minus_equal: bool,
-    /// `[` / `]`（Rime / 开发者习惯）
+    /// `[` / `]`（Rime / 开发者习惯，开启后优先于以词定字）
     pub bracket: bool,
     /// `,` / `.`（关闭中文标点时生效）
     pub comma_period: bool,
@@ -151,10 +153,11 @@ pub struct PageKeys {
 
 impl Default for PageKeys {
     fn default() -> Self {
-        // 默认只用 ↑/↓ 和 PageUp/PageDown，把 `-` `=` 释放出来方便直接打连字符和等号
+        // 默认用 ↑/↓、PageUp/PageDown 与 Tab/Shift+Tab 整页翻页，释放 `-` `=` 与 `[` `]`
         Self {
             arrows: true,
             page: true,
+            tab: true,
             minus_equal: false,
             bracket: false,
             comma_period: false,
@@ -163,11 +166,12 @@ impl Default for PageKeys {
 }
 
 impl PageKeys {
-    /// 解析配置里的写法。写空数组就是不启用整页翻页键（仍可用 ←/→ 或 Tab 跨页）
+    /// 解析配置里的写法。写空数组就是不启用整页翻页键
     pub fn parse(keys: &[String]) -> Result<Self, String> {
         let mut parsed = Self {
             arrows: false,
             page: false,
+            tab: false,
             minus_equal: false,
             bracket: false,
             comma_period: false,
@@ -176,17 +180,48 @@ impl PageKeys {
             match key.trim().to_ascii_lowercase().as_str() {
                 "arrows" | "up+down" => parsed.arrows = true,
                 "page" | "pgup+pgdn" | "pageup+pagedown" => parsed.page = true,
+                "tab" | "tab+shift" => parsed.tab = true,
                 "minus_equal" | "-=" | "-" => parsed.minus_equal = true,
                 "bracket" | "[]" => parsed.bracket = true,
                 "comma_period" | ",." => parsed.comma_period = true,
                 other => {
                     return Err(format!(
-                        "不认识的翻页键 {other:?}：可选 \"arrows\"（↑/↓）、\"page\"（PageUp/PageDown）、\"minus_equal\"（-/=）、\"bracket\"（[/]）、\"comma_period\"（,/.）"
+                        "不认识的翻页键 {other:?}：可选 \"arrows\"（↑/↓）、\"page\"（PageUp/PageDown）、\"tab\"（Tab/Shift+Tab）、\"minus_equal\"（-/=）、\"bracket\"（[/]）、\"comma_period\"（,/.）"
                     ));
                 }
             }
         }
         Ok(parsed)
+    }
+}
+
+/// 组词中 `←` / `→` 方向键的行为模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LeftRightMode {
+    /// 移动预编辑编码光标，方便在拼音中间插删改字（默认）
+    #[default]
+    Cursor,
+    /// 在候选词之间左右逐个切换选中项（挪出本页自动翻页）
+    Candidate,
+}
+
+impl LeftRightMode {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "cursor" | "edit" | "光标" => Ok(Self::Cursor),
+            "candidate" | "select" | "选词" => Ok(Self::Candidate),
+            other => Err(format!(
+                "不认识的左右键模式 {other:?}：可选 \"cursor\"（编码光标编辑）或 \"candidate\"（左右逐个选词）"
+            )),
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Cursor => "cursor",
+            Self::Candidate => "candidate",
+        }
     }
 }
 
@@ -248,6 +283,8 @@ pub struct Settings {
     pub toggle_keys: ToggleKeys,
     /// 用哪些键在候选框里整页翻页
     pub page_keys: PageKeys,
+    /// 组词中 `←` / `→` 方向键的行为（`cursor` 编码光标编辑 | `candidate` 逐个选词）
+    pub left_right: LeftRightMode,
     /// 启动时是中文还是英文
     pub start_mode: Mode,
     /// 切换模式时在光标处弹一下"中/英"
@@ -281,6 +318,7 @@ impl Default for Settings {
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
+            left_right: LeftRightMode::default(),
             start_mode: Mode::Chinese,
             indicator: true,
             english: true,
@@ -505,6 +543,8 @@ pub struct Engine {
     toggle: ToggleKeys,
     /// 候选框整页翻页键
     page_keys: PageKeys,
+    /// 组词中 `←` / `→` 方向键行为（编码光标编辑 / 逐个选词）
+    left_right: LeftRightMode,
     /// 切换时要不要弹提示（协议层问它）
     indicator: bool,
     /// 中文标点：中文模式下把 `,` `.` `?` 这些打成 `，` `。` `？`
@@ -588,6 +628,7 @@ impl Engine {
             mode: settings.start_mode,
             toggle: settings.toggle_keys,
             page_keys: settings.page_keys,
+            left_right: settings.left_right,
             indicator: settings.indicator,
             chinese_punctuation: settings.chinese_punctuation,
             predict: settings.predict,
@@ -1663,11 +1704,11 @@ impl Engine {
             match key.key {
                 Key::Char('[') => {
                     self.eat(key.keycode);
-                    return self.step(-(self.limit as i32));
+                    return self.turn_page(-1);
                 }
                 Key::Char(']') => {
                     self.eat(key.keycode);
-                    return self.step(self.limit as i32);
+                    return self.turn_page(1);
                 }
                 _ => {}
             }
@@ -1747,17 +1788,27 @@ impl Engine {
                 self.changed()
             }
 
-            // 编码内光标移动：`←` / `→` 在预编辑编码里逐字符移动光标，`Home` / `End` 跳到开头与末尾
+            // ← / →：按 `engine.left_right` 决定是移动编码光标（默认）还是左右逐个选词
             Key::Left if composing => {
                 self.eat(key.keycode);
-                self.edit_cursor = self.edit_cursor.saturating_sub(1);
-                Action::UpdatePreedit(self.preedit())
+                match self.left_right {
+                    LeftRightMode::Cursor => {
+                        self.edit_cursor = self.edit_cursor.saturating_sub(1);
+                        Action::UpdatePreedit(self.preedit())
+                    }
+                    LeftRightMode::Candidate => self.step(-1),
+                }
             }
             Key::Right if composing => {
                 self.eat(key.keycode);
-                let len = self.buffer.chars().count();
-                self.edit_cursor = (self.edit_cursor + 1).min(len);
-                Action::UpdatePreedit(self.preedit())
+                match self.left_right {
+                    LeftRightMode::Cursor => {
+                        let len = self.buffer.chars().count();
+                        self.edit_cursor = (self.edit_cursor + 1).min(len);
+                        Action::UpdatePreedit(self.preedit())
+                    }
+                    LeftRightMode::Candidate => self.step(1),
+                }
             }
             Key::Home if composing => {
                 self.eat(key.keycode);
@@ -1770,10 +1821,10 @@ impl Engine {
                 Action::UpdatePreedit(self.preedit())
             }
 
-            // Tab / Shift+Tab：多页时整页翻页（数字键 1–9 直接选词）；仅单页时在当前页候选间切换
+            // Tab / Shift+Tab：`page_keys` 包含 `tab` 且多页时整页翻页；否则逐个切换候选
             Key::Tab if composing || predicting => {
                 self.eat(key.keycode);
-                if self.pool.len() > self.limit {
+                if self.page_keys.tab && self.pool.len() > self.limit {
                     self.turn_page(1)
                 } else {
                     self.step(1)
@@ -1781,45 +1832,53 @@ impl Engine {
             }
             Key::BackTab if composing || predicting => {
                 self.eat(key.keycode);
-                if self.pool.len() > self.limit {
+                if self.page_keys.tab && self.pool.len() > self.limit {
                     self.turn_page(-1)
                 } else {
                     self.step(-1)
                 }
             }
 
-            // 整页翻页键（由 `engine.page_keys` 控制，默认只开 arrows + page，释放 - =）
-            Key::Up if composing && self.page_keys.arrows => {
+            // ↑ / ↓：`page_keys` 包含 `arrows` 时整页翻页；未包含时改为上下逐个切换候选（适合竖排布局）
+            Key::Up if composing => {
                 self.eat(key.keycode);
-                self.step(-(self.limit as i32))
+                if self.page_keys.arrows {
+                    self.turn_page(-1)
+                } else {
+                    self.step(-1)
+                }
             }
-            Key::Down if composing && self.page_keys.arrows => {
+            Key::Down if composing => {
                 self.eat(key.keycode);
-                self.step(self.limit as i32)
+                if self.page_keys.arrows {
+                    self.turn_page(1)
+                } else {
+                    self.step(1)
+                }
             }
             Key::PageUp if (composing || predicting) && self.page_keys.page => {
                 self.eat(key.keycode);
-                self.step(-(self.limit as i32))
+                self.turn_page(-1)
             }
             Key::PageDown if (composing || predicting) && self.page_keys.page => {
                 self.eat(key.keycode);
-                self.step(self.limit as i32)
+                self.turn_page(1)
             }
             Key::Char('-') if (composing || predicting) && self.page_keys.minus_equal => {
                 self.eat(key.keycode);
-                self.step(-(self.limit as i32))
+                self.turn_page(-1)
             }
             Key::Char('=') if (composing || predicting) && self.page_keys.minus_equal => {
                 self.eat(key.keycode);
-                self.step(self.limit as i32)
+                self.turn_page(1)
             }
             Key::Char(',') if composing && self.page_keys.comma_period => {
                 self.eat(key.keycode);
-                self.step(-(self.limit as i32))
+                self.turn_page(-1)
             }
             Key::Char('.') if composing && self.page_keys.comma_period => {
                 self.eat(key.keycode);
-                self.step(self.limit as i32)
+                self.turn_page(1)
             }
 
             // 数字 1-9（主键盘和小键盘）：直接选第几个候选上屏
@@ -4904,5 +4963,35 @@ mod tests {
         };
         assert_eq!(first, "你好");
         assert_eq!(rest.text, "bunengnihaoma");
+    }
+
+    #[test]
+    fn 翻页与选词按键支持按配置切换() {
+        // 1) 将 left_right 设为 candidate：←/→ 改为逐个切换候选
+        let mut lr_cand = engine_with(Settings {
+            left_right: LeftRightMode::Candidate,
+            ..Settings::default()
+        });
+        type_letters(&mut lr_cand, "ni");
+        let second = lr_cand.preedit().candidates[1].clone();
+        lr_cand.on_key(key(KEY_RIGHT));
+        assert_eq!(lr_cand.preedit().selected, 1);
+        assert_eq!(lr_cand.on_key(key(KEY_SPACE)), Action::Commit(second));
+
+        // 2) 从 page_keys 去掉 arrows 与 tab：↑/↓ 与 Tab/Shift+Tab 自动变为逐个切换候选，PgUp/PgDn 翻页
+        let mut vertical_nav = engine_with(Settings {
+            page_keys: PageKeys::parse(&["page".into()]).unwrap(),
+            ..Settings::default()
+        });
+        type_letters(&mut vertical_nav, "ni");
+        assert_eq!(vertical_nav.preedit().pages, 3);
+        vertical_nav.on_key(key(KEY_DOWN));
+        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (0, 1));
+        vertical_nav.on_key(key(KEY_TAB));
+        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (0, 2));
+        vertical_nav.on_key(key(KEY_UP));
+        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (0, 1));
+        vertical_nav.on_key(key(KEY_PAGE_DOWN));
+        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (1, 0));
     }
 }

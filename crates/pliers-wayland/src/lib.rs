@@ -733,6 +733,7 @@ impl State {
             format!("pool={}", config.dict.pool_size),
             format!("toggle={}", config.engine.toggle_keys.join(",")),
             format!("page_keys={}", config.engine.page_keys.join(",")),
+            format!("left_right={}", config.engine.left_right.as_str()),
             format!(
                 "start={}",
                 match config.engine.start_mode {

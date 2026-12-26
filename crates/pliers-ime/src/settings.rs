@@ -89,6 +89,7 @@ impl SettingSpec {
             "dict.pool_size" => config.dict.pool_size.to_string(),
             "engine.toggle_keys" => config.engine.toggle_keys.join(","),
             "engine.page_keys" => config.engine.page_keys.join(","),
+            "engine.left_right" => config.engine.left_right.as_str().to_string(),
             "engine.start_mode" => match config.engine.start_mode {
                 Mode::Chinese => "chinese".into(),
                 Mode::English => "english".into(),
@@ -340,12 +341,22 @@ pub const SETTINGS: &[SettingSpec] = &[
         group: "习惯",
         status_field: "page_keys",
         kind: ValueKind::Choice(&[
+            "arrows,page,tab",
+            "page,tab",
             "arrows,page",
-            "arrows,page,bracket",
-            "arrows,page,minus_equal",
+            "arrows,page,tab,bracket",
+            "arrows,page,tab,minus_equal",
             "arrows,page,comma_period",
         ]),
-        desc: "候选框整页翻页键（arrows / page / bracket / minus_equal / comma_period）",
+        desc: "候选框整页翻页键（arrows / page / tab / bracket / minus_equal / comma_period；去掉 arrows 或 tab 时对应键变为逐个选词）",
+    },
+    SettingSpec {
+        key: "engine.left_right",
+        label: "左右方向键行为",
+        group: "习惯",
+        status_field: "left_right",
+        kind: ValueKind::Choice(&["cursor", "candidate"]),
+        desc: "组词中 ←/→ 行为（cursor 编码光标编辑 | candidate 左右逐个选词）",
     },
     SettingSpec {
         key: "engine.learn",

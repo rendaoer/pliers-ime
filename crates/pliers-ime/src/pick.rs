@@ -362,6 +362,8 @@ pub struct Picker {
     drawn: usize,
     /// 额外快捷键（按下直接返回 `PickEvent::Hotkey`）与底部提示
     hotkey: Option<(char, String)>,
+    /// 选中/快捷键返回时不擦除列表（便于外层原地重绘，避免闪烁）
+    keep_on_exit: bool,
 }
 
 /// `Picker::run_ex` 的结果
@@ -390,7 +392,14 @@ impl Picker {
             query: String::new(),
             drawn: 0,
             hotkey: None,
+            keep_on_exit: false,
         }
+    }
+
+    /// 选中或触发快捷键返回时不擦除已画列表（取消时仍正常擦除并恢复光标）
+    pub fn keep_on_exit(mut self, keep: bool) -> Self {
+        self.keep_on_exit = keep;
+        self
     }
 
     /// 增加一个快捷键（如空格）及其底部说明
@@ -572,19 +581,31 @@ impl Picker {
     }
 
     fn draw(&mut self) -> io::Result<()> {
-        let mut out = io::stdout();
-        write!(out, "\x1b[?25l")?;
+        let mut buf = String::new();
+        buf.push_str("\x1b[?2026h\x1b[?25l");
         if self.drawn > 0 {
-            write!(out, "\x1b[{}A", self.drawn)?;
+            buf.push_str(&format!("\x1b[{}A", self.drawn));
         }
         let lines = self.lines();
         for line in &lines {
-            write!(out, "\x1b[2K{}\r\n", fit_line(line))?;
+            buf.push_str("\x1b[2K");
+            buf.push_str(&fit_line(line));
+            buf.push_str("\r\n");
         }
-        write!(out, "\x1b[J")?;
+        buf.push_str("\x1b[J\x1b[?2026l");
+        let mut out = io::stdout();
+        out.write_all(buf.as_bytes())?;
         out.flush()?;
         self.drawn = lines.len();
         Ok(())
+    }
+
+    fn finish_selection(&mut self) -> io::Result<()> {
+        if self.keep_on_exit {
+            Ok(())
+        } else {
+            self.erase()
+        }
     }
 
     /// 把自己擦掉，光标回到第一行行首
@@ -618,7 +639,7 @@ impl Picker {
                 match key {
                     Key::Enter => {
                         if let Some(&raw) = self.filtered.get(self.cursor) {
-                            self.erase()?;
+                            self.finish_selection()?;
                             return Ok(PickEvent::Chosen(raw));
                         }
                     }
@@ -691,7 +712,7 @@ impl Picker {
                 }
                 Key::Char(c) if self.hotkey.as_ref().is_some_and(|(k, _)| *k == c) => {
                     if let Some(&raw) = self.filtered.get(self.cursor) {
-                        self.erase()?;
+                        self.finish_selection()?;
                         return Ok(PickEvent::Hotkey(raw));
                     }
                 }
@@ -701,7 +722,7 @@ impl Picker {
                 }
                 Key::Enter => {
                     if let Some(&raw) = self.filtered.get(self.cursor) {
-                        self.erase()?;
+                        self.finish_selection()?;
                         return Ok(PickEvent::Chosen(raw));
                     }
                 }

@@ -536,13 +536,21 @@ fn target_label(target: Target) -> &'static str {
 }
 
 fn fancy_header(target: Target, fields: &Fields) {
-    print!("\x1b[2J\x1b[H");
-    println!(
-        "{}  {}",
+    let mut buf = String::new();
+    // 原地回到左上角并用同步帧输出，逐行擦除行尾，避免清屏闪烁
+    buf.push_str("\x1b[?2026h\x1b[H");
+    buf.push_str(&format!(
+        "{}  {}\x1b[K\r\n",
         ui::heading("交互式设置"),
         ui::dim(target_label(target))
-    );
-    println!("  {}\n", ui::dim(client::status_summary(fields)));
+    ));
+    buf.push_str(&format!(
+        "  {}\x1b[K\r\n",
+        ui::dim(client::status_summary(fields))
+    ));
+    buf.push_str("\x1b[2K\r\n");
+    let mut out = std::io::stdout();
+    let _ = out.write_all(buf.as_bytes());
 }
 
 fn fancy(target: Target) -> Result<()> {
@@ -550,28 +558,35 @@ fn fancy(target: Target) -> Result<()> {
     let mut fields = load_fields(target)?;
     let mut last = 0usize;
     let mut deferred = Deferred::None;
+    // 仅在首次进入交互页时清一次屏，后续轮次原地覆盖重绘
+    print!("\x1b[2J\x1b[H");
+    let _ = std::io::stdout().flush();
     loop {
         fancy_header(target, &fields);
         match std::mem::replace(&mut deferred, Deferred::None) {
             Deferred::None => {}
             Deferred::Apply(key, value) => {
+                print!("\x1b[2K");
                 apply(target, key, &value, &mut fields, true)?;
-                println!();
+                print!("\x1b[K\x1b[2K\r\n");
             }
             Deferred::Reload => {
+                print!("\x1b[2K");
                 apply(target, "reload", "", &mut fields, true)?;
-                println!();
+                print!("\x1b[K\x1b[2K\r\n");
             }
             Deferred::Status => {
+                print!("\x1b[J");
                 client::print_status(&fields);
-                println!();
+                print!("\x1b[2K\r\n");
             }
-            Deferred::Note(text) => println!("  {text}\n"),
+            Deferred::Note(text) => print!("\x1b[2K  {text}\r\n\x1b[2K\r\n"),
         }
 
         let mut menu = Picker::new("要改哪一项？", menu_entries(&fields))
             .searchable(true)
-            .with_hotkey(' ', "快速切换");
+            .with_hotkey(' ', "快速切换")
+            .keep_on_exit(true);
         menu.focus(last);
         let (choice, quick) = match menu.run_ex()? {
             pick::PickEvent::Chosen(i) => (i, false),
@@ -599,9 +614,10 @@ fn fancy(target: Target) -> Result<()> {
                 };
                 continue;
             }
-            // 进入子页面：保留标题，再弹出取值选择
+            // 进入子页面：保留标题，清掉旧菜单再弹出取值选择
             fancy_header(target, &fields);
-            println!("  {} {}\n", ui::dim("›"), ui::bold(spec.label));
+            print!("\x1b[J  {} {}\r\n\r\n\x1b[?2026l", ui::dim("›"), ui::bold(spec.label));
+            let _ = std::io::stdout().flush();
             let Some(value) = prompt_value_in_raw(spec, &current)? else {
                 continue;
             };
@@ -623,6 +639,7 @@ fn fancy(target: Target) -> Result<()> {
             _ => Deferred::None,
         };
     }
+    print!("\x1b[?2026l\x1b[?25h");
     println!("好，就这样。");
     Ok(())
 }

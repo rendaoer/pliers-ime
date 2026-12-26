@@ -379,6 +379,47 @@ pub const ENGLISH_HIDE_KEY: &str = "#english";
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// 兼容已下载的旧版万象词库：库里把「嗯」及其短语存成 `n` / `ng`（如 `ng ng` = 嗯嗯、`ng heng` = 嗯哼）。
+/// 查拼音码且包含独立音节 `en` 时，额外补查对应的 `ng` / `n` 别名码（结果会进 `exact_cache`，仅查一次）。
+fn pinyin_code_variants(scheme: &str, code: &str) -> Vec<String> {
+    let mut out = vec![code.to_string()];
+    if scheme != "pinyin" || !code.split(' ').any(|s| s == "en") {
+        return out;
+    }
+    let tokens: Vec<&str> = code.split(' ').collect();
+    let en_positions: Vec<usize> = tokens
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &s)| (s == "en").then_some(i))
+        .collect();
+    if en_positions.is_empty() {
+        return out;
+    }
+    // 先尝试全部替换成 `ng` 和全部替换成 `n`（覆盖 嗯 / 嗯嗯 / 嗯哼 / 嗯好 / 嗯了一声）
+    for repl in ["ng", "n"] {
+        let mut alt = tokens.clone();
+        for &pos in &en_positions {
+            alt[pos] = repl;
+        }
+        let joined = alt.join(" ");
+        if !out.contains(&joined) {
+            out.push(joined);
+        }
+    }
+    // 2~3 个 `en` 时再补常见混合形式（如 `ng ng n` = 嗯嗯嗯）
+    if en_positions.len() == 3 {
+        let mut alt = tokens.clone();
+        alt[en_positions[0]] = "ng";
+        alt[en_positions[1]] = "ng";
+        alt[en_positions[2]] = "n";
+        let joined = alt.join(" ");
+        if !out.contains(&joined) {
+            out.push(joined);
+        }
+    }
+    out
+}
+
 /// 检测某个只读中文词包是否需要运行时权重封顶：
 ///
 /// 1. 抽样前 500 行若所有词条权重完全相同且 > 5000（典型如旧版 `pliers-dict` 把无权重 `zhwiki`
@@ -786,6 +827,7 @@ impl Dict {
         let mut merged: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         let sql = "SELECT text, weight FROM word WHERE scheme = ?1 AND code = ?2 ORDER BY weight DESC LIMIT ?3";
         let is_single_syl = !code.contains(' ');
+        let variants = pinyin_code_variants(scheme, code);
         let dbs = std::iter::once((&self.conn, None))
             .chain(self.extra_dbs.iter().map(|e| (&e.conn, e.weight_cap)));
         for (conn, cap) in dbs {
@@ -797,16 +839,21 @@ impl Dict {
             let Ok(mut stmt) = conn.prepare_cached(sql) else {
                 continue;
             };
-            let Ok(mut rows) = stmt.query(rusqlite::params![scheme, code, fetch_limit]) else {
-                continue;
-            };
-            while let Ok(Some(row)) = rows.next() {
-                if let (Ok(text), Ok(raw_weight)) = (row.get::<_, String>(0), row.get::<_, i64>(1)) {
-                    let weight = cap.map_or(raw_weight, |c| raw_weight.min(c));
-                    merged
-                        .entry(text)
-                        .and_modify(|old| *old = (*old).max(weight))
-                        .or_insert(weight);
+            for query_code in &variants {
+                let Ok(mut rows) = stmt.query(rusqlite::params![scheme, query_code, fetch_limit])
+                else {
+                    continue;
+                };
+                while let Ok(Some(row)) = rows.next() {
+                    if let (Ok(text), Ok(raw_weight)) =
+                        (row.get::<_, String>(0), row.get::<_, i64>(1))
+                    {
+                        let weight = cap.map_or(raw_weight, |c| raw_weight.min(c));
+                        merged
+                            .entry(text)
+                            .and_modify(|old| *old = (*old).max(weight))
+                            .or_insert(weight);
+                    }
                 }
             }
         }

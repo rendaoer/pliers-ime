@@ -487,6 +487,15 @@ pub fn normalize_pinyin_code(raw: &str) -> Option<String> {
         if matches!(syl.as_bytes().first(), Some(b'j' | b'q' | b'x' | b'y')) && syl.contains('v') {
             syl = syl.replace('v', "u");
         }
+        // 万象等词库按《现代汉语词典》把「嗯」标作 ń/ńg（归一为 n/ng），
+        // 把「呒/呣」标作 ḿ（归一为 m）；标准全拼与双拼无法直接打出单辅音 n/ng/m，
+        // 统一映射为大众实际输入音节 en / heng / mu
+        let syl = match syl.as_str() {
+            "n" | "ng" => "en".to_string(),
+            "hm" | "hng" => "heng".to_string(),
+            "m" => "mu".to_string(),
+            _ => syl,
+        };
         if syl.is_empty() || syl.len() > 6 {
             return None;
         }
@@ -705,6 +714,11 @@ mod tests {
             Some("lv xing")
         );
         assert_eq!(normalize_pinyin_code("qǖ yù").as_deref(), Some("qu yu"));
+        // 万象鼻音读音 ń / ńg / ḿ 自动映射为标准可输入的 en / mu（如「嗯」「嗯嗯」「嗯哼」）
+        assert_eq!(normalize_pinyin_code("ń").as_deref(), Some("en"));
+        assert_eq!(normalize_pinyin_code("ńg ńg").as_deref(), Some("en en"));
+        assert_eq!(normalize_pinyin_code("ńg hēng").as_deref(), Some("en heng"));
+        assert_eq!(normalize_pinyin_code("ḿ").as_deref(), Some("mu"));
         // zhwiki 中的英文大写条目标记（如 A D N A）应跳过，不误当拼音
         assert_eq!(normalize_pinyin_code("A D N A"), None);
         assert_eq!(normalize_pinyin_code("junding"), None);

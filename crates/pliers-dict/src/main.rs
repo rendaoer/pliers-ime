@@ -375,9 +375,10 @@ fn import_rime(
         println!("  筛掉 {exotic} 个偏门音节（三套双拼键位都打不出来的，比如 `lvan`）");
     }
 
-    // 第二遍：写库
+    // 第二遍：写库（同名同码冲突时取最大权重，如万象中 ń 与 ńg 均归一为 en 时保留高权重）
     let mut stmt = conn.prepare(
-        "INSERT OR IGNORE INTO word (scheme, code, text, weight) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO word (scheme, code, text, weight) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(scheme, code, text) DO UPDATE SET weight = MAX(weight, excluded.weight)",
     )?;
     conn.execute("BEGIN", ())?;
     let mut words = 0usize;

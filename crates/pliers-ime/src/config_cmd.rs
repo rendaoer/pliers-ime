@@ -354,16 +354,33 @@ pub fn write_template(force: bool) -> Result<()> {
     Ok(())
 }
 
-/// 写入一项配置到 `config.toml`，并通知运行中的实例重读
+/// 写入一项配置到 `config.toml`，并通知运行中的实例重读（只读配置下回退改内存）
 fn write_config_setting(key: &str, value: &str) -> Result<()> {
     let path = pliers_engine::config::config_path();
     if pliers_engine::config::config_is_read_only(&path) {
-        return Err(format!(
-            "{} 是只读文件（可能是 Nix/Hjem 管理的符号链接），无法落盘。\n\
-             若只想改当前运行中的实例内存，请用：pliers set {key} {value}",
-            path.display()
-        )
-        .into());
+        return match client::ask(&format!("set {key} {value}")) {
+            Ok(Reply::Done(payload)) => {
+                let fresh = Fields::parse(&payload);
+                println!(
+                    "{} {} 是只读文件，未落盘（重启后恢复）",
+                    ui::warn("!"),
+                    path.display()
+                );
+                let changed = fresh.get("changed");
+                if !changed.is_empty() {
+                    println!("{} 已改内存：{changed}", ui::good("✓"));
+                } else {
+                    println!("{} 已改内存：{key} = {value}", ui::good("✓"));
+                }
+                Ok(())
+            }
+            Ok(Reply::Failed(msg)) => Err(format!("没改成：{msg}").into()),
+            Err(_) => Err(format!(
+                "{} 是只读文件（可能是 Nix/Hjem 管理的符号链接），无法落盘，且没有运行中的实例可改内存。",
+                path.display()
+            )
+            .into()),
+        };
     }
     pliers_engine::config::write_setting(&path, key, value)
         .map_err(|e| settings::with_key_hint(e, key))?;
@@ -470,7 +487,15 @@ pub fn menu_entries(fields: &Fields) -> Vec<pick::Item> {
 
 fn load_fields(target: Target) -> Result<Fields> {
     match target {
-        Target::File => Ok(client::fields_from_config(&read_config()?)),
+        Target::File => {
+            let path = pliers_engine::config::config_path();
+            if pliers_engine::config::config_is_read_only(&path)
+                && let Ok(Reply::Done(payload)) = client::ask("status")
+            {
+                return Ok(Fields::parse(&payload));
+            }
+            Ok(client::fields_from_config(&read_config()?))
+        }
         Target::Runtime => match client::ask("status") {
             Ok(Reply::Done(payload)) => Ok(Fields::parse(&payload)),
             Ok(Reply::Failed(message)) => Err(format!("没拿到现状：{message}").into()),
@@ -500,9 +525,23 @@ enum Deferred {
     Note(String),
 }
 
+fn target_label(target: Target) -> &'static str {
+    if target == Target::File
+        && pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path())
+    {
+        "只读配置 → 正在跑的实例（内存，重启后恢复）"
+    } else {
+        target.label()
+    }
+}
+
 fn fancy_header(target: Target, fields: &Fields) {
     print!("\x1b[2J\x1b[H");
-    println!("{}  {}", ui::heading("交互式设置"), ui::dim(target.label()));
+    println!(
+        "{}  {}",
+        ui::heading("交互式设置"),
+        ui::dim(target_label(target))
+    );
     println!("  {}\n", ui::dim(client::status_summary(fields)));
 }
 
@@ -590,7 +629,7 @@ fn fancy(target: Target) -> Result<()> {
 
 fn line_interactive(target: Target) -> Result<()> {
     let mut fields = load_fields(target)?;
-    println!("改的是{}：", target.label());
+    println!("改的是{}：", target_label(target));
     client::print_status(&fields);
     println!();
     print_items(&fields);
@@ -718,7 +757,7 @@ fn apply(target: Target, key: &str, value: &str, fields: &mut Fields, compact: b
         }
         Target::File if key == "reload" => {
             let _ = client::ask("reload");
-            *fields = client::fields_from_config(&read_config()?);
+            *fields = load_fields(Target::File)?;
             println!("  {} 重新读了配置文件", ui::good("✓"));
             if !compact {
                 println!();
@@ -728,11 +767,38 @@ fn apply(target: Target, key: &str, value: &str, fields: &mut Fields, compact: b
         Target::File => {
             let path = pliers_engine::config::config_path();
             if pliers_engine::config::config_is_read_only(&path) {
-                println!(
-                    "  {} {} 是只读文件，无法落盘（改内存请用 `pliers set`）",
-                    ui::bad("✗"),
-                    path.display()
-                );
+                match client::ask(&format!("set {key} {value}")) {
+                    Ok(Reply::Done(payload)) => {
+                        let fresh = Fields::parse(&payload);
+                        let changed = fresh.get("changed");
+                        if !changed.is_empty() {
+                            println!(
+                                "  {} 已改内存（只读配置未落盘）：{changed}",
+                                ui::good("✓")
+                            );
+                        } else {
+                            println!(
+                                "  {} 已改内存（只读配置未落盘）：{key} = {value}",
+                                ui::good("✓")
+                            );
+                        }
+                        *fields = fresh;
+                        if !compact {
+                            println!();
+                            client::print_status(fields);
+                        }
+                    }
+                    Ok(Reply::Failed(message)) => {
+                        println!("  {} 没改成：{message}", ui::bad("✗"));
+                    }
+                    Err(_) => {
+                        println!(
+                            "  {} {} 是只读文件，无法落盘，且没有运行中的实例可改内存",
+                            ui::bad("✗"),
+                            path.display()
+                        );
+                    }
+                }
                 return Ok(());
             }
             match pliers_engine::config::write_setting(&path, key, value) {

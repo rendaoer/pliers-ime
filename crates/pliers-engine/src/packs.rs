@@ -216,9 +216,9 @@ pub const CATALOG: &[PackSpec] = &[
     PackSpec {
         id: "cn-emoji",
         kind: PackKind::Pinyin,
-        title: "中文表情词包（Emoji）",
-        desc: "常用情绪/手势/动物/工作表情（如打 赞/zj 出 👍、哈哈 出 😂，内置离线即装，MIT）",
-        size_hint: "约 8 KB",
+        title: "中英文表情词包（Emoji）",
+        desc: "常用情绪/手势/动物/工作表情（支持全拼/双拼/英文，如 赞/zj/good 出 👍、fire 出 🔥，离线即装，MIT）",
+        size_hint: "约 12 KB",
         default_selected: true,
         is_base: false,
         release_asset: "pinyin-emoji.db.zst",
@@ -452,11 +452,14 @@ pub fn install_builtin_english_pack(packs_dir: &Path, spec: &PackSpec) -> Result
 
 /// 将内置中文词包（如 `cn-emoji`）直接离线编译为本地 `packs/pinyin/<id>.db`
 pub fn install_builtin_pinyin_pack(packs_dir: &Path, spec: &PackSpec) -> Result<(PathBuf, usize)> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static SEQ: AtomicU64 = AtomicU64::new(0);
     let text = spec
         .builtin_text
         .ok_or_else(|| format!("词包 {} 没有内置离线兜底数据", spec.id))?;
+    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
     let tmp = std::env::temp_dir().join(format!(
-        "pliers-builtin-{}-{}.txt",
+        "pliers-builtin-{}-{}-{seq}.txt",
         spec.id,
         std::process::id()
     ));
@@ -536,11 +539,12 @@ pub fn normalize_pinyin_code(raw: &str) -> Option<String> {
     (!tokens.is_empty()).then(|| tokens.join(" "))
 }
 
-/// 导入本地自定义中文拼音词包（支持标准 Rime `.dict.yaml`、万象带声调 `.dict.yaml` 或 `词<TAB>拼音[<TAB>权重]` 纯文本），
+/// 导入本地自定义中文拼音词包（支持标准 Rime `.dict.yaml`、万象带声调 `.dict.yaml`、
+/// `词<TAB>拼音[<TAB>权重]` 纯文本，以及 `@en:<英文词>` 英文触发表情条目），
 /// 直接编译为标准自包含 SQLite 词包文件 `packs/pinyin/<id>.db`。
 pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Result<(PathBuf, usize)> {
     validate_id(id)?;
-    let mut entries: Vec<(String, String, i64)> = Vec::new();
+    let mut entries: Vec<(&'static str, String, String, i64)> = Vec::new();
     let mut syllables: HashSet<String> = crate::pinyin::SYLLABLES
         .split_whitespace()
         .map(str::to_string)
@@ -573,17 +577,29 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
             let Some(code_raw) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
                 continue;
             };
-            let Some(code) = normalize_pinyin_code(code_raw) else {
-                continue;
-            };
-            for tok in code.split(' ') {
-                if ["natural", "flypy", "mspy"]
-                    .iter()
-                    .all(|n| crate::Layout::preset(n).is_some_and(|l| l.encode(tok).is_some()))
+            let (scheme, code) = if let Some(en_word) = code_raw.strip_prefix("@en:") {
+                let lower = en_word.trim().to_ascii_lowercase();
+                if lower.len() < 2
+                    || lower.len() > 24
+                    || !lower.bytes().all(|b| b.is_ascii_lowercase())
                 {
-                    syllables.insert(tok.to_string());
+                    continue;
                 }
-            }
+                ("english", lower)
+            } else {
+                let Some(code) = normalize_pinyin_code(code_raw) else {
+                    continue;
+                };
+                for tok in code.split(' ') {
+                    if ["natural", "flypy", "mspy"]
+                        .iter()
+                        .all(|n| crate::Layout::preset(n).is_some_and(|l| l.encode(tok).is_some()))
+                    {
+                        syllables.insert(tok.to_string());
+                    }
+                }
+                ("pinyin", code)
+            };
             let weight = match parts.next().and_then(|s| s.trim().parse::<i64>().ok()) {
                 Some(w) if w > 0 => {
                     max_raw_weight = max_raw_weight.max(w);
@@ -591,7 +607,7 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
                 }
                 _ => 500, // 无权重百科词表（如 zhwiki）给温和默认权重，不压过核心日常词
             };
-            entries.push((code, text.to_string(), weight));
+            entries.push((scheme, code, text.to_string(), weight));
         }
     }
 
@@ -620,12 +636,12 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
     conn.execute("BEGIN", ())?;
     {
         let mut stmt = conn.prepare(
-            "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', ?1, ?2, ?3)
+            "INSERT INTO word (scheme, code, text, weight) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(scheme, code, text) DO UPDATE SET weight = MAX(weight, excluded.weight)",
         )?;
-        for (code, text, raw_w) in &entries {
+        for (scheme, code, text, raw_w) in &entries {
             let scaled = (((*raw_w as f64) * scale).round() as i64).clamp(1, 80_000_000);
-            stmt.execute(rusqlite::params![code, text, scaled])?;
+            stmt.execute(rusqlite::params![scheme, code, text, scaled])?;
         }
     }
     {

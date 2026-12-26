@@ -850,9 +850,26 @@ impl Engine {
                 std::cmp::Reverse(*count),
             )
         });
-        hits.into_iter()
+        let mut out: Vec<Candidate> = hits
+            .into_iter()
             .map(|(word, _)| Candidate::whole(word, &self.buffer).english())
-            .collect()
+            .collect();
+        // 英文精确词对应的 Emoji（来自 `cn-emoji` 词包的 `scheme = 'english'` 条目）：
+        // 排在首位精确英文词之后，不抢占英文第 1 候选
+        let lower = self.buffer.to_ascii_lowercase();
+        let emojis = self.dict.exact("english", &lower, 3);
+        if !emojis.is_empty() {
+            let insert_at = usize::from(!out.is_empty());
+            for (offset, (emoji, _)) in emojis.into_iter().enumerate() {
+                if !out.iter().any(|old| old.text == emoji) {
+                    out.insert(
+                        insert_at + offset,
+                        Candidate::whole(emoji, &self.buffer).from_dict(),
+                    );
+                }
+            }
+        }
+        out
     }
 
     /// 大小写混合串的选词框候选：原文稳居第 1 项（空格直接原样上屏），
@@ -899,6 +916,12 @@ impl Engine {
         });
 
         let all_upper = self.buffer.bytes().all(|b| b.is_ascii_uppercase());
+        // 大小写混合/全大写精确匹配英文表情词时（如 `OK`、`Fire`、`LOL`），把表情排在原文后第 2 位
+        for (emoji, _) in self.dict.exact("english", &lower, 2) {
+            if !out.iter().any(|old| old.text == emoji) {
+                out.push(Candidate::whole(emoji, &self.buffer).from_dict());
+            }
+        }
         for (word, _) in hits {
             let has_canonical_upper = word.bytes().any(|b| b.is_ascii_uppercase());
             let styled = if all_upper {
@@ -3863,5 +3886,52 @@ mod tests {
         type_letters(&mut engine, "en");
         let cands = engine.preedit().candidates.clone();
         assert_eq!(cands, ["恩", "摁"], "无字形生僻字应被过滤：{cands:?}");
+    }
+
+    #[test]
+    fn 表情词包支持全拼双拼与英文关键词触发() {
+        let dir = std::env::temp_dir().join(format!("pliers-emoji-eng-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let packs_dir = dir.join("packs");
+        let user_path = dir.join("user.db");
+
+        let base_src = dir.join("base.txt");
+        std::fs::write(&base_src, "赞\tzan\t66000\n暂\tzan\t47000\n").unwrap();
+        let (base_db, _) = packs::import_pinyin_pack(&packs_dir, "cn-base", &[base_src]).unwrap();
+        let emoji_spec = packs::find_spec("cn-emoji").unwrap();
+        let (emoji_db, _) = packs::install_builtin_pinyin_pack(&packs_dir, emoji_spec).unwrap();
+
+        // 1) 全拼 `zan` 出 👍 且「赞」保持第 1；英文 `fire` / `ok` / `rocket` 出对应表情且英文词保持第 1
+        let dict = Dict::open_with_packs(None, &[base_db.clone(), emoji_db.clone()], &user_path)
+            .unwrap();
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+
+        type_letters(&mut engine, "zan");
+        assert_eq!(engine.preedit().candidates[0], "赞");
+        assert!(engine.preedit().candidates.contains(&"👍".to_string()));
+        engine.on_key(key(KEY_ESCAPE));
+
+        for (word, emoji) in [("ok", "👌"), ("fire", "🔥"), ("rocket", "🚀"), ("bug", "🐛")] {
+            type_letters(&mut engine, word);
+            assert_eq!(engine.preedit().candidates[0], word, "{:?}", engine.preedit().candidates);
+            assert!(
+                engine.preedit().candidates.contains(&emoji.to_string()),
+                "打 {word} 应出表情 {emoji}：{:?}",
+                engine.preedit().candidates
+            );
+            engine.on_key(key(KEY_ESCAPE));
+        }
+
+        // 2) 小鹤双拼 `zj` 同样出 👍
+        let dict2 = Dict::open_with_packs(None, &[base_db, emoji_db], &user_path).unwrap();
+        let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), dict2.syllables(), true);
+        let mut flypy_engine = Engine::new(dict2, Box::new(flypy), Settings::default());
+        type_letters(&mut flypy_engine, "zj");
+        assert_eq!(flypy_engine.preedit().candidates[0], "赞");
+        assert!(flypy_engine.preedit().candidates.contains(&"👍".to_string()));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

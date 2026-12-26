@@ -336,7 +336,7 @@ pub fn subcommand(cmd: &str) -> String {
             out.push_str(&ui::heading("官方词包"));
             out.push('\n');
             out.push_str("  中文主词库（建议三选一）：cn-wanxiang（万象）| cn-ice（雾凇）| cn-base（白霜基础）\n");
-            out.push_str("  中文扩展包（按需叠加）：cn-zhwiki（维基百科）| cn-ext | cn-tencent | cn-others\n");
+            out.push_str("  中文扩展包（按需叠加）：cn-zhwiki（维基百科）| cn-emoji（表情）| cn-ext | cn-tencent | cn-others\n");
             out.push_str("  英文词包（可全开）：en-os（系统/硬件）| en-dev（编程/运维）| en-ai（AI/平台）| en-acronyms（缩写）\n");
         }
         "completions" => {

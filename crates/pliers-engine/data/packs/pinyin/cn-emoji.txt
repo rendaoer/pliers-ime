@@ -1,0 +1,473 @@
+# pliers 内置中文表情词包（cn-emoji）
+# 格式：表情<TAB>拼音<TAB>权重（权重控制在 3200..=4800，确保高频中文词仍排第 1，表情排在第一页便于速选）
+# 许可：MIT OR Apache-2.0
+
+# === 常用手势与互动 ===
+👍	zan	4600
+👍	dian zan	4600
+👍	bang	4500
+👍	qiang	4200
+👍	ding	4000
+👍	hao bang	4600
+👍	li hai	4400
+👍	niu bi	4400
+👎	cai	4200
+👎	cha ping	4400
+👎	bu xing	3800
+👏	gu zhang	4600
+👏	pai shou	4600
+🙏	xie xie	4500
+🙏	gan xie	4500
+🙏	bai tuo	4500
+🙏	qi dao	4500
+🙏	qiu	3600
+💪	jia you	4600
+💪	li liang	4200
+💪	qiang zhuang	4200
+💪	nu li	4000
+🤝	wo shou	4600
+🤝	he zuo	4200
+🤝	cheng jiao	4200
+👌	hao de	4200
+👌	ke yi	3800
+👌	mei wen ti	4400
+👌	xing	3400
+✌️	ye	4200
+✌️	sheng li	4400
+✌️	jian dao shou	4600
+👋	hui shou	4600
+👋	zai jian	4500
+👋	bai bai	4600
+👋	ni hao	4000
+👋	ha lou	4400
+👊	quan tou	4500
+👊	peng quan	4500
+👉	zhi	3400
+👉	zhe bian	3800
+👈	zuo bian	3800
+👆	shang mian	3800
+👇	xia mian	3800
+✍️	xie	3400
+✍️	qian ming	4400
+🫶	bi xin	4600
+❤️	ai xin	4500
+❤️	xi huan	4400
+❤️	ai	3800
+❤️	xin	3800
+❤️	hong xin	4500
+🧡	cheng xin	4000
+💛	huang xin	4000
+💚	lv xin	4000
+💙	lan xin	4000
+💜	zi xin	4000
+🖤	hei xin	4000
+🤍	bai xin	4000
+💔	xin sui	4600
+💔	shang xin	4400
+💕	liang ke xin	4200
+💖	shan xin	4200
+💘	yi jian zhong qing	4400
+
+# === 常用表情与情绪 ===
+😂	xiao ku	4800
+😂	ha ha	4600
+😂	ha ha ha	4600
+😂	xiao	4400
+😂	po fang	4400
+😂	gao xiao	4400
+🤣	xiao si	4600
+🤣	da xiao	4500
+🤣	ha ha	3800
+😄	kai xin	4500
+😄	gao xing	4500
+😄	ha ha	3600
+😊	wei xiao	4600
+😊	kai xin	3800
+😊	yu kuai	4200
+😁	xi xi	4500
+😁	lu chi xiao	4500
+😆	le	3600
+😉	zha yan	4600
+😋	hao chi	4600
+😋	chan	4400
+😋	mei wei	4400
+😎	ku	4400
+😎	mo jing	4600
+😎	shuai	4200
+🥰	tian	3800
+🥰	xi huan	3600
+😍	hua chi	4600
+😍	se	3600
+😘	qin qin	4600
+😘	me me da	4600
+😘	fei wen	4600
+😗	qin	3600
+😚	hai xiu	3800
+🙂	he he	4400
+🙂	wei xiao	3800
+🤗	bao bao	4600
+🤗	yong bao	4600
+🤔	si kao	4600
+🤔	yi huo	4500
+🤔	xiang	3400
+🤔	zen me	3400
+🤨	huai yi	4400
+😐	wu yu	4500
+😐	mian wu biao qing	4500
+😑	wu yu	3800
+😶	chen mo	4400
+🙄	bai yan	4600
+😏	xie yan	4600
+😏	huai xiao	4600
+😏	dong de	4200
+😣	nan shou	4400
+😥	han	4000
+😮	jing ya	4600
+😮	wa	4000
+🤐	bi zui	4600
+😯	o	3400
+😪	kun	4400
+😫	lei	4200
+🥱	da ha qian	4600
+🥱	kun	3800
+😴	shui jiao	4600
+😴	wan an	4600
+😴	shui	3800
+😌	fang xin	4400
+😌	shu fu	4200
+😛	tu she tou	4500
+😜	tiao pi	4500
+😜	gui lian	4500
+😝	ha	3400
+🤤	liu kou shui	4600
+😒	bu xie	4400
+😓	gan ga	4600
+😓	han	3600
+😅	ku xiao	4600
+😅	gan ga	4200
+😅	han	4200
+😔	shi luo	4400
+😔	yu men	4400
+😕	kun huo	4400
+🙃	dao lian	4400
+🤑	fa cai	4400
+🤑	jian qian yan kai	4500
+😲	zhen jing	4600
+🙁	bu kai xin	4400
+😖	jiu jie	4500
+😞	shi wang	4500
+😟	dan xin	4500
+😤	ao jiao	4400
+😤	heng	4000
+😢	nan guo	4600
+😢	lei	4000
+😢	ku	3800
+😭	da ku	4700
+😭	ku	4500
+😭	wei qu	4500
+😭	wu wu	4600
+😭	bei shang	4400
+😦	a	3400
+😧	jiao lv	4400
+😨	hai pa	4600
+😨	pa	3800
+😩	beng kui	4600
+🤯	zha lie	4600
+🤯	nao zi zha le	4600
+😬	ya	3400
+😰	jin zhang	4400
+😱	xia si	4600
+😱	zhen jing	4000
+😱	kong bu	4400
+🥵	re	3800
+🥵	re si	4500
+🥶	leng	4000
+🥶	dong si	4500
+😳	lian hong	4600
+😳	hai xiu	4500
+🤪	feng kuang	4400
+😵	yun	4400
+😵	tou yun	4600
+😠	sheng qi	4200
+😡	sheng qi	4600
+😡	nu	4200
+😡	huo da	4500
+😡	qi si	4500
+🤬	ma ren	4400
+😷	kou zhao	4600
+😷	gan mao	4400
+🤒	fa shao	4600
+🤒	sheng bing	4600
+🤕	shou shang	4500
+🤢	e xin	4600
+🤮	tu	4400
+🤮	ou tu	4600
+🤧	da pen ti	4600
+😇	tian shi	4600
+🥳	qing zhu	4400
+🥳	sheng ri	4000
+🥺	ke lian	4600
+🥺	wei qu	4000
+🥺	qiu qiu	4500
+🤠	niu zai	4400
+🤡	xiao chou	4600
+🤥	sa huang	4500
+🤫	xu	4400
+🤫	an jing	4200
+🤭	tou xiao	4600
+🤭	wu zui	4500
+🧐	guan cha	4400
+🧐	kan kan	3800
+🤓	xue ba	4500
+😈	e mo	4600
+😈	huai	3600
+👻	gui	4200
+👻	you ling	4600
+💀	ku lou	4600
+💀	si	3600
+💩	bian bian	4600
+💩	shi	3400
+🤖	ji qi ren	4600
+👽	wai xing ren	4600
+🤦	wu lian	4600
+🤷	tan shou	4600
+🤷	bu zhi dao	3600
+🙇	ju gong	4600
+🙇	dao qian	4500
+🙇	dui bu qi	4200
+
+# === 庆祝、工作、开发与常用符号 ===
+🎉	qing zhu	4600
+🎉	gong xi	4600
+🎉	sa hua	4600
+🎉	li hua	4600
+🎊	cai dai	4400
+🎈	qi qiu	4500
+🎁	li wu	4600
+🎂	dan gao	4600
+🎂	sheng ri	4600
+🎆	yan hua	4600
+✨	shan liang	4600
+✨	liang dian	4500
+✨	xing xing	4200
+⭐	xing xing	4500
+⭐	shou cang	4400
+🌟	shan xing	4400
+🔥	huo	4500
+🔥	re men	4500
+🔥	bao	3800
+💯	man fen	4600
+💯	yi bai	4400
+💥	bao zha	4600
+💢	nu qi	4400
+💦	han shui	4400
+💤	shui zhao	4400
+✅	dui	3800
+✅	zheng que	4500
+✅	wan cheng	4400
+✅	tong guo	4400
+✅	gou	4200
+✅	yi wan cheng	4500
+❌	cuo	4200
+❌	cuo wu	4500
+❌	shi bai	4500
+❌	cha	3800
+⚠️	jing gao	4600
+⚠️	zhu yi	4400
+⚠️	xiao xin	4400
+❓	wen hao	4600
+❓	yi wen	4500
+❗	gan tan hao	4600
+❗	zhong yao	4200
+🚫	jin zhi	4600
+⭕	quan	4000
+🚀	huo jian	4600
+🚀	fa bu	4400
+🚀	shang xian	4500
+🚀	chong	4000
+💻	dian nao	4600
+💻	dai ma	4200
+💻	kai fa	4000
+💻	bian cheng	4400
+📱	shou ji	4600
+⌨️	jian pan	4600
+🖥️	xian shi qi	4500
+🐛	chong zi	4600
+🐛	lou dong	4400
+🔧	ban shou	4600
+🔧	xiu fu	4400
+🔧	gong ju	4200
+⚙️	chi lun	4600
+⚙️	she zhi	4400
+⚙️	pei zhi	4200
+🔨	chui zi	4600
+🛠️	wei hu	4400
+🔒	suo	4200
+🔒	jia mi	4500
+🔒	yin si	4500
+🔒	an quan	4400
+🔓	jie suo	4600
+🔑	yao shi	4600
+🔑	mi yue	4500
+💡	deng pao	4600
+💡	ling gan	4600
+💡	xiang fa	4400
+💡	ti shi	4200
+🔍	sou suo	4600
+🔍	cha zhao	4500
+📄	wen jian	4200
+📄	wen dang	4400
+📝	bi ji	4600
+📝	ji lu	4400
+📁	wen jian jia	4600
+📁	mu lu	4200
+📚	shu	3800
+📚	xue xi	4200
+📚	yue du	4400
+📧	you jian	4500
+🔗	lian jie	4500
+📌	ding zi	4500
+📌	zhi ding	4500
+⏰	nao zhong	4600
+⏰	shi jian	3800
+⏳	sha lou	4600
+⏳	deng dai	4400
+📅	ri li	4600
+📅	ri cheng	4500
+📊	tu biao	4600
+📊	tong ji	4400
+📈	shang zhang	4600
+📉	xia die	4600
+💰	qian	4200
+💰	qian dai	4600
+💰	gong zi	4400
+🧧	hong bao	4600
+💎	zuan shi	4600
+👑	huang guan	4600
+👑	guan jun	4500
+🏆	jiang bei	4600
+🏆	ying	4000
+🥇	di yi	4400
+🎯	mu biao	4500
+🔔	ling dang	4600
+🔔	tong zhi	4400
+🔔	ti xing	4400
+📢	la ba	4600
+📢	gong gao	4500
+🗑️	la ji	4500
+🗑️	qing li	4400
+🗑️	shan chu	4200
+🔋	dian chi	4600
+⚡	shan dian	4600
+⚡	chong dian	4500
+⚡	kuai	3600
+🌐	wang luo	4400
+🌐	quan qiu	4400
+🎵	yin yue	4600
+🎵	ge	3600
+🎧	er ji	4600
+📷	xiang ji	4600
+📷	pai zhao	4500
+🎬	dian ying	4500
+🎮	you xi	4500
+
+# === 动物、自然、食物与出行 ===
+🐶	gou	4500
+🐶	gou tou	4700
+🐶	wang	3800
+🐱	mao	4400
+🐱	mao mi	4600
+🐱	miao	4400
+🐭	lao shu	4600
+🐹	cang shu	4600
+🐰	tu zi	4600
+🦊	hu li	4600
+🐻	xiong	4200
+🐼	xiong mao	4600
+🐨	kao la	4600
+🐯	lao hu	4600
+🦁	shi zi	4600
+🐮	niu	4500
+🐷	zhu	4400
+🐸	qing wa	4600
+🐵	hou zi	4600
+🐔	ji	3400
+🐧	qi e	4600
+🐦	xiao niao	4500
+🦆	ya zi	4600
+🦉	mao tou ying	4600
+🐺	lang	4000
+🐴	ma	3400
+🦄	du jiao shou	4600
+🐝	mi feng	4600
+🦋	hu die	4600
+🐢	wu gui	4600
+🐍	she	4000
+🐉	long	4000
+🐟	yu	3800
+🐟	mo yu	4600
+🐬	hai tun	4600
+🐳	jing yu	4600
+🦀	pang xie	4600
+🌸	ying hua	4600
+🌸	hua	3800
+🌹	mei gui	4600
+🌻	xiang ri kui	4600
+🍀	si ye cao	4600
+🍀	xing yun	4500
+🌳	shu	3400
+🌵	xian ren zhang	4600
+☀️	tai yang	4600
+☀️	qing	3800
+☀️	zao an	4500
+🌙	yue liang	4600
+🌙	ye wan	4400
+☁️	yun	3800
+🌧️	xia yu	4600
+🌧️	yu	3600
+❄️	xia xue	4600
+❄️	xue	3800
+🌈	cai hong	4600
+🌊	hai lang	4500
+🌍	di qiu	4600
+☕	ka fei	4600
+🍵	cha	4000
+🧋	nai cha	4600
+🍺	pi jiu	4600
+🍻	gan bei	4600
+🍷	hong jiu	4600
+🍚	mi fan	4500
+🍚	chi fan	4400
+🍚	gan fan	4600
+🍜	mian tiao	4500
+🍜	chi mian	4500
+🍲	huo guo	4600
+🥟	jiao zi	4600
+🍔	han bao	4600
+🍕	pi sa	4600
+🍟	shu tiao	4600
+🍣	shou si	4600
+🍦	bing qi lin	4600
+🍩	tian tian quan	4600
+🍎	ping guo	4600
+🍉	xi gua	4600
+🍓	cao mei	4600
+🍑	tao zi	4600
+🍌	xiang jiao	4600
+🍇	pu tao	4600
+🍒	ying tao	4600
+🍊	ju zi	4600
+🍋	ning meng	4600
+🚗	qi che	4600
+🚗	kai che	4500
+🚄	gao tie	4600
+✈️	fei ji	4600
+✈️	chu chai	4400
+✈️	lv you	4400
+🚢	lun chuan	4500
+🚲	zi xing che	4600
+🏠	fang zi	4500
+🏠	hui jia	4400
+🏥	yi yuan	4500
+🏫	xue xiao	4400
+🏢	gong si	4200

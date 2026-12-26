@@ -411,6 +411,7 @@ pliers dict import my-en ./words.txt --kind english        # 导入自定义英�
 | `cn-wanxiang` | 中文 | [rime_wanxiang](https://github.com/amzxyz/rime_wanxiang) | CC-BY-4.0 | 万象拼音（更现代的词频与多音字调优，支持带声调/辅助码 Rime 格式） |
 | `cn-ice` | 中文 | [rime-ice](https://github.com/iDvel/rime-ice) | GPL-3.0 | 雾凇拼音（纯净高频词表，社区维护最活跃） |
 | `cn-zhwiki` | 中文 | [fcitx5-pinyin-zhwiki](https://github.com/felixonmars/fcitx5-pinyin-zhwiki) | CC-BY-SA | 中文维基百科全量专有名词（技术/影视/地名/人名） |
+| `cn-emoji` | 中文 | 内置维护 | MIT / Apache-2.0 | 常用 Emoji 表情词包（如打 `赞`/`zj` 出 `👍`、`哈哈` 出 `😂`，离线即装） |
 | `en-os` | 英文 | 内置维护 | MIT / Apache-2.0 | 系统与平台专有名词（Linux / NixOS / iOS / macOS / Wayland…） |
 | `en-dev` | 英文 | 内置维护 | MIT / Apache-2.0 | 编程与开发工具词（Rust / TypeScript / Docker / Kubernetes…） |
 | `en-ai` | 英文 | 内置维护 | MIT / Apache-2.0 | AI 与大模型术语（Claude / Gemini / LLM / RAG / PyTorch…） |

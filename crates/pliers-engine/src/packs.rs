@@ -77,6 +77,8 @@ pub enum PackSource {
     RimeWanxiang,
     /// 中文维基百科 felixonmars/fcitx5-pinyin-zhwiki Release（CC-BY-SA，`zhwiki-*.dict.yaml`）
     ZhwikiRelease,
+    /// 内置中文扩展词包（如 `cn-emoji` 常用 Emoji 表情，MIT OR Apache-2.0，离线零依赖编译）
+    PinyinBuiltin,
     /// 内置英文分类词包（MIT OR Apache-2.0）
     EnglishBuiltin,
 }
@@ -108,6 +110,7 @@ pub struct PackSpec {
     pub builtin_text: Option<&'static str>,
 }
 
+const BUILTIN_CN_EMOJI: &str = include_str!("../data/packs/pinyin/cn-emoji.txt");
 const BUILTIN_EN_OS: &str = include_str!("../data/packs/english/en-os.txt");
 const BUILTIN_EN_DEV: &str = include_str!("../data/packs/english/en-dev.txt");
 const BUILTIN_EN_AI: &str = include_str!("../data/packs/english/en-ai.txt");
@@ -209,6 +212,19 @@ pub const CATALOG: &[PackSpec] = &[
         source: PackSource::ZhwikiRelease,
         rime_files: &["zhwiki"],
         builtin_text: None,
+    },
+    PackSpec {
+        id: "cn-emoji",
+        kind: PackKind::Pinyin,
+        title: "中文表情词包（Emoji）",
+        desc: "常用情绪/手势/动物/工作表情（如打 赞/zj 出 👍、哈哈 出 😂，内置离线即装，MIT）",
+        size_hint: "约 8 KB",
+        default_selected: true,
+        is_base: false,
+        release_asset: "pinyin-emoji.db.zst",
+        source: PackSource::PinyinBuiltin,
+        rime_files: &[],
+        builtin_text: Some(BUILTIN_CN_EMOJI),
     },
     PackSpec {
         id: "en-os",
@@ -434,6 +450,22 @@ pub fn install_builtin_english_pack(packs_dir: &Path, spec: &PackSpec) -> Result
     Ok(dest)
 }
 
+/// 将内置中文词包（如 `cn-emoji`）直接离线编译为本地 `packs/pinyin/<id>.db`
+pub fn install_builtin_pinyin_pack(packs_dir: &Path, spec: &PackSpec) -> Result<(PathBuf, usize)> {
+    let text = spec
+        .builtin_text
+        .ok_or_else(|| format!("词包 {} 没有内置离线兜底数据", spec.id))?;
+    let tmp = std::env::temp_dir().join(format!(
+        "pliers-builtin-{}-{}.txt",
+        spec.id,
+        std::process::id()
+    ));
+    std::fs::write(&tmp, text)?;
+    let res = import_pinyin_pack(packs_dir, spec.id, std::slice::from_ref(&tmp));
+    let _ = std::fs::remove_file(&tmp);
+    res
+}
+
 /// 导入本地自定义英文词包（纯文本，保留规范大小写、去重、过滤非法项）
 pub fn import_english_pack(packs_dir: &Path, id: &str, source: &Path) -> Result<(PathBuf, usize)> {
     validate_id(id)?;
@@ -640,6 +672,7 @@ mod tests {
         assert!(find_spec("cn-base").is_some());
         assert!(find_spec("cn-ext").is_some());
         assert!(find_spec("cn-tencent").is_some());
+        assert!(find_spec("cn-emoji").is_some());
         assert!(find_spec("en-os").is_some());
         assert!(find_spec("en-dev").is_some());
         assert!(find_spec("en-ai").is_some());
@@ -648,6 +681,12 @@ mod tests {
             let text = spec.builtin_text.expect("英文官方词包应自带内置兜底");
             assert!(!english::parse_list(text).is_empty(), "{} 不该为空", spec.id);
         }
+        let emoji_spec = find_spec("cn-emoji").expect("应包含 cn-emoji");
+        let dir = temp_packs("emoji");
+        let (dest, cnt) = install_builtin_pinyin_pack(&dir, emoji_spec).unwrap();
+        assert!(dest.is_file());
+        assert!(cnt >= 200, "内置表情词包应包含足够多的常用表情，实际 {cnt}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

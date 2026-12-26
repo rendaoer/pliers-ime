@@ -379,6 +379,21 @@ pub const ENGLISH_HIDE_KEY: &str = "#english";
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// 判断词条是否为纯表情/符号（不含汉字与字母数字），用于避免 Emoji 混入整句 Viterbi 或简拼索引
+fn is_symbol_only_text(text: &str) -> bool {
+    !text.is_empty()
+        && !text.chars().any(|ch| {
+            ch.is_ascii_alphanumeric()
+                || matches!(
+                    ch as u32,
+                    0x3400..=0x4DBF
+                        | 0x4E00..=0x9FFF
+                        | 0xF900..=0xFAFF
+                        | 0x20000..=0x323AF
+                )
+        })
+}
+
 /// 兼容已下载的旧版万象词库：库里把「嗯」及其短语存成 `n` / `ng`（如 `ng ng` = 嗯嗯、`ng heng` = 嗯哼）。
 /// 查拼音码且包含独立音节 `en` 时，额外补查对应的 `ng` / `n` 别名码（结果会进 `exact_cache`，仅查一次）。
 fn pinyin_code_variants(scheme: &str, code: &str) -> Vec<String> {
@@ -944,6 +959,9 @@ impl Dict {
                 let Ok(text) = row.get::<_, String>(1) else {
                     continue;
                 };
+                if is_symbol_only_text(&text) {
+                    continue;
+                }
                 let Ok(raw_weight) = row.get::<_, i64>(2) else {
                     continue;
                 };
@@ -1101,6 +1119,7 @@ impl Dict {
         let uw = self.user_words.borrow();
         let mut scored: Vec<(String, i64, i64, i64)> = merged
             .into_iter()
+            .filter(|(text, _)| !is_symbol_only_text(text))
             .map(|(text, weight)| {
                 let count = uw.get(&text).map_or(0, |&(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);

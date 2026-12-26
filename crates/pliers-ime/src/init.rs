@@ -171,30 +171,31 @@ fn run_wizard() -> Result<()> {
         let mut cn_selected: Vec<&str> = Vec::new();
         if base_id != "none" {
             cn_selected.push(base_id);
-            if base_id == "cn-base" {
-                let addon_ids = ["cn-zhwiki", "cn-ext", "cn-tencent", "cn-others"];
-                let addon_options: Vec<(&str, String, bool)> = addon_ids
-                    .iter()
-                    .filter_map(|id| pliers_engine::packs::find_spec(id))
-                    .map(|s| {
-                        let on = matches!(s.id, "cn-zhwiki" | "cn-ext");
-                        (s.id, format!("{} — {}（{}）", s.title, s.desc, s.size_hint), on)
-                    })
-                    .collect();
-                let addon_ref: Vec<(&str, &str, bool)> = addon_options
-                    .iter()
-                    .map(|(id, note, on)| (*id, note.as_str(), *on))
-                    .collect();
-                let picked = wizard::choose_many("选择要叠加的中文扩展词包（空格勾选，回车确认）：", &addon_ref)?
-                    .ok_or_else(wizard::cancelled)?;
-                for i in picked {
-                    cn_selected.push(addon_options[i].0);
-                }
-            } else if wizard::confirm(
-                "同时安装中文维基百科扩展词库（cn-zhwiki，补齐科技/历史/地理/专有名词，约 12 MB）？",
-                true,
-            )? {
-                cn_selected.push("cn-zhwiki");
+            let addon_ids: &[&str] = if base_id == "cn-base" {
+                &["cn-zhwiki", "cn-emoji", "cn-ext", "cn-tencent", "cn-others"]
+            } else {
+                &["cn-zhwiki", "cn-emoji"]
+            };
+            let addon_options: Vec<(&str, String, bool)> = addon_ids
+                .iter()
+                .filter_map(|id| pliers_engine::packs::find_spec(id))
+                .map(|s| {
+                    let on = if base_id == "cn-base" {
+                        matches!(s.id, "cn-zhwiki" | "cn-emoji" | "cn-ext")
+                    } else {
+                        s.default_selected
+                    };
+                    (s.id, format!("{} — {}（{}）", s.title, s.desc, s.size_hint), on)
+                })
+                .collect();
+            let addon_ref: Vec<(&str, &str, bool)> = addon_options
+                .iter()
+                .map(|(id, note, on)| (*id, note.as_str(), *on))
+                .collect();
+            let picked = wizard::choose_many("选择要叠加的中文扩展词包（空格勾选，回车确认）：", &addon_ref)?
+                .ok_or_else(wizard::cancelled)?;
+            for i in picked {
+                cn_selected.push(addon_options[i].0);
             }
         }
 

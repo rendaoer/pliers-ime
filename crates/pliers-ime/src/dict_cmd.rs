@@ -17,7 +17,7 @@ use pliers_engine::Config;
 use pliers_engine::packs::{
     CATALOG, DISABLED_SENTINEL, PackKind, PackSource, PackSpec, active_pack_paths, count_entries,
     find_spec, import_english_pack, import_pinyin_pack, install_builtin_english_pack,
-    installed_packs, pack_path, release_url, validate_id,
+    install_builtin_pinyin_pack, installed_packs, pack_path, release_url, validate_id,
 };
 
 use crate::args::{FlagSpec, Parsed};
@@ -745,6 +745,18 @@ fn install_pack_spec(
             Ok(())
         }
         PackKind::Pinyin => {
+            if spec.source == PackSource::PinyinBuiltin {
+                let (path, cnt) = install_builtin_pinyin_pack(&packs_dir, spec)?;
+                println!(
+                    "{} {}（{}）已从内置词表离线安装（{} 词）→ {}",
+                    ui::good("✓"),
+                    spec.id,
+                    spec.title,
+                    cnt,
+                    path.display()
+                );
+                return Ok(());
+            }
             if offline {
                 return Err(format!(
                     "中文词包 {} 没有内置在二进制里，离线模式请用 `pliers dict import <词表> --kind pinyin --name {}` 导入",
@@ -831,6 +843,18 @@ fn build_pinyin_pack_from_rime(packs_dir: &Path, spec: &PackSpec) -> Result<()> 
                 format!("下载 zhwiki 词表失败：{e}")
             })?;
             sources.push(dest);
+        }
+        PackSource::PinyinBuiltin => {
+            let (dest, count) = install_builtin_pinyin_pack(packs_dir, spec)?;
+            println!(
+                "{} {}（{}）离线构建完成（{} 词）→ {}",
+                ui::good("✓"),
+                spec.id,
+                spec.title,
+                count,
+                dest.display()
+            );
+            return Ok(());
         }
         PackSource::EnglishBuiltin => {
             let _ = std::fs::remove_dir_all(&tmp_dir);

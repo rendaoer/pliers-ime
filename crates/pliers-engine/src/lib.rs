@@ -1489,17 +1489,25 @@ impl Engine {
             return Action::Notice("没有能删的候选".to_string());
         };
         let text = candidate.text.clone();
-        // 英文候选是"补全"，同一个词在 `con`/`conf`/`confi` 上都会冒出来 ——
-        // 所以黑名单按**词**（小写归一化）记（键固定用 `#english`），不是按当前这串字母
+        // 英文词库词：绝不删除或拉黑，仅清掉个人调频与上文搭配，恢复词库默认权重
         if candidate.english {
             let canonical = text.to_ascii_lowercase();
-            if let Err(e) = self.dict.hide(dict::ENGLISH_HIDE_KEY, &canonical) {
-                eprintln!("pliers: 记黑名单失败：{e}");
+            let mut cleared = false;
+            for key in [text.as_str(), canonical.as_str()] {
+                match self.dict.forget_boost(key) {
+                    Ok(removed) => cleared |= removed,
+                    Err(e) => eprintln!("pliers: 清偏好失败：{e}"),
+                }
             }
-            if let Err(e) = self.dict.forget_boost(&canonical) {
-                eprintln!("pliers: 清偏好失败：{e}");
+            if let Some(prev) = self.prev_word.as_deref() {
+                match self.dict.forget_bigram(prev, &text) {
+                    Ok(removed) => cleared |= removed,
+                    Err(e) => eprintln!("pliers: 删相邻词失败：{e}"),
+                }
             }
-            // 列表按新的库重排，选中回到第一个，然后**把候选框贴回来**（那个词已经没了）
+            if !cleared {
+                return Action::Notice(format!("「{text}」是词库词且无个人调频，删不了"));
+            }
             self.refresh_pool();
             self.cursor = 0;
             return Action::UpdatePreedit(self.preedit());
@@ -1536,6 +1544,7 @@ impl Engine {
         if candidate.raw {
             return Action::Notice("没有能删的候选".to_string());
         }
+        // 用户自己分段拼出来记住的词/句（user_phrase）：直接删掉用户记忆并清调频，不写黑名单
         if candidate.learned {
             if let Err(e) = self.dict.forget_phrase(&self.buffer, &text) {
                 eprintln!("pliers: 删整句失败：{e}");
@@ -1543,35 +1552,34 @@ impl Engine {
             if let Err(e) = self.dict.forget_boost(&text) {
                 eprintln!("pliers: 清偏好失败：{e}");
             }
-            if let Err(e) = self.dict.hide(&self.buffer, &text) {
-                eprintln!("pliers: 记黑名单失败：{e}");
+            if let Some(prev) = self.prev_word.as_deref()
+                && let Err(e) = self.dict.forget_bigram(prev, &text)
+            {
+                eprintln!("pliers: 删相邻词失败：{e}");
             }
             self.refresh_pool();
             self.cursor = 0;
             return Action::UpdatePreedit(self.preedit());
         }
         if candidate.from_dict {
-            // 词库词本身删不掉，但如果用户曾误选过它（在 user_word 里留了调频，
-            // 或与当前上文留了个人 bigram），按 Del 一并清掉并立刻重排，恢复词库默认顺序
-            let cleared_boost = match self.dict.forget_boost(&text) {
-                Ok(removed) => removed,
-                Err(e) => {
-                    eprintln!("pliers: 清偏好失败：{e}");
-                    false
-                }
-            };
-            let cleared_bigram = if let Some(prev) = self.prev_word.as_deref() {
+            // 词库词绝不删除或拉黑：仅清掉 user_word 个人调频、上文 bigram（以及同键自造句记录），
+            // 立刻重排恢复词库默认权重
+            let mut cleared = false;
+            match self.dict.forget_boost(&text) {
+                Ok(removed) => cleared |= removed,
+                Err(e) => eprintln!("pliers: 清偏好失败：{e}"),
+            }
+            if let Some(prev) = self.prev_word.as_deref() {
                 match self.dict.forget_bigram(prev, &text) {
-                    Ok(removed) => removed,
-                    Err(e) => {
-                        eprintln!("pliers: 删相邻词失败：{e}");
-                        false
-                    }
+                    Ok(removed) => cleared |= removed,
+                    Err(e) => eprintln!("pliers: 删相邻词失败：{e}"),
                 }
-            } else {
-                false
-            };
-            if !cleared_boost && !cleared_bigram {
+            }
+            match self.dict.forget_phrase(&self.buffer, &text) {
+                Ok(removed) => cleared |= removed,
+                Err(e) => eprintln!("pliers: 删整句失败：{e}"),
+            }
+            if !cleared {
                 return Action::Notice(format!("「{text}」是词库词且无个人调频，删不了"));
             }
             self.refresh_pool();
@@ -1579,18 +1587,31 @@ impl Engine {
             return Action::UpdatePreedit(self.preedit());
         }
 
-        // 非词库整句候选（如单字拼出的「是后」）：清掉个人调频与内部词段 bigram，
-        // 并按当前键位加入黑名单，下次不再拼出来干扰选词
-        if let Err(e) = self.dict.forget_boost(&text) {
-            eprintln!("pliers: 清偏好失败：{e}");
+        // 非词库整句候选：不拉黑，仅清掉个人调频与内部词段 bigram，恢复默认权重排序
+        let mut cleared = false;
+        match self.dict.forget_boost(&text) {
+            Ok(removed) => cleared |= removed,
+            Err(e) => eprintln!("pliers: 清偏好失败：{e}"),
         }
-        for pair in candidate.segments.windows(2) {
-            if let Err(e) = self.dict.forget_bigram(&pair[0], &pair[1]) {
-                eprintln!("pliers: 删相邻词失败：{e}");
+        match self.dict.forget_phrase(&self.buffer, &text) {
+            Ok(removed) => cleared |= removed,
+            Err(e) => eprintln!("pliers: 删整句失败：{e}"),
+        }
+        if let Some(prev) = self.prev_word.as_deref() {
+            let head = candidate.segments.first().map_or(text.as_str(), String::as_str);
+            match self.dict.forget_bigram(prev, head) {
+                Ok(removed) => cleared |= removed,
+                Err(e) => eprintln!("pliers: 删相邻词失败：{e}"),
             }
         }
-        if let Err(e) = self.dict.hide(&self.buffer, &text) {
-            eprintln!("pliers: 记黑名单失败：{e}");
+        for pair in candidate.segments.windows(2) {
+            match self.dict.forget_bigram(&pair[0], &pair[1]) {
+                Ok(removed) => cleared |= removed,
+                Err(e) => eprintln!("pliers: 删相邻词失败：{e}"),
+            }
+        }
+        if !cleared {
+            return Action::Notice(format!("「{text}」无个人调频，已保持默认权重"));
         }
 
         // 列表按新的库重排，选中回到第一个，然后**把候选框贴回来**
@@ -2019,20 +2040,26 @@ mod tests {
     }
 
     #[test]
-    fn del_让英文词以后不再出现() {
+    fn del_不删英文词库词只恢复默认权重() {
         let mut engine = engine();
+        // 先选「hello」上屏，让它在 `hel` 下升到第 1 位
         type_letters(&mut engine, "hel");
         assert_eq!(engine.preedit().candidates[0], "help");
-        // Del：把选中的候选拉黑（英文候选是补全，黑名单按**词**记）
-        engine.on_key(key(KEY_DELETE));
-        assert!(!has(&engine, "help"), "{:?}", engine.preedit().candidates);
+        assert_eq!(pick(&mut engine, "hello"), Action::Commit("hello".into()));
+
+        type_letters(&mut engine, "hel");
         assert_eq!(engine.preedit().candidates[0], "hello");
-        // 换个前缀也还是黑的（`help` 在 `hel`/`help`/`helpx` 上都不再出现）
-        engine.set_text("help");
-        assert!(!has(&engine, "help"), "{:?}", engine.preedit().candidates);
-        // 别的词没受影响
-        engine.set_text("hel");
-        assert!(has(&engine, "hello"));
+        // 按 Del：不删词库词「hello」，只清掉它的个人调频，立刻退回「help」之后
+        let Action::UpdatePreedit(after) = engine.on_key(key(KEY_DELETE)) else {
+            panic!("有个人调频的英文词按 Del 应恢复默认权重并刷新候选");
+        };
+        assert_eq!(after.candidates[0], "help", "{after:?}");
+        assert!(after.candidates.contains(&"hello".to_string()), "{after:?}");
+        assert!(engine.dict.hidden(dict::ENGLISH_HIDE_KEY).is_empty());
+
+        // 对没有个人调频的词库词「help」按 Del：只给提示，不删也不拉黑
+        assert!(matches!(engine.on_key(key(KEY_DELETE)), Action::Notice(_)));
+        assert!(has(&engine, "help"));
     }
 
     #[test]
@@ -2172,31 +2199,31 @@ mod tests {
     #[test]
     fn 按_del_删掉自己拼的句子() {
         let mut engine = engine();
-        // 先拼出「你好马」（挑两段），它会记进 user_phrase
+        // 先拼出「妮好吗」（挑两段），它会记进 user_phrase 并在下次打 nihaoma 时排第 1
         type_letters(&mut engine, "nihaoma");
         assert!(matches!(
-            pick(&mut engine, "你好"),
+            pick(&mut engine, "妮好"),
             Action::CommitAndContinue(..)
         ));
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("吗".into()));
-        assert_eq!(engine.dict.phrases("nihaoma", 9), ["你好吗"]);
+        assert_eq!(engine.dict.phrases("nihaoma", 9), ["妮好吗"]);
 
-        // 再打一遍：第一条就是它，按 Del 删掉
+        // 再打一遍：第一条就是用户记住的「妮好吗」，按 Del 彻底删掉
         engine.set_text("nihaoma");
-        assert_eq!(engine.preedit().candidates[0], "你好吗");
+        assert_eq!(engine.preedit().candidates[0], "妮好吗");
         let Action::UpdatePreedit(preedit) = engine.on_key(key(KEY_DELETE)) else {
             panic!("删完该把候选列表贴回来");
         };
         assert_eq!(preedit.text, "nihaoma", "预编辑不受影响");
         assert_eq!(preedit.selected, 0, "选中回到第一个");
         assert!(engine.dict.phrases("nihaoma", 9).is_empty(), "库里该没了");
-        // 关键：整句候选会拼出同一个词，所以还得进黑名单，列表里才真的看不到它
         assert!(
-            !preedit.candidates.contains(&"你好吗".to_string()),
-            "删掉之后不该再出现：{:?}",
+            !preedit.candidates.contains(&"妮好吗".to_string()),
+            "用户自造词删掉之后不该再出现：{:?}",
             preedit.candidates
         );
-        assert_eq!(engine.dict.hidden("nihaoma"), ["你好吗"]);
+        assert_eq!(preedit.candidates[0], "你好吗", "默认整句候选应不受影响");
+        assert!(engine.dict.hidden("nihaoma").is_empty(), "不向黑名单写入屏蔽记录");
     }
 
     #[test]
@@ -2265,14 +2292,16 @@ mod tests {
     }
 
     #[test]
-    fn 删完的句子换一次输入还是不再出现() {
+    fn 删完的自造句不会再从用户库冒出且不拉黑词库() {
         let mut engine = engine();
+        // 关掉整句拼合以纯测 user_phrase 自造句记忆（或用自定义分段）
         type_letters(&mut engine, "nihaoma");
         assert!(matches!(
             pick(&mut engine, "你好"),
             Action::CommitAndContinue(..)
         ));
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("吗".into()));
+        assert_eq!(engine.dict.phrases("nihaoma", 9), ["你好吗"]);
 
         engine.set_text("nihaoma");
         assert_eq!(engine.preedit().candidates[0], "你好吗");
@@ -2280,9 +2309,9 @@ mod tests {
             engine.on_key(key(KEY_DELETE)),
             Action::UpdatePreedit(_)
         ));
-        // 重新打一遍（相当于重新查库）：黑名单还在，整句候选也拼不回来
-        engine.set_text("nihaoma");
-        assert!(!engine.preedit().candidates.contains(&"你好吗".to_string()));
+        // 自造句记录已从 user_phrase 彻底删除，同时不往 user_hidden 写黑名单
+        assert!(engine.dict.phrases("nihaoma", 9).is_empty());
+        assert!(engine.dict.hidden("nihaoma").is_empty());
     }
 
     #[test]
@@ -3237,7 +3266,7 @@ mod tests {
         assert!(matches!(engine.on_key(key(KEY_DELETE)), Action::Notice(_)));
         engine.on_key(key(KEY_ESCAPE));
 
-        // 2) 非词库整句候选（如「是后」）：按 Del 清调频 + 内部 bigram + 当前码拉黑
+        // 2) 非词库整句候选（如「是后」）：按 Del 清调频 + 内部 bigram 恢复权重，不写黑名单
         let dict = dict::testing::sample_dict_with(&[
             ("hou", "后", 1_443_420),
             ("shi hou", "时候", 150_054),
@@ -3257,11 +3286,11 @@ mod tests {
             engine.on_key(key(KEY_RIGHT));
         }
         let Action::UpdatePreedit(after) = engine.on_key(key(KEY_DELETE)) else {
-            panic!("非词库整句按 Del 应立刻屏蔽并刷新候选");
+            panic!("有个人调频的非词库整句按 Del 应清偏好并刷新候选");
         };
-        assert!(!after.candidates.contains(&"是后".to_string()), "{after:?}");
+        assert_eq!(after.candidates[0], "时候", "{after:?}");
         assert_eq!(engine.dict.bigram_count("是", "后"), 0);
-        assert_eq!(engine.dict.hidden("uihz"), ["是后"]);
+        assert!(engine.dict.hidden("uihz").is_empty(), "Del 不应写入黑名单");
     }
 
     #[test]
@@ -3778,12 +3807,12 @@ mod tests {
         );
         engine.on_key(key(KEY_ESCAPE));
 
-        // Del 屏蔽带大小写的英文词后，小写输入也不再冒出
+        // 对带大小写的英文词库词按 Del：不删除、不拉黑，保留在候选中
         type_letters(&mut engine, "ios");
         assert_eq!(engine.preedit().candidates[0], "iOS");
-        engine.on_key(key(KEY_DELETE));
+        assert!(matches!(engine.on_key(key(KEY_DELETE)), Action::Notice(_)));
         assert!(
-            !engine.preedit().candidates.contains(&"iOS".to_string()),
+            engine.preedit().candidates.contains(&"iOS".to_string()),
             "{:?}",
             engine.preedit().candidates
         );

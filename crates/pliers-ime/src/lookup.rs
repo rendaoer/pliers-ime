@@ -23,10 +23,8 @@ impl TempUserDb {
     fn clone_from(source: &Path) -> Result<Self> {
         static SEQ: AtomicU64 = AtomicU64::new(0);
         let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!(
-            "pliers-lookup-{}-{id}.db",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("pliers-lookup-{}-{id}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         if source.exists() {
             std::fs::copy(source, &path)?;
@@ -96,7 +94,10 @@ pub fn command(args: &[String]) -> Result<()> {
     if let Some(layout) = parsed.value("layout") {
         // 指定了双拼键位时自动切到 double-pinyin，省得多敲一个 `-s double-pinyin`
         if parsed.value("scheme").is_none()
-            && !matches!(config.scheme, pliers_engine::SchemeConfig::DoublePinyin { .. })
+            && !matches!(
+                config.scheme,
+                pliers_engine::SchemeConfig::DoublePinyin { .. }
+            )
         {
             config.set("scheme.kind", "double-pinyin")?;
         }
@@ -205,7 +206,11 @@ pub fn command(args: &[String]) -> Result<()> {
     for s in &steps {
         let spent = format_us(s.elapsed_us);
         if let Some(note) = &s.note {
-            println!("  {}  {:>8}  → {note}", pick::pad(&s.typed, col_width), spent);
+            println!(
+                "  {}  {:>8}  → {note}",
+                pick::pad(&s.typed, col_width),
+                spent
+            );
             continue;
         }
         let rendered: Vec<String> = s

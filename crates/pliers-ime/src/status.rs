@@ -71,11 +71,7 @@ fn instance_section() -> Option<Fields> {
                 "{}",
                 ui::row(
                     "实例",
-                    format!(
-                        "{}（socket {}）",
-                        ui::good("正在跑"),
-                        fields.get("socket")
-                    )
+                    format!("{}（socket {}）", ui::good("正在跑"), fields.get("socket"))
                 )
             );
             client::print_status(&fields);
@@ -133,10 +129,7 @@ fn status_json(kind: &str) -> Result<()> {
                 ("wubi", file_info(&config.wubi_path())),
                 ("user", file_info(&config.user_path())),
                 ("english", file_info(&config.english_path())),
-                (
-                    "config",
-                    file_info(&pliers_engine::config::config_path()),
-                ),
+                ("config", file_info(&pliers_engine::config::config_path())),
             ])
         }
         "pinyin" => file_info(&config.dict_path()),
@@ -203,7 +196,11 @@ pub fn all_paths() -> [(&'static str, &'static str, PathBuf); 9] {
     [
         ("config", "配置文件", pliers_engine::config::config_path()),
         ("skins", "皮肤目录", pliers_engine::skin::skins_dir()),
-        ("schemes", "方案目录", pliers_engine::custom_scheme::schemes_dir()),
+        (
+            "schemes",
+            "方案目录",
+            pliers_engine::custom_scheme::schemes_dir(),
+        ),
         ("pinyin", "拼音词库", config.dict_path()),
         ("wubi", "码表库", config.wubi_path()),
         ("user", "用户数据", config.user_path()),

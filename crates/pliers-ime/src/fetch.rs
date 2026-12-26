@@ -225,7 +225,9 @@ pub fn download_url(
     } else {
         match &mirror {
             Mirror::Official => vec![official_url.to_string()],
-            Mirror::Prefix(prefix) => vec![format!("{prefix}{official_url}"), official_url.to_string()],
+            Mirror::Prefix(prefix) => {
+                vec![format!("{prefix}{official_url}"), official_url.to_string()]
+            }
             Mirror::Auto => {
                 let mut list = vec![official_url.to_string()];
                 list.extend(

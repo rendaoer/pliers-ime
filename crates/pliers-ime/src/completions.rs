@@ -332,9 +332,13 @@ fn fish() -> String {
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -a 'pinyin english all'\n");
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -s f -l force -d '强制覆盖'\n");
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -s m -l mirror -xa 'auto official ghproxy gh-proxy' -d '下载镜像'\n");
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from build' -a 'pinyin wubi english'\n");
+    out.push_str(
+        "complete -c pliers -n '__fish_seen_subcommand_from build' -a 'pinyin wubi english'\n",
+    );
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from build' -s r -l refresh -d '重新下载语料'\n");
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from status' -a 'pinyin wubi english'\n");
+    out.push_str(
+        "complete -c pliers -n '__fish_seen_subcommand_from status' -a 'pinyin wubi english'\n",
+    );
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from status doctor path lookup' -s j -l json -d 'JSON 输出'\n");
     out.push_str(&format!(
         "complete -c pliers -n '__fish_seen_subcommand_from path' -a '{path_names}'\n"
@@ -381,7 +385,9 @@ fn fish() -> String {
 fn nushell() -> String {
     let mut out = String::new();
     out.push_str("# pliers Nushell 补全脚本\n");
-    out.push_str("# 用法：pliers completions nu | save -f ~/.config/nushell/pliers-completions.nu\n");
+    out.push_str(
+        "# 用法：pliers completions nu | save -f ~/.config/nushell/pliers-completions.nu\n",
+    );
     out.push_str("#       在 config.nu 里加上：source ~/.config/nushell/pliers-completions.nu\n\n");
 
     // 配置项 completer（带中文说明）

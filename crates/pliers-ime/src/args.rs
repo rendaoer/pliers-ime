@@ -107,10 +107,9 @@ impl Parsed {
                         return Err(unknown_short_err(ch, cmd));
                     };
                     if spec.takes_value {
-                        let val = iter
-                            .next()
-                            .cloned()
-                            .ok_or_else(|| format!("选项 -{ch}（--{}）后面要跟一个值", spec.long))?;
+                        let val = iter.next().cloned().ok_or_else(|| {
+                            format!("选项 -{ch}（--{}）后面要跟一个值", spec.long)
+                        })?;
                         out.values.insert(spec.long, val);
                     } else if !out.switches.contains(&spec.long) {
                         out.switches.push(spec.long);

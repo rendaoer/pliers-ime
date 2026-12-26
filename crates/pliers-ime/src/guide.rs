@@ -76,13 +76,34 @@ fn section_keys() -> String {
     out.push_str(&ui::heading("一、按键与翻页/选词配置"));
     out.push('\n');
     for (k, v) in [
-        ("← / → / Home / End", "默认在预编辑编码中移动光标编辑（中间可插字、Backspace 删左、Del 删右）"),
-        ("Tab / Shift+Tab", "默认逐个选择下一个/上一个候选（跨页自动翻页；加入 page_keys 后可整页翻）"),
-        ("↑ / ↓ / PgUp / PgDn", "默认整页上下翻页；从 page_keys 去掉 arrows 后 ↑/↓ 改为上下逐个选词"),
-        ("Ctrl + 空格", "默认切换中英文（可通过 engine.toggle_keys 增加轻按 Shift）"),
-        ("[ / ]（以词定字）", "对多字中文词按 [ 取首字、] 取尾字（如「深邃」+] → 邃；开 bracket 翻页时翻页优先）"),
-        ("Del（光标在末尾）", "删掉自己分段拼出的整句，或清除词库词的个人调频恢复默认权重（绝不删词库词）"),
-        ("Enter / Esc", "Enter 原样提交原始编码（不交给应用）；Esc 取消本次组词"),
+        (
+            "← / → / Home / End",
+            "默认在预编辑编码中移动光标编辑（中间可插字、Backspace 删左、Del 删右）",
+        ),
+        (
+            "Tab / Shift+Tab",
+            "默认逐个选择下一个/上一个候选（跨页自动翻页；加入 page_keys 后可整页翻）",
+        ),
+        (
+            "↑ / ↓ / PgUp / PgDn",
+            "默认整页上下翻页；从 page_keys 去掉 arrows 后 ↑/↓ 改为上下逐个选词",
+        ),
+        (
+            "Ctrl + 空格",
+            "默认切换中英文（可通过 engine.toggle_keys 增加轻按 Shift）",
+        ),
+        (
+            "[ / ]（以词定字）",
+            "对多字中文词按 [ 取首字、] 取尾字（如「深邃」+] → 邃；开 bracket 翻页时翻页优先）",
+        ),
+        (
+            "Del（光标在末尾）",
+            "删掉自己分段拼出的整句，或清除词库词的个人调频恢复默认权重（绝不删词库词）",
+        ),
+        (
+            "Enter / Esc",
+            "Enter 原样提交原始编码（不交给应用）；Esc 取消本次组词",
+        ),
     ] {
         out.push_str(&kv(k, v));
     }
@@ -124,23 +145,41 @@ fn section_tools() -> String {
     out.push_str(&ui::heading("二、快捷计算器、动态时间与自定义短语"));
     out.push('\n');
 
-    out.push_str(&format!("  {}\n", ui::bold("1) 内联计算器 & 中文金额大写（`=` 触发，engine.calculator = true）")));
+    out.push_str(&format!(
+        "  {}\n",
+        ui::bold("1) 内联计算器 & 中文金额大写（`=` 触发，engine.calculator = true）")
+    ));
     for (k, v) in [
-        ("=128*36", "→ 4608 · 128*36=4608 · 肆仟陆佰零捌元整 · 四千六百零八"),
-        ("=(199+299)*0.8", "→ 398.4 · 支持 + - * / % ^ (...) 与小键盘，单页 Tab 切大写金额"),
+        (
+            "=128*36",
+            "→ 4608 · 128*36=4608 · 肆仟陆佰零捌元整 · 四千六百零八",
+        ),
+        (
+            "=(199+299)*0.8",
+            "→ 398.4 · 支持 + - * / % ^ (...) 与小键盘，单页 Tab 切大写金额",
+        ),
         ("= + 空格", "只打一个等号直接输出 `=`，不影响正常使用"),
     ] {
         out.push_str(&kv(k, v));
     }
 
-    out.push_str(&format!("\n  {}\n", ui::bold("2) 内置动态时间 / UUID / ISO（永远排次位，不抢第 1 位，不入库）")));
+    out.push_str(&format!(
+        "\n  {}\n",
+        ui::bold("2) 内置动态时间 / UUID / ISO（永远排次位，不抢第 1 位，不入库）")
+    ));
     for (k, v) in [
         ("时间 / time", "HH:MM:SS · YYYY-MM-DD HH:MM:SS"),
         ("现在 / now / datetime", "YYYY-MM-DD HH:MM:SS · HH:MM"),
-        ("日期 / 今天 / date / today", "YYYY-MM-DD · YYYY年MM月DD日（同样支持 明天/tomorrow、昨天/yesterday）"),
+        (
+            "日期 / 今天 / date / today",
+            "YYYY-MM-DD · YYYY年MM月DD日（同样支持 明天/tomorrow、昨天/yesterday）",
+        ),
         ("星期 / 周几 / week", "星期X · 周X"),
         ("时间戳 / timestamp", "当前 Unix 秒时间戳"),
-        ("iso / uuid", "本地时区 ISO 8601 时间 / 随机 RFC 4122 UUID v4"),
+        (
+            "iso / uuid",
+            "本地时区 ISO 8601 时间 / 随机 RFC 4122 UUID v4",
+        ),
     ] {
         out.push_str(&kv(k, v));
     }
@@ -161,7 +200,9 @@ fn section_tools() -> String {
 
 fn section_symbols() -> String {
     let mut out = String::new();
-    out.push_str(&ui::heading("三、`/` 快捷特殊符号与彩绘 Emoji 面板（engine.quick_symbol = true）"));
+    out.push_str(&ui::heading(
+        "三、`/` 快捷特殊符号与彩绘 Emoji 面板（engine.quick_symbol = true）",
+    ));
     out.push('\n');
 
     let defaults_preview: String = symbols::quick_defaults()
@@ -170,7 +211,10 @@ fn section_symbols() -> String {
         .copied()
         .collect::<Vec<_>>()
         .join(" ");
-    out.push_str(&kv("/", &format!("常用速选：{defaults_preview} …（空格直接输出 `/`）")));
+    out.push_str(&kv(
+        "/",
+        &format!("常用速选：{defaults_preview} …（空格直接输出 `/`）"),
+    ));
 
     for group in symbols::groups() {
         let triggers = group
@@ -206,13 +250,34 @@ fn section_modes() -> String {
     out.push_str(&ui::heading("四、进阶模式与常用开关"));
     out.push('\n');
     for (k, v) in [
-        ("离线简繁切换", "pliers config set engine.traditional true（或托盘右键勾选「繁体输出」，与简体共享词频）"),
-        ("中英文自动加空格", "pliers config set engine.auto_space true（盘古之白，默认关闭，也可在托盘切换）"),
-        ("首字母大写自动英文", "pliers config set engine.capital_english true（中文模式下直接敲 Hello/NixOS，默认关）"),
-        ("长句多档逐词分段", "默认开启（最多 16 音节、4 档前缀词）：选前半段上屏，剩余编码自动保留继续选"),
-        ("彩绘 Emoji 词包", "pliers dict install cn-emoji（支持全拼/双拼/英文关键词直接出彩绘 Emoji）"),
-        ("隐私模式 & 清理", "pliers config set engine.learn false；或 pliers user stats / prune / clear"),
-        ("交互词库与配置", "pliers dict（交互勾选下载/启停词包）· pliers config（全配置面板）"),
+        (
+            "离线简繁切换",
+            "pliers config set engine.traditional true（或托盘右键勾选「繁体输出」，与简体共享词频）",
+        ),
+        (
+            "中英文自动加空格",
+            "pliers config set engine.auto_space true（盘古之白，默认关闭，也可在托盘切换）",
+        ),
+        (
+            "首字母大写自动英文",
+            "pliers config set engine.capital_english true（中文模式下直接敲 Hello/NixOS，默认关）",
+        ),
+        (
+            "长句多档逐词分段",
+            "默认开启（最多 16 音节、4 档前缀词）：选前半段上屏，剩余编码自动保留继续选",
+        ),
+        (
+            "彩绘 Emoji 词包",
+            "pliers dict install cn-emoji（支持全拼/双拼/英文关键词直接出彩绘 Emoji）",
+        ),
+        (
+            "隐私模式 & 清理",
+            "pliers config set engine.learn false；或 pliers user stats / prune / clear",
+        ),
+        (
+            "交互词库与配置",
+            "pliers dict（交互勾选下载/启停词包）· pliers config（全配置面板）",
+        ),
     ] {
         out.push_str(&kv(k, v));
     }

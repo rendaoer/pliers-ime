@@ -155,7 +155,10 @@ fn collect() -> Report {
                 Level::Fail,
                 "候选框皮肤",
                 format!("加载失败：{e}"),
-                Some(format!("切换内置皮肤：{}", ui::command("pliers skin use dark"))),
+                Some(format!(
+                    "切换内置皮肤：{}",
+                    ui::command("pliers skin use dark")
+                )),
             ),
         }
     }
@@ -168,7 +171,11 @@ fn collect() -> Report {
                     push(
                         Level::Ok,
                         "自定义方案",
-                        format!("{}（独立码表，{}）", file.effective_label(name), path.display()),
+                        format!(
+                            "{}（独立码表，{}）",
+                            file.effective_label(name),
+                            path.display()
+                        ),
                         None,
                     );
                     true
@@ -529,7 +536,6 @@ fn scheme_label(config: &Config) -> &'static str {
 }
 
 fn tool_exists(name: &str) -> bool {
-    std::env::var_os("PATH").is_some_and(|paths| {
-        std::env::split_paths(&paths).any(|dir| dir.join(name).is_file())
-    })
+    std::env::var_os("PATH")
+        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }

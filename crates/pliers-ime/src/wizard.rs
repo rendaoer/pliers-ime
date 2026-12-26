@@ -27,16 +27,39 @@ pub fn choose(title: &str, options: &[(&str, &str)], start: usize) -> Result<Opt
 
 /// 多选勾选器：`options` 是 `(值, 说明, 默认勾选)`；
 /// `↑↓/jk` 移动、`空格` 勾选/取消、`a` 全选/全不选、`Enter` 确认、`Esc/q/Ctrl+C` 取消返回 None
-pub fn choose_many(
+pub fn choose_many(title: &str, options: &[(&str, &str, bool)]) -> Result<Option<Vec<usize>>> {
+    Ok(match choose_many_ex(title, options, &[], 0)? {
+        ManyOutcome::Done(v) => Some(v),
+        _ => None,
+    })
+}
+
+/// `choose_many_ex` 的结果
+pub enum ManyOutcome {
+    /// Enter 确认，返回勾选的下标
+    Done(Vec<usize>),
+    /// 按下了动作快捷键：小写作用于光标项（`all=false`），大写作用于全部（`all=true`）
+    Action {
+        key: char,
+        all: bool,
+        cursor: usize,
+    },
+    Cancel,
+}
+
+/// 带动作快捷键的多选勾选器；`actions` 是 `(小写键, 说明)`，说明会显示在底部提示里
+pub fn choose_many_ex(
     title: &str,
     options: &[(&str, &str, bool)],
-) -> Result<Option<Vec<usize>>> {
+    actions: &[(char, &str)],
+    start: usize,
+) -> Result<ManyOutcome> {
     use std::io::Write;
     if options.is_empty() {
-        return Ok(Some(Vec::new()));
+        return Ok(ManyOutcome::Done(Vec::new()));
     }
     let mut checked: Vec<bool> = options.iter().map(|(_, _, on)| *on).collect();
-    let mut cursor: usize = 0;
+    let mut cursor: usize = start.min(options.len() - 1);
     let _raw = RawMode::enable()?;
     let mut out = io::stdout();
     let mut rendered_lines = 0usize;
@@ -75,9 +98,29 @@ pub fn choose_many(
             lines.push(format!("{arrow} {box_mark} {label} {detail}"));
         }
         lines.push(crate::ui::style(
-            "  ↑↓/jk 移动 · 空格 勾选 · a 全选/取消 · Enter 确认 · q 取消",
+            if actions.is_empty() {
+                "  ↑↓/jk 移动 · 空格 勾选 · a 全选/取消 · Enter 确认 · q 取消"
+            } else {
+                "  ↑↓/jk 移动 · Enter/q/Esc 退出"
+            },
             "2",
         ));
+        if !actions.is_empty() {
+            let keys: Vec<String> = actions
+                .iter()
+                .map(|(k, d)| {
+                    if *k == ' ' {
+                        format!("空格 {d}")
+                    } else {
+                        format!("{k} {d}")
+                    }
+                })
+                .collect();
+            lines.push(crate::ui::style(
+                &format!("  {}（大写=全部）", keys.join(" · ")),
+                "2",
+            ));
+        }
         for line in &lines {
             write!(out, "{line}\r\n")?;
         }
@@ -103,10 +146,10 @@ pub fn choose_many(
             pick::Key::Down | pick::Key::Char('j') => {
                 cursor = (cursor + 1) % options.len();
             }
-            pick::Key::Char(' ') => {
+            pick::Key::Char(' ') if !actions.iter().any(|(k, _)| *k == ' ') => {
                 checked[cursor] = !checked[cursor];
             }
-            pick::Key::Char('a') | pick::Key::Char('A') => {
+            pick::Key::Char('a') => {
                 let all_on = checked.iter().all(|&on| on);
                 checked.fill(!all_on);
             }
@@ -117,11 +160,19 @@ pub fn choose_many(
                     .enumerate()
                     .filter_map(|(i, &on)| on.then_some(i))
                     .collect();
-                return Ok(Some(picked));
+                return Ok(ManyOutcome::Done(picked));
             }
             pick::Key::Escape | pick::Key::Char('q') | pick::Key::Ctrl('c') => {
                 clear(&mut out, rendered_lines)?;
-                return Ok(None);
+                return Ok(ManyOutcome::Cancel);
+            }
+            pick::Key::Char(c) if actions.iter().any(|(k, _)| *k == c.to_ascii_lowercase()) => {
+                clear(&mut out, rendered_lines)?;
+                return Ok(ManyOutcome::Action {
+                    key: c.to_ascii_lowercase(),
+                    all: c.is_ascii_uppercase(),
+                    cursor,
+                });
             }
             _ => continue,
         }

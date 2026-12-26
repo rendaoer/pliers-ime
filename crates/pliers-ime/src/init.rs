@@ -163,9 +163,12 @@ fn run_wizard() -> Result<()> {
             ),
             ("none", "暂不下载中文主词库（稍后运行 `pliers dict` 安装）"),
         ];
-        let base_idx =
-            wizard::choose("选择中文主词库（大而全默认万象，之后随时可用 `pliers dict` 切换）：", &base_choices, 0)?
-                .ok_or_else(wizard::cancelled)?;
+        let base_idx = wizard::choose(
+            "选择中文主词库（大而全默认万象，之后随时可用 `pliers dict` 切换）：",
+            &base_choices,
+            0,
+        )?
+        .ok_or_else(wizard::cancelled)?;
         let base_id = base_choices[base_idx].0;
 
         let mut cn_selected: Vec<&str> = Vec::new();
@@ -185,15 +188,22 @@ fn run_wizard() -> Result<()> {
                     } else {
                         s.default_selected
                     };
-                    (s.id, format!("{} — {}（{}）", s.title, s.desc, s.size_hint), on)
+                    (
+                        s.id,
+                        format!("{} — {}（{}）", s.title, s.desc, s.size_hint),
+                        on,
+                    )
                 })
                 .collect();
             let addon_ref: Vec<(&str, &str, bool)> = addon_options
                 .iter()
                 .map(|(id, note, on)| (*id, note.as_str(), *on))
                 .collect();
-            let picked = wizard::choose_many("选择要叠加的中文扩展词包（空格勾选，回车确认）：", &addon_ref)?
-                .ok_or_else(wizard::cancelled)?;
+            let picked = wizard::choose_many(
+                "选择要叠加的中文扩展词包（空格勾选，回车确认）：",
+                &addon_ref,
+            )?
+            .ok_or_else(wizard::cancelled)?;
             for i in picked {
                 cn_selected.push(addon_options[i].0);
             }
@@ -219,8 +229,11 @@ fn run_wizard() -> Result<()> {
             .iter()
             .map(|(id, note, on)| (*id, note.as_str(), *on))
             .collect();
-        let en_picked = wizard::choose_many("选择要下载的英文词库（默认全选，空格勾选，回车确认）：", &en_ref)?
-            .ok_or_else(wizard::cancelled)?;
+        let en_picked = wizard::choose_many(
+            "选择要下载的英文词库（默认全选，空格勾选，回车确认）：",
+            &en_ref,
+        )?
+        .ok_or_else(wizard::cancelled)?;
 
         let cfg = pliers_engine::Config::load().unwrap_or_default();
         let mut enabled_cn = Vec::new();

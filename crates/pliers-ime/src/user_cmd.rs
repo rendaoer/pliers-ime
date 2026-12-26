@@ -136,7 +136,11 @@ fn clear(args: &[String]) -> Result<()> {
             )
             .into());
         }
-        print!("确认清理 {} 中的「{}」数据并擦除磁盘页？[y/N] ", path.display(), scope_label(scope));
+        print!(
+            "确认清理 {} 中的「{}」数据并擦除磁盘页？[y/N] ",
+            path.display(),
+            scope_label(scope)
+        );
         io::stdout().flush()?;
         let mut line = String::new();
         io::stdin().read_line(&mut line)?;

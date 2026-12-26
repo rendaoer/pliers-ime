@@ -304,7 +304,13 @@ pub fn fields_from_config(config: &Config) -> Fields {
         }
         pliers_engine::SchemeConfig::DoublePinyin {
             layout, sentence, ..
-        } => ("double-pinyin", layout.as_str(), "", *sentence, String::new()),
+        } => (
+            "double-pinyin",
+            layout.as_str(),
+            "",
+            *sentence,
+            String::new(),
+        ),
         pliers_engine::SchemeConfig::Wubi { name, .. } => {
             ("wubi", "", name.as_str(), false, String::new())
         }
@@ -356,10 +362,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("learn={}", config.engine.learn),
         format!("popup_theme={}", config.popup.theme),
         format!("popup_layout={}", resolved_skin.layout.as_str()),
-        format!(
-            "popup_font={}",
-            resolved_skin.font.as_deref().unwrap_or("")
-        ),
+        format!("popup_font={}", resolved_skin.font.as_deref().unwrap_or("")),
         format!("popup_font_size={}", resolved_skin.font_size),
         format!("popup_show_preedit={}", resolved_skin.show_preedit),
         format!("tray_menu={}", config.tray.menu),
@@ -397,7 +400,11 @@ mod tests {
         let lines = status_lines(&fields);
         assert_eq!(lines.len(), 11, "一项一行：{lines:?}");
         assert!(lines[0].contains("双拼（小鹤）"), "{:?}", lines[0]);
-        assert!(lines[1].contains("/home/dao/.local/share"), "{:?}", lines[1]);
+        assert!(
+            lines[1].contains("/home/dao/.local/share"),
+            "{:?}",
+            lines[1]
+        );
         assert!(lines[2].contains("996446"), "{:?}", lines[2]);
         assert!(lines[3].contains("一页 9 个，池子 90 个"), "{:?}", lines[3]);
         assert!(lines[4].contains("user.db"), "{:?}", lines[4]);

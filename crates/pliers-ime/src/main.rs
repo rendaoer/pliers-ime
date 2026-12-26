@@ -63,7 +63,15 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     match args.first().map(String::as_str) {
         None => start_ime(&[]),
         Some("run") => start_ime(&args[1..]),
-        Some(first) if first == "--debug" || first == "-d" || first == "--no-tray" || first == "--scale" || first.starts_with("--scale=") || first == "--font" || first.starts_with("--font=") => {
+        Some(first)
+            if first == "--debug"
+                || first == "-d"
+                || first == "--no-tray"
+                || first == "--scale"
+                || first.starts_with("--scale=")
+                || first == "--font"
+                || first.starts_with("--font=") =>
+        {
             start_ime(&args)
         }
         Some("--help" | "-h" | "help") => {
@@ -82,7 +90,11 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         // 兼容老写法，不破坏已有脚本与 CI
         Some("--init") => init::legacy_init(&args[1..]),
         Some("--init-config") => {
-            let parsed = Parsed::parse(&args[1..], &[FlagSpec::switch("force", Some('f'))], "config init")?;
+            let parsed = Parsed::parse(
+                &args[1..],
+                &[FlagSpec::switch("force", Some('f'))],
+                "config init",
+            )?;
             if parsed.help {
                 print!("{}", help::subcommand("config"));
                 return Ok(());
@@ -113,7 +125,10 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             let guess = ui::suggest(trimmed, help::VERBS, 2)
                 .map(|v| format!("，你是不是想输 `pliers {v}`"))
                 .unwrap_or_default();
-            Err(format!("不认识的命令或参数 {other:?}{guess}（运行 `pliers --help` 查看用法）").into())
+            Err(
+                format!("不认识的命令或参数 {other:?}{guess}（运行 `pliers --help` 查看用法）")
+                    .into(),
+            )
         }
     }
 }

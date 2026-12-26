@@ -94,11 +94,7 @@ pub fn init_with(
             pliers_engine::config::write_setting(&config, "dict.packs", &enabled_cn.join(","))?;
         }
         if !enabled_en.is_empty() {
-            pliers_engine::config::write_setting(
-                &config,
-                "english.packs",
-                &enabled_en.join(","),
-            )?;
+            pliers_engine::config::write_setting(&config, "english.packs", &enabled_en.join(","))?;
         }
     }
     println!();

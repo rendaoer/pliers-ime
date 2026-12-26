@@ -49,7 +49,7 @@ pub fn command(args: &[String]) -> Result<()> {
         }
         None => {
             if wizard::interactive() {
-                interactive_menu()
+                manage_cmd(&[])
             } else {
                 list(&[])
             }
@@ -91,44 +91,6 @@ pub fn command(args: &[String]) -> Result<()> {
     }
 }
 
-/// 终端直接运行 `pliers dict` 时的交互式管理菜单
-fn interactive_menu() -> Result<()> {
-    let mut focus = 0usize;
-    loop {
-        let options = [
-            ("勾选词包（下载 + 开启 / 关闭）", "一屏勾选全部中英文词包，未安装的自动下载"),
-            ("查看词库与词包状态", "列出基础词库及全部官方/自定义词包详情"),
-            ("仅下载 / 安装词包", "多选下载或覆盖安装官方分类词包"),
-            ("仅开启已安装词包", "从已停用的本地词包中勾选开启"),
-            ("仅关闭已启用词包", "停用已启用的词包（保留本地文件）"),
-            ("更新已安装官方词包", "重新拉取本地已安装的官方词包"),
-            ("删除本地词包", "多选删除本地词包文件并移出启用列表"),
-            ("退出", ""),
-        ];
-        let Some(choice) = wizard::choose("词库与分类词包管理（↑↓ 选择，Enter 执行，q 退出）", &options, focus)? else {
-            return Ok(());
-        };
-        focus = choice;
-        let step_result = match choice {
-            0 => manage_cmd(&[]),
-            1 => list(&[]),
-            2 => install_cmd(&[]),
-            3 => toggle_enabled(&[], true),
-            4 => toggle_enabled(&[], false),
-            5 => update_cmd(&[]),
-            6 => remove_cmd(&[]),
-            _ => return Ok(()),
-        };
-        if let Err(err) = step_result {
-            let msg = err.to_string();
-            if msg != "已取消（什么都没改）" {
-                eprintln!("{} {msg}", ui::bad("✗"));
-            }
-        }
-        println!();
-    }
-}
-
 fn role_tag(row: &PackRow) -> &'static str {
     match row.kind {
         PackKind::English => "[英文]",
@@ -157,145 +119,124 @@ fn manage_cmd(args: &[String]) -> Result<()> {
     }
     parsed.ensure_max_positional(0, "dict manage")?;
     if !wizard::interactive() {
-        return Err("`pliers dict manage` 需要在交互终端里运行（脚本请使用 `install / enable / disable`）".into());
-    }
-
-    let mut config = Config::load()?;
-    let rows = collect_rows(&config);
-    let labels: Vec<String> = rows
-        .iter()
-        .map(|row| {
-            let state = if row.enabled {
-                "● 已启用"
-            } else if row.installed {
-                "○ 已停用"
-            } else {
-                "· 未安装"
-            };
-            let extra = if row.installed {
-                format!("{} 词", row.entries)
-            } else {
-                find_spec(&row.id)
-                    .map(|s| s.size_hint.to_string())
-                    .unwrap_or_default()
-            };
-            if extra.is_empty() {
-                format!("{} {state} · {}", role_tag(row), row.title)
-            } else {
-                format!("{} {state} · {}（{extra}）", role_tag(row), row.title)
-            }
-        })
-        .collect();
-    let options: Vec<(&str, &str, bool)> = rows
-        .iter()
-        .zip(labels.iter())
-        .map(|(row, detail)| (row.id.as_str(), detail.as_str(), row.enabled))
-        .collect();
-
-    let Some(picked) = wizard::choose_many(
-        "勾选要启用的词包（未安装的将自动下载；中文建议只留 1 个 [主词库] + 按需 [扩展]）：",
-        &options,
-    )?
-    else {
-        return Err(wizard::cancelled());
-    };
-
-    let picked_set: std::collections::HashSet<usize> = picked.iter().copied().collect();
-    let offline = parsed.has("offline");
-    let mirror = parsed.value("mirror");
-
-    let mut newly_installed = Vec::new();
-    let mut failed_installs = Vec::new();
-    for &idx in &picked {
-        let row = &rows[idx];
-        if row.installed {
-            continue;
-        }
-        let Some(spec) = find_spec(&row.id) else {
-            continue;
-        };
-        match install_pack_spec(&config, spec, false, offline, None, mirror) {
-            Ok(()) => newly_installed.push(row.id.clone()),
-            Err(err) => {
-                eprintln!("{} {} 安装失败：{err}", ui::bad("✗"), row.id);
-                failed_installs.push(row.id.clone());
-            }
-        }
-    }
-
-    let mut next_cn = Vec::new();
-    let mut next_en = Vec::new();
-    let mut enabled_diff = Vec::new();
-    let mut disabled_diff = Vec::new();
-
-    for (idx, row) in rows.iter().enumerate() {
-        let now_installed = row.installed || newly_installed.iter().any(|id| id == &row.id);
-        let want_on = picked_set.contains(&idx) && now_installed;
-        if want_on {
-            match row.kind {
-                PackKind::Pinyin => next_cn.push(row.id.clone()),
-                PackKind::English => next_en.push(row.id.clone()),
-            }
-            if !row.enabled && !newly_installed.iter().any(|id| id == &row.id) {
-                enabled_diff.push(row.id.clone());
-            }
-        } else if row.enabled {
-            disabled_diff.push(row.id.clone());
-        }
-    }
-
-    let base_cn: Vec<&str> = next_cn
-        .iter()
-        .filter(|id| find_spec(id).is_some_and(|s| s.is_base))
-        .map(String::as_str)
-        .collect();
-    if base_cn.len() > 1 {
-        println!(
-            "{} 提示：同时启用了多个独立中文主词库 [{}]，可能混合两套词频风格；建议只保留 1 个 [主词库] + 扩展词包",
-            ui::warn("!"),
-            base_cn.join(", ")
+        return Err(
+            "`pliers dict manage` 需要在交互终端里运行（脚本请使用 `install / enable / disable`）"
+                .into(),
         );
     }
 
-    if newly_installed.is_empty() && enabled_diff.is_empty() && disabled_diff.is_empty() {
-        if failed_installs.is_empty() {
-            println!("词包状态没有变化。");
+    let mut start = 0usize;
+    loop {
+        let cfg = Config::load()?;
+        let rows = collect_rows(&cfg);
+        let labels: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                let state = if row.enabled {
+                    "● 已启用"
+                } else if row.installed {
+                    "○ 已停用"
+                } else {
+                    "· 未安装"
+                };
+                let extra = if row.installed {
+                    format!("{} 词", row.entries)
+                } else {
+                    find_spec(&row.id)
+                        .map(|s| s.size_hint.to_string())
+                        .unwrap_or_default()
+                };
+                if extra.is_empty() {
+                    format!("{} {state} · {}", role_tag(row), row.title)
+                } else {
+                    format!("{} {state} · {}（{extra}）", role_tag(row), row.title)
+                }
+            })
+            .collect();
+        let options: Vec<(&str, &str, bool)> = rows
+            .iter()
+            .zip(labels.iter())
+            .map(|(row, detail)| (row.id.as_str(), detail.as_str(), row.enabled))
+            .collect();
+
+        match wizard::choose_many_ex(
+            "词库管理（中文建议只留 1 个 [主词库] + 按需 [扩展]）：",
+            &options,
+            &[
+                (' ', "启用/停用"),
+                ('i', "下载"),
+                ('u', "更新"),
+                ('d', "删除"),
+            ],
+            start,
+        )? {
+            wizard::ManyOutcome::Done(_) | wizard::ManyOutcome::Cancel => return Ok(()),
+            wizard::ManyOutcome::Action {
+                key, all, cursor, ..
+            } => {
+                start = cursor;
+                let applicable = |r: &PackRow| match key {
+                    'i' => !r.installed && find_spec(&r.id).is_some(),
+                    ' ' => true,
+                    'u' => r.installed && find_spec(&r.id).is_some(),
+                    _ => r.installed,
+                };
+                let ids: Vec<String> = if all {
+                    rows.iter()
+                        .filter(|r| applicable(r))
+                        .map(|r| r.id.clone())
+                        .collect()
+                } else {
+                    rows.get(cursor)
+                        .filter(|r| applicable(r))
+                        .map(|r| vec![r.id.clone()])
+                        .unwrap_or_default()
+                };
+                if ids.is_empty() {
+                    println!(
+                        "{} 没有可{}的词包",
+                        ui::warn("!"),
+                        match key {
+                            'i' => "下载",
+                            ' ' => "切换",
+                            'u' => "更新",
+                            _ => "删除",
+                        }
+                    );
+                    continue;
+                }
+                let mut cmd_args = ids.clone();
+                if matches!(key, 'i' | ' ' | 'u') {
+                    if let Some(m) = parsed.value("mirror") {
+                        cmd_args.push("--mirror".into());
+                        cmd_args.push(m.to_string());
+                    }
+                    if parsed.has("offline") && key != 'u' {
+                        cmd_args.push("--offline".into());
+                    }
+                }
+                let result = match key {
+                    'i' => install_cmd(&cmd_args),
+                    ' ' => {
+                        let row = &rows[cursor];
+                        if !row.installed {
+                            install_cmd(&cmd_args)
+                        } else {
+                            toggle_enabled(&cmd_args, !row.enabled)
+                        }
+                    }
+                    'u' => update_cmd(&cmd_args),
+                    _ => remove_cmd(&cmd_args),
+                };
+                if let Err(err) = result {
+                    let msg = err.to_string();
+                    if msg != "已取消（什么都没改）" {
+                        eprintln!("{} {msg}", ui::bad("✗"));
+                    }
+                }
+            }
         }
-        return Ok(());
     }
-
-    let prev_cn: Vec<String> = rows
-        .iter()
-        .filter(|r| r.kind == PackKind::Pinyin && r.enabled)
-        .map(|r| r.id.clone())
-        .collect();
-    let prev_en: Vec<String> = rows
-        .iter()
-        .filter(|r| r.kind == PackKind::English && r.enabled)
-        .map(|r| r.id.clone())
-        .collect();
-
-    let mut synced_via_set = false;
-    if next_cn != prev_cn {
-        synced_via_set |= persist_enabled_exact(&mut config, PackKind::Pinyin, &next_cn)?;
-    }
-    if next_en != prev_en {
-        synced_via_set |= persist_enabled_exact(&mut config, PackKind::English, &next_en)?;
-    }
-    if !synced_via_set {
-        reload_running_if_any();
-    }
-
-    if !newly_installed.is_empty() {
-        println!("{} 新安装并启用：{}", ui::good("✓"), newly_installed.join(", "));
-    }
-    if !enabled_diff.is_empty() {
-        println!("{} 已开启：{}", ui::good("✓"), enabled_diff.join(", "));
-    }
-    if !disabled_diff.is_empty() {
-        println!("{} 已关闭：{}", ui::warn("○"), disabled_diff.join(", "));
-    }
-    Ok(())
 }
 
 struct PackRow {
@@ -407,11 +348,23 @@ fn list(args: &[String]) -> Result<()> {
         println!(
             "{}",
             ui::json_object(&[
-                ("packs_dir", ui::json_str(&config.packs_dir().display().to_string())),
-                ("pinyin_db", ui::json_str(&config.dict_path().display().to_string())),
+                (
+                    "packs_dir",
+                    ui::json_str(&config.packs_dir().display().to_string())
+                ),
+                (
+                    "pinyin_db",
+                    ui::json_str(&config.dict_path().display().to_string())
+                ),
                 ("pinyin_db_exists", config.dict_path().is_file().to_string()),
-                ("english_db", ui::json_str(&config.english_path().display().to_string())),
-                ("english_db_exists", config.english_path().is_file().to_string()),
+                (
+                    "english_db",
+                    ui::json_str(&config.english_path().display().to_string())
+                ),
+                (
+                    "english_db_exists",
+                    config.english_path().is_file().to_string()
+                ),
                 ("packs", format!("[{}]", items.join(", "))),
             ])
         );
@@ -420,9 +373,21 @@ fn list(args: &[String]) -> Result<()> {
 
     println!("{}", ui::heading("基础词库文件"));
     for (label, path, desc) in [
-        ("pinyin.db", config.dict_path(), "全量拼音整库（可选，与分类词包互补）"),
-        ("english.db", config.english_path(), "通用英语词表（约 2.5 万高频词）"),
-        ("wubi.db", config.wubi_path(), "五笔/码表库（需 pliers build wubi 自建）"),
+        (
+            "pinyin.db",
+            config.dict_path(),
+            "全量拼音整库（可选，与分类词包互补）",
+        ),
+        (
+            "english.db",
+            config.english_path(),
+            "通用英语词表（约 2.5 万高频词）",
+        ),
+        (
+            "wubi.db",
+            config.wubi_path(),
+            "五笔/码表库（需 pliers build wubi 自建）",
+        ),
     ] {
         let state = if path.is_file() {
             format!(
@@ -479,7 +444,9 @@ fn list(args: &[String]) -> Result<()> {
     println!();
     println!(
         "{}",
-        ui::dim("常用：pliers dict install <包名> | enable/disable <包名> | remove <包名> | import <文件> --kind pinyin|english")
+        ui::dim(
+            "常用：pliers dict install <包名> | enable/disable <包名> | remove <包名> | import <文件> --kind pinyin|english"
+        )
     );
     Ok(())
 }
@@ -594,14 +561,18 @@ fn install_cmd(args: &[String]) -> Result<()> {
                 (s.id, detail.as_str(), default_on)
             })
             .collect();
-        let Some(indices) = wizard::choose_many("选择要下载 / 安装的分类词包：", &options)? else {
+        let Some(indices) = wizard::choose_many("选择要下载 / 安装的分类词包：", &options)?
+        else {
             return Err(wizard::cancelled());
         };
         if indices.is_empty() {
             println!("没有勾选任何词包。");
             return Ok(());
         }
-        indices.into_iter().map(|i| CATALOG[i].id.to_string()).collect()
+        indices
+            .into_iter()
+            .map(|i| CATALOG[i].id.to_string())
+            .collect()
     } else {
         expand_install_targets(&parsed.positional)?
     };
@@ -637,10 +608,7 @@ fn install_cmd(args: &[String]) -> Result<()> {
     if !synced_via_set {
         reload_running_if_any();
     }
-    println!(
-        "\n{} 完成（若输入法正在运行已自动热重载）",
-        ui::good("✓")
-    );
+    println!("\n{} 完成（若输入法正在运行已自动热重载）", ui::good("✓"));
     Ok(())
 }
 
@@ -668,7 +636,11 @@ fn install_en_common(
     if offline {
         let dest = english::path();
         if dest.exists() && !force {
-            println!("{} en-common（{}）已存在，跳过", ui::dim("·"), dest.display());
+            println!(
+                "{} en-common（{}）已存在，跳过",
+                ui::dim("·"),
+                dest.display()
+            );
             return Ok(());
         }
         let words = pliers_engine::english::parse_list(pliers_engine::english::BUILTIN);
@@ -912,15 +884,18 @@ fn find_installed_kind(packs_dir: &Path, id: &str) -> Result<PackKind> {
         (true, false) => Ok(PackKind::Pinyin),
         (false, true) => Ok(PackKind::English),
         (true, true) => Err(format!("中文与英文目录都存在同名词包 {id:?}").into()),
-        (false, false) => Err(format!(
-            "本地找不到词包 {id:?}（运行 `pliers dict list` 查看已有词包）"
-        )
-        .into()),
+        (false, false) => {
+            Err(format!("本地找不到词包 {id:?}（运行 `pliers dict list` 查看已有词包）").into())
+        }
     }
 }
 
 fn toggle_enabled(args: &[String], enable: bool) -> Result<()> {
-    let verb = if enable { "dict enable" } else { "dict disable" };
+    let verb = if enable {
+        "dict enable"
+    } else {
+        "dict disable"
+    };
     let parsed = Parsed::parse(args, &[], verb)?;
     if parsed.help {
         print!("{}", help::subcommand("dict"));
@@ -935,10 +910,7 @@ fn toggle_enabled(args: &[String], enable: bool) -> Result<()> {
             .filter(|r| r.installed && r.enabled != enable)
             .collect();
         if pool.is_empty() {
-            println!(
-                "没有可{}的本地词包。",
-                if enable { "开启" } else { "关闭" }
-            );
+            println!("没有可{}的本地词包。", if enable { "开启" } else { "关闭" });
             return Ok(());
         }
         let details: Vec<String> = pool
@@ -1040,7 +1012,8 @@ fn remove_cmd(args: &[String]) -> Result<()> {
             .zip(details.iter())
             .map(|(r, detail)| (r.id.as_str(), detail.as_str(), false))
             .collect();
-        let Some(indices) = wizard::choose_many("勾选要删除的本地词包：", &options)? else {
+        let Some(indices) = wizard::choose_many("勾选要删除的本地词包：", &options)?
+        else {
             return Err(wizard::cancelled());
         };
         if indices.is_empty() {
@@ -1072,7 +1045,8 @@ fn remove_cmd(args: &[String]) -> Result<()> {
         }
         let names: Vec<&str> = to_remove.iter().map(|(id, _, _)| id.as_str()).collect();
         if wizard::interactive() {
-            if !wizard::confirm(&format!("确认删除本地词包 [{}]？", names.join(", ")), false)? {
+            if !wizard::confirm(&format!("确认删除本地词包 [{}]？", names.join(", ")), false)?
+            {
                 println!("已取消。");
                 return Ok(());
             }
@@ -1157,7 +1131,11 @@ fn import_cmd(args: &[String]) -> Result<()> {
     let packs_dir = config.packs_dir();
     let target = pack_path(&packs_dir, kind, &id);
     if target.is_file() && !parsed.has("force") {
-        return Err(format!("词包 {id:?} 已存在（{}），想覆盖请加 `--force`", target.display()).into());
+        return Err(format!(
+            "词包 {id:?} 已存在（{}），想覆盖请加 `--force`",
+            target.display()
+        )
+        .into());
     }
 
     let (dest, count) = match kind {
@@ -1197,17 +1175,16 @@ fn update_cmd(args: &[String]) -> Result<()> {
     }
     let config = Config::load()?;
     let packs_dir = config.packs_dir();
-    let targets: Vec<String> = if parsed.positional.is_empty()
-        || parsed.positional.iter().any(|s| s == "all")
-    {
-        CATALOG
-            .iter()
-            .filter(|spec| pack_path(&packs_dir, spec.kind, spec.id).is_file())
-            .map(|spec| spec.id.to_string())
-            .collect()
-    } else {
-        expand_install_targets(&parsed.positional)?
-    };
+    let targets: Vec<String> =
+        if parsed.positional.is_empty() || parsed.positional.iter().any(|s| s == "all") {
+            CATALOG
+                .iter()
+                .filter(|spec| pack_path(&packs_dir, spec.kind, spec.id).is_file())
+                .map(|spec| spec.id.to_string())
+                .collect()
+        } else {
+            expand_install_targets(&parsed.positional)?
+        };
     if targets.is_empty() {
         println!("本地尚未安装任何官方分类词包（运行 `pliers dict install cn-base en-os` 安装）");
         return Ok(());
@@ -1322,10 +1299,7 @@ fn write_pack_list_setting(config: &mut Config, kind: PackKind, list: Vec<String
         } else {
             match client::ask(&format!("set {key} {csv}")) {
                 Ok(client::Reply::Done(_)) => {
-                    println!(
-                        "{} 已实时热重载词库（无需重启输入法）",
-                        ui::good("✓")
-                    );
+                    println!("{} 已实时热重载词库（无需重启输入法）", ui::good("✓"));
                     true
                 }
                 Ok(client::Reply::Failed(err)) => {
@@ -1359,13 +1333,19 @@ fn write_pack_list_setting(config: &mut Config, kind: PackKind, list: Vec<String
 fn reload_running_if_any() {
     match client::ask("reload") {
         Ok(client::Reply::Done(_)) => {
-            println!("{} 已通知运行中的输入法热重载词库（立即生效）", ui::good("✓"));
+            println!(
+                "{} 已通知运行中的输入法热重载词库（立即生效）",
+                ui::good("✓")
+            );
         }
         Ok(client::Reply::Failed(err)) => {
             println!("{} 自动热重载失败：{err}", ui::warn("!"));
         }
         Err(_) => {
-            println!("{}", ui::dim("（当前未检测到运行中的输入法，下次启动生效）"));
+            println!(
+                "{}",
+                ui::dim("（当前未检测到运行中的输入法，下次启动生效）")
+            );
         }
     }
 }

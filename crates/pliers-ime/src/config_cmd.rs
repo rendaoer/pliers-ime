@@ -318,9 +318,9 @@ pub fn pick_editor() -> String {
             return val;
         }
     }
-    if std::env::var_os("PATH").is_some_and(|p| {
-        std::env::split_paths(&p).any(|dir| dir.join("hx").is_file())
-    }) {
+    if std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|dir| dir.join("hx").is_file()))
+    {
         return "hx".to_string();
     }
     "vi".to_string()
@@ -494,11 +494,7 @@ pub fn interactive(target: Target) -> Result<()> {
 fn fancy(target: Target) -> Result<()> {
     let _raw = RawMode::enable()?;
     let mut fields = load_fields(target)?;
-    println!(
-        "{}  {}",
-        ui::heading("交互式设置"),
-        ui::dim(target.label())
-    );
+    println!("{}  {}", ui::heading("交互式设置"), ui::dim(target.label()));
     println!("  {}\n", ui::dim(client::status_summary(&fields)));
 
     let mut last = 0usize;
@@ -626,13 +622,7 @@ fn print_items(fields: &Fields) {
 }
 
 /// 交互模式里应用修改。`compact = true` 时（fancy 模式）只打印一行紧凑反馈，避免 11 行刷屏
-fn apply(
-    target: Target,
-    key: &str,
-    value: &str,
-    fields: &mut Fields,
-    compact: bool,
-) -> Result<()> {
+fn apply(target: Target, key: &str, value: &str, fields: &mut Fields, compact: bool) -> Result<()> {
     match target {
         Target::Runtime => {
             if key == "reload" {
@@ -640,7 +630,11 @@ fn apply(
                     Reply::Done(payload) => {
                         *fields = Fields::parse(&payload);
                         if compact {
-                            println!("  {} 已重载：{}", ui::good("✓"), client::status_summary(fields));
+                            println!(
+                                "  {} 已重载：{}",
+                                ui::good("✓"),
+                                client::status_summary(fields)
+                            );
                         } else {
                             println!();
                             client::print_status(fields);

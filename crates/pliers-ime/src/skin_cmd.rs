@@ -97,9 +97,9 @@ fn list_cmd(args: &[String]) -> Result<()> {
                     ("description", ui::json_str(&e.description)),
                     (
                         "path",
-                        e.path
-                            .as_ref()
-                            .map_or("null".to_string(), |p| ui::json_str(&p.display().to_string())),
+                        e.path.as_ref().map_or("null".to_string(), |p| {
+                            ui::json_str(&p.display().to_string())
+                        }),
                     ),
                 ])
             })
@@ -169,7 +169,10 @@ fn apply_skin(name: &str, temp: bool) -> Result<()> {
     }
     if temp {
         let req = format!("set popup.theme {name}");
-        return client::remote(&req, "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件");
+        return client::remote(
+            &req,
+            "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件",
+        );
     }
     let path = pliers_engine::config::config_path();
     if pliers_engine::config::config_is_read_only(&path) {

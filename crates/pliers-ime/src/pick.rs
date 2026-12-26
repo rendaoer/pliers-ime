@@ -706,11 +706,7 @@ pub fn input_line(title: &str, default: &str) -> io::Result<Option<String>> {
     loop {
         let text = editor.text();
         let col = prompt_width + editor.cursor_width() + 1; // ANSI 列号从 1 开始
-        write!(
-            out,
-            "\r\x1b[2K{} {text}\x1b[{col}G",
-            ui::style("❯", "1;36")
-        )?;
+        write!(out, "\r\x1b[2K{} {text}\x1b[{col}G", ui::style("❯", "1;36"))?;
         out.flush()?;
         match read_key()? {
             Key::Enter => {

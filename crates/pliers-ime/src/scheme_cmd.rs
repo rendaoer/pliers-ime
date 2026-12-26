@@ -252,7 +252,10 @@ fn apply_scheme(name: &str, temp: bool) -> Result<()> {
     if temp {
         for (key, val) in &updates {
             let req = format!("set {key} {val}");
-            client::remote(&req, "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件")?;
+            client::remote(
+                &req,
+                "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件",
+            )?;
         }
         return Ok(());
     }

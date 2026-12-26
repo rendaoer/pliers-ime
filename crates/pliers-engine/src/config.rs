@@ -338,6 +338,9 @@ pub struct EngineConfig {
     /// 内联快捷计算器与中文金额大写：非组词态输入 `=` 进入表达式求值模式
     #[serde(default = "default_true")]
     pub calculator: bool,
+    /// 快捷特殊符号面板：非组词态输入 `/` 触发箭头/数学/序号/希腊字母等常用符号
+    #[serde(default = "default_true")]
+    pub quick_symbol: bool,
 }
 
 impl Default for EngineConfig {
@@ -354,6 +357,7 @@ impl Default for EngineConfig {
             snippets: String::new(),
             auto_space: false,
             calculator: true,
+            quick_symbol: true,
         }
     }
 }
@@ -728,6 +732,7 @@ impl Config {
             snippets: Snippets::load(Some(&self.snippets_path()), &self.snippets),
             auto_space: self.engine.auto_space,
             calculator: self.engine.calculator,
+            quick_symbol: self.engine.quick_symbol,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
@@ -1113,6 +1118,9 @@ impl Config {
             "engine.calculator" => {
                 self.engine.calculator = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
+            "engine.quick_symbol" => {
+                self.engine.quick_symbol = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
@@ -1361,6 +1369,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.bracket_pick"
         | "engine.auto_space"
         | "engine.calculator"
+        | "engine.quick_symbol"
         | "english.enabled"
         | "popup.show_preedit" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),

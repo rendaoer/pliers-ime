@@ -748,6 +748,7 @@ impl State {
             format!("snippets_path={}", config.snippets_path().display()),
             format!("auto_space={}", config.engine.auto_space),
             format!("calculator={}", config.engine.calculator),
+            format!("quick_symbol={}", config.engine.quick_symbol),
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),

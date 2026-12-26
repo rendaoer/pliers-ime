@@ -711,6 +711,7 @@ impl Engine {
             // 带大写的串（`nN`、`heL`、`nixOS`）不再匹配中文拼音，
             // 但保留原文在选词框首位（并附带大小写感知的英文补全），不让选词框消失
             self.pool = self.literal_candidates();
+            self.inject_dynamic_datetime();
             return;
         }
         // 1) 用户自己拼过的整串（分段挑出来的句子）：这是他自己的选择，排最前
@@ -787,6 +788,56 @@ impl Engine {
             let text = self.buffer.clone();
             self.pool
                 .push(Candidate::whole(text.clone(), &text).as_raw());
+        }
+        // 命中时间/日期/星期等触发词时，在次位（第 2、3 位）动态插入格式化好的实时时间日期，
+        // 绝不抢占第 1 位正常候选，也不写入 user.db
+        self.inject_dynamic_datetime();
+        self.pool.truncate(self.pool_size);
+    }
+
+    /// 动态时间/日期候选：输入「时间/日期/今天/明天/昨天/现在/星期/周几/时间戳」或英文
+    /// `time`/`date`/`today`/`tomorrow`/`yesterday`/`now`/`datetime`/`week`/`timestamp`（不区分大小写）
+    /// 时，在次位（第 2 位起）插入实时格式化好的时间/日期，不抢占第 1 位，也不记入用户词频。
+    fn inject_dynamic_datetime(&mut self) {
+        let Some(first) = self.pool.first() else {
+            return;
+        };
+        let buffer_chars = self.buffer.chars().count();
+        if first.consumed < buffer_chars {
+            return;
+        }
+        let top = first.text.as_str();
+        let lower_buf = self.buffer.to_ascii_lowercase();
+        let kind = match (top, lower_buf.as_str()) {
+            ("时间", _) | (_, "time") => Some(DateTimeKind::Time),
+            ("现在", _) | (_, "now" | "datetime") => Some(DateTimeKind::DateTime),
+            ("日期" | "今天", _) | (_, "date" | "today") => Some(DateTimeKind::Date(0)),
+            ("明天", _) | (_, "tomorrow") => Some(DateTimeKind::Date(1)),
+            ("昨天", _) | (_, "yesterday") => Some(DateTimeKind::Date(-1)),
+            ("星期" | "周几" | "星期几", _) | (_, "week" | "weekday") => {
+                Some(DateTimeKind::Weekday)
+            }
+            ("时间戳", _) | (_, "timestamp") => Some(DateTimeKind::Timestamp),
+            _ => None,
+        };
+        let Some(kind) = kind else {
+            return;
+        };
+        let offset = match kind {
+            DateTimeKind::Date(d) => d,
+            _ => 0,
+        };
+        let Some(dt) = self.dict.local_datetime(offset) else {
+            return;
+        };
+        let formatted = format_dynamic_datetime(kind, dt);
+        let mut insert_at = 1usize;
+        for text in formatted {
+            if !self.pool.iter().any(|old| old.text == text) {
+                self.pool
+                    .insert(insert_at, Candidate::whole(text, &self.buffer).as_raw());
+                insert_at += 1;
+            }
         }
     }
 
@@ -1787,6 +1838,43 @@ impl Engine {
                 (!word.is_empty()).then(|| word.to_string())
             };
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DateTimeKind {
+    Time,
+    DateTime,
+    Date(i32),
+    Weekday,
+    Timestamp,
+}
+
+fn format_dynamic_datetime(kind: DateTimeKind, dt: dict::LocalDateTime) -> Vec<String> {
+    match kind {
+        DateTimeKind::Time => vec![
+            format!("{:02}:{:02}:{:02}", dt.hour, dt.minute, dt.second),
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+            ),
+        ],
+        DateTimeKind::DateTime => vec![
+            format!(
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+                dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second
+            ),
+            format!("{:02}:{:02}", dt.hour, dt.minute),
+        ],
+        DateTimeKind::Date(_) => vec![
+            format!("{:04}-{:02}-{:02}", dt.year, dt.month, dt.day),
+            format!("{}年{}月{}日", dt.year, dt.month, dt.day),
+        ],
+        DateTimeKind::Weekday => {
+            let w = dt.weekday_zh();
+            vec![format!("星期{w}"), format!("周{w}")]
+        }
+        DateTimeKind::Timestamp => vec![dt.unix_secs.to_string()],
     }
 }
 
@@ -3933,5 +4021,62 @@ mod tests {
         assert!(flypy_engine.preedit().candidates.contains(&"👍".to_string()));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 输入时间日期星期和中英文关键词在次位输出动态时间() {
+        let dict = dict::testing::sample_dict_with(&[
+            ("ri qi", "日期", 500_000),
+            ("jin tian", "今天", 600_000),
+            ("xing qi", "星期", 400_000),
+        ]);
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+
+        // 1) 全拼「时间」：第 1 位仍是「时间」，第 2 位是 HH:MM:SS，第 3 位是 YYYY-MM-DD HH:MM:SS
+        type_letters(&mut engine, "shijian");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "时间", "{cands:?}");
+        assert_eq!(cands[1].len(), 8, "次位应为 HH:MM:SS：{cands:?}");
+        assert_eq!(&cands[1][2..3], ":");
+        assert_eq!(&cands[1][5..6], ":");
+        assert_eq!(cands[2].len(), 19, "第 3 位应为 YYYY-MM-DD HH:MM:SS：{cands:?}");
+        // 选中次位时间上屏不应写入 user_word
+        assert_eq!(
+            engine.on_key(KeyInput::press(Key::Char('2'))),
+            Action::Commit(cands[1].clone())
+        );
+        assert!(engine.dict.boosts(std::slice::from_ref(&cands[1])).is_empty());
+
+        // 2) 全拼「日期」：第 1 位「日期」，第 2 位 YYYY-MM-DD，第 3 位 YYYY年MM月DD日
+        type_letters(&mut engine, "riqi");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "日期", "{cands:?}");
+        assert_eq!(cands[1].len(), 10, "次位应为 YYYY-MM-DD：{cands:?}");
+        assert!(cands[2].contains('年') && cands[2].contains('月') && cands[2].contains('日'));
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 3) 英文 `time` 与首字母大写 `Time`：第 1 位保持英文原词，次位输出 HH:MM:SS
+        type_letters(&mut engine, "time");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "time", "{cands:?}");
+        assert_eq!(cands[1].len(), 8, "打 time 次位应为 HH:MM:SS：{cands:?}");
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 组词中混入大小写（如 `tIme`）走 literal_candidates 时同样在次位输出动态时间
+        for ch in "tIme".chars() {
+            engine.on_key(KeyInput::press(Key::Char(ch)));
+        }
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "tIme", "{cands:?}");
+        assert_eq!(cands[1].len(), 8, "打 tIme 次位应为 HH:MM:SS：{cands:?}");
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 4) 星期：第 1 位「星期」，次位「星期X」/「周X」
+        type_letters(&mut engine, "xingqi");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "星期", "{cands:?}");
+        assert!(cands[1].starts_with("星期"), "{cands:?}");
+        assert!(cands[2].starts_with('周'), "{cands:?}");
     }
 }

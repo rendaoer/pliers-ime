@@ -129,6 +129,36 @@ pub const MAX_USER_BIGRAMS: i64 = 8_000;
 /// 仅出现过 1 次的记录超过 90 天未再使用则自动淘汰
 pub const STALE_ONE_SHOT_SECS: i64 = 90 * 86_400;
 
+/// 本地日期时间快照（由 SQLite 内置 `localtime` 算出，跨平台且零 `unsafe`）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocalDateTime {
+    pub year: i32,
+    pub month: u32,
+    pub day: u32,
+    pub hour: u32,
+    pub minute: u32,
+    pub second: u32,
+    /// `0` = 星期日，`1..=6` = 星期一..星期六（同 SQLite `%w`）
+    pub weekday: u32,
+    /// 当前 Unix 秒级时间戳（UTC）
+    pub unix_secs: i64,
+}
+
+impl LocalDateTime {
+    pub fn weekday_zh(self) -> &'static str {
+        match self.weekday {
+            0 => "日",
+            1 => "一",
+            2 => "二",
+            3 => "三",
+            4 => "四",
+            5 => "五",
+            6 => "六",
+            _ => "日",
+        }
+    }
+}
+
 /// 用户数据文件（`user.db`）的统计摘要
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct UserStats {
@@ -1368,6 +1398,46 @@ impl Dict {
             bigrams: self.count("user.user_bigram")?,
             hidden: self.count("user.user_hidden")?,
             file_bytes,
+        })
+    }
+
+    /// 取本地当前日期时间（可带天数偏移，如 `+1` 明天、`-1` 昨天）。
+    /// 复用 SQLite 内置 `strftime(..., 'localtime')`，跨平台支持系统时区且零额外依赖。
+    pub fn local_datetime(&self, day_offset: i32) -> Option<LocalDateTime> {
+        let modifier = if day_offset >= 0 {
+            format!("+{day_offset} days")
+        } else {
+            format!("{day_offset} days")
+        };
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT strftime('%Y|%m|%d|%H|%M|%S|%w', 'now', ?1, 'localtime'), strftime('%s', 'now')",
+            )
+            .ok()?;
+        let (formatted, unix_str): (String, String) = stmt
+            .query_row(rusqlite::params![modifier], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .ok()?;
+        let mut parts = formatted.split('|');
+        let year = parts.next()?.parse().ok()?;
+        let month = parts.next()?.parse().ok()?;
+        let day = parts.next()?.parse().ok()?;
+        let hour = parts.next()?.parse().ok()?;
+        let minute = parts.next()?.parse().ok()?;
+        let second = parts.next()?.parse().ok()?;
+        let weekday = parts.next()?.parse().ok()?;
+        let unix_secs = unix_str.parse().ok()?;
+        Some(LocalDateTime {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            weekday,
+            unix_secs,
         })
     }
 

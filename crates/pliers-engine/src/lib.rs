@@ -192,6 +192,28 @@ fn is_code_connector(ch: char) -> bool {
     matches!(ch, '-' | '_' | '.' | '/' | ':' | '@' | '+')
 }
 
+/// 是否为汉字（CJK 统一表意文字及常见扩展区），用于盘古之白边界判定
+fn is_cjk_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF
+            | 0x4E00..=0x9FFF
+            | 0xF900..=0xFAFF
+            | 0x20000..=0x2A6DF
+            | 0x2A700..=0x2B73F
+            | 0x2B740..=0x2B81F
+            | 0x2B820..=0x2CEAF
+            | 0x2CEB0..=0x2EBEF
+            | 0x30000..=0x3134F
+    )
+}
+
+/// 两个相邻字符之间是否需要自动补一个半角空格（汉字与 ASCII 字母/数字交界）
+fn needs_auto_space(prev: char, next: char) -> bool {
+    (is_cjk_char(prev) && next.is_ascii_alphanumeric())
+        || (prev.is_ascii_alphanumeric() && is_cjk_char(next))
+}
+
 /// 引擎的行为开关（都来自配置文件）
 #[derive(Debug, Clone)]
 pub struct Settings {
@@ -207,6 +229,8 @@ pub struct Settings {
     pub bracket_pick: bool,
     /// 自定义短语表（`snippets.toml` + `config.toml` 的 `[snippets]`）
     pub snippets: snippets::Snippets,
+    /// 中英文自动加空格（盘古之白）：在连续提交的汉字与 ASCII 字母/数字交界自动补半角空格
+    pub auto_space: bool,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -238,6 +262,7 @@ impl Default for Settings {
             learn: true,
             bracket_pick: true,
             snippets: snippets::Snippets::default(),
+            auto_space: false,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
@@ -475,6 +500,10 @@ pub struct Engine {
     bracket_pick: bool,
     /// 自定义短语表（支持静态与 `{date}`/`{time}`/`{iso}`/`{uuid}` 动态模板）
     snippets: snippets::Snippets,
+    /// 中英文自动加空格开关（盘古之白）
+    auto_space: bool,
+    /// 上一次落入当前输入框的末尾字符（供盘古之白判断中英边界；失焦/移动光标/退格时清空）
+    last_committed_tail: Option<char>,
     /// 当前焦点是否处于敏感输入框（如浏览器无痕窗口 / 密码框），由平台前端通知
     sensitive: bool,
     /// 上一次上屏的词（用来记个人 bigram 并按上文重排候选）
@@ -538,6 +567,8 @@ impl Engine {
             learn: settings.learn,
             bracket_pick: settings.bracket_pick,
             snippets: settings.snippets,
+            auto_space: settings.auto_space,
+            last_committed_tail: None,
             sensitive: false,
             prev_word: None,
             glyph_filter: None,
@@ -596,6 +627,7 @@ impl Engine {
     pub fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.prev_word = None;
+        self.last_committed_tail = None;
         self.clear_composing();
     }
 
@@ -1069,6 +1101,7 @@ impl Engine {
         self.single_quote_open = false;
         self.last_quote = None;
         self.after_digit = false;
+        self.last_committed_tail = None;
     }
 
     /// 映射中文标点：双引号 `"` 与单引号 `'` 成对交替输出 `“`/`”` 和 `‘`/`’`，其余查固定映射表
@@ -1101,6 +1134,7 @@ impl Engine {
         self.prev_word = None;
         self.last_quote = None;
         self.after_digit = false;
+        self.last_committed_tail = None;
         self.take_raw()
     }
 
@@ -1172,10 +1206,96 @@ impl Engine {
     /// 账本得跟着这一次的决定走，而不是按下时的第一次决定
     pub fn on_key(&mut self, key: KeyInput) -> Action {
         let action = self.decide(key);
+        let action = self.apply_auto_space_action(action, key);
         if key.pressed && matches!(action, Action::Forward | Action::CommitAndForward(_)) {
             self.consumed.retain(|code| *code != key.keycode);
         }
         action
+    }
+
+    /// 对所有上屏与转发边界统一应用「盘古之白」（中英文/汉字与数字间自动补半角空格），
+    /// 并维护 `last_committed_tail` 状态。
+    fn apply_auto_space_action(&mut self, action: Action, key: KeyInput) -> Action {
+        match action {
+            Action::Commit(text) => Action::Commit(self.prepend_auto_space(text)),
+            Action::CommitAndContinue(text, rest) => {
+                Action::CommitAndContinue(self.prepend_auto_space(text), rest)
+            }
+            Action::CommitAndForward(text) => {
+                let mut out = if text.is_empty() {
+                    text
+                } else {
+                    self.prepend_auto_space(text)
+                };
+                if key.pressed {
+                    self.track_forwarded_key(key, &mut out);
+                }
+                Action::CommitAndForward(out)
+            }
+            Action::Forward => {
+                if key.pressed {
+                    let mut prefix = String::new();
+                    self.track_forwarded_key(key, &mut prefix);
+                    if !prefix.is_empty() {
+                        return Action::CommitAndForward(prefix);
+                    }
+                }
+                Action::Forward
+            }
+            other => other,
+        }
+    }
+
+    /// 检查 `last_committed_tail` 与即将提交文本首字符是否处于汉字↔英文/数字边界；
+    /// 若开启 `auto_space` 且命中边界则在前端补一个半角空格，并更新末尾字符记录。
+    fn prepend_auto_space(&mut self, text: String) -> String {
+        if text.is_empty() {
+            return text;
+        }
+        let need_space = self.auto_space
+            && self.last_committed_tail.is_some_and(|prev| {
+                text.chars()
+                    .next()
+                    .is_some_and(|next| needs_auto_space(prev, next))
+            });
+        self.last_committed_tail = text.chars().last();
+        if need_space {
+            format!(" {text}")
+        } else {
+            text
+        }
+    }
+
+    /// 跟踪被原样转发给应用的按键对上下文尾字符的影响；在中文模式下若需要补空格则写入 `prefix`。
+    fn track_forwarded_key(&mut self, key: KeyInput, prefix: &mut String) {
+        if !key.active || key.shortcut {
+            if !key.key.is_modifier() {
+                self.last_committed_tail = None;
+            }
+            return;
+        }
+        let forwarded_char = match key.key {
+            Key::Char(ch) => Some(ch),
+            Key::KeypadDigit(d @ 0..=9) => Some((b'0' + d) as char),
+            _ => None,
+        };
+        match forwarded_char {
+            Some(ch) if ch.is_ascii_graphic() || ch == ' ' => {
+                if self.auto_space
+                    && self.mode == Mode::Chinese
+                    && self
+                        .last_committed_tail
+                        .is_some_and(|prev| needs_auto_space(prev, ch))
+                {
+                    prefix.push(' ');
+                }
+                self.last_committed_tail = Some(ch);
+            }
+            _ if !key.key.is_modifier() => {
+                self.last_committed_tail = None;
+            }
+            _ => {}
+        }
     }
 
     /// 按键状态机本体（`on_key` 外面那层负责记账）
@@ -4313,6 +4433,63 @@ mod tests {
         assert!(
             cands.iter().any(|c| c.contains('T') && c.len() == 25),
             "应包含 ISO 8601 时间：{cands:?}"
+        );
+    }
+
+    #[test]
+    fn 中英文自动加空格_盘古之白() {
+        let mut engine = engine_with(Settings {
+            auto_space: true,
+            ..Settings::default()
+        });
+
+        // 中文 → 英文：自动补空格
+        type_letters(&mut engine, "nihao");
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
+        type_letters(&mut engine, "hello");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit(" hello".into())
+        );
+        // 英文 → 中文：自动补空格
+        type_letters(&mut engine, "nihao");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit(" 你好".into())
+        );
+        // 中文 → 数字转发：自动补空格再转发数字，之后数字 → 中文再补空格
+        assert_eq!(
+            engine.on_key(key(b'2' as u32)),
+            Action::CommitAndForward(" ".into())
+        );
+        type_letters(&mut engine, "nihao");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit(" 你好".into())
+        );
+        // 中文标点后接英文：绝不加空格
+        assert_eq!(
+            engine.on_key(key(b',' as u32)),
+            Action::Commit("，".into())
+        );
+        type_letters(&mut engine, "hello");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("hello".into())
+        );
+        // 手动敲空格后接中文：绝不加双空格
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Forward);
+        type_letters(&mut engine, "nihao");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("你好".into())
+        );
+        // 退格/回车清空上下文后不误补空格
+        assert_eq!(engine.on_key(key(KEY_BACKSPACE)), Action::Forward);
+        type_letters(&mut engine, "hello");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("hello".into())
         );
     }
 }

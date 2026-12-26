@@ -99,6 +99,7 @@ impl SettingSpec {
             "engine.learn" => config.engine.learn.to_string(),
             "engine.bracket_pick" => config.engine.bracket_pick.to_string(),
             "engine.snippets" => config.engine.snippets.clone(),
+            "engine.auto_space" => config.engine.auto_space.to_string(),
             "english.enabled" => config.english.enabled.to_string(),
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
@@ -365,6 +366,14 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "snippets_path",
         kind: ValueKind::Text,
         desc: "自定义短语 TOML 文件路径（留空默认加载 ~/.config/pliers/snippets.toml）",
+    },
+    SettingSpec {
+        key: "engine.auto_space",
+        label: "中英自动空格",
+        group: "习惯",
+        status_field: "auto_space",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "盘古之白：连续提交的汉字与英文/数字之间自动补半角空格",
     },
     SettingSpec {
         key: "dict.packs",

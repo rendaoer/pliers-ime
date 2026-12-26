@@ -332,6 +332,9 @@ pub struct EngineConfig {
     /// 自定义短语文件（TOML 格式，留空则默认自动加载 `~/.config/pliers/snippets.toml`）
     #[serde(default)]
     pub snippets: String,
+    /// 中英文自动加空格（盘古之白）：在连续提交的汉字与 ASCII 字母/数字之间自动补半角空格
+    #[serde(default)]
+    pub auto_space: bool,
 }
 
 impl Default for EngineConfig {
@@ -346,6 +349,7 @@ impl Default for EngineConfig {
             learn: true,
             bracket_pick: true,
             snippets: String::new(),
+            auto_space: false,
         }
     }
 }
@@ -718,6 +722,7 @@ impl Config {
             learn: self.engine.learn,
             bracket_pick: self.engine.bracket_pick,
             snippets: Snippets::load(Some(&self.snippets_path()), &self.snippets),
+            auto_space: self.engine.auto_space,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
@@ -1097,6 +1102,9 @@ impl Config {
             "engine.snippets" => {
                 self.engine.snippets = value.trim().to_string();
             }
+            "engine.auto_space" => {
+                self.engine.auto_space = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
@@ -1343,6 +1351,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.predict"
         | "engine.learn"
         | "engine.bracket_pick"
+        | "engine.auto_space"
         | "english.enabled"
         | "popup.show_preedit" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),

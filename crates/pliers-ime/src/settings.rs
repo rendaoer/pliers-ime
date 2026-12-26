@@ -103,6 +103,7 @@ impl SettingSpec {
             "engine.calculator" => config.engine.calculator.to_string(),
             "engine.quick_symbol" => config.engine.quick_symbol.to_string(),
             "engine.traditional" => config.engine.traditional.to_string(),
+            "engine.capital_english" => config.engine.capital_english.to_string(),
             "english.enabled" => config.english.enabled.to_string(),
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
@@ -401,6 +402,14 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "traditional",
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "离线简繁转换：候选与上屏自动输出繁体中文（与简体共用学习词频）",
+    },
+    SettingSpec {
+        key: "engine.capital_english",
+        label: "大写自动英文",
+        group: "习惯",
+        status_field: "capital_english",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "中文模式下直接敲大写字母自动进入英文原文与补全（如 Hello、NixOS）",
     },
     SettingSpec {
         key: "dict.packs",

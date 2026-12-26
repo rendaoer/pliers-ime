@@ -237,9 +237,9 @@ fn push_sentences_with_tail(
 /// 分段匹配：把输入按音节边界切成"前面一段 + 剩下的一截"，
 /// 前面那段照常查词（整词 + 整句），候选只吃前面那几个字符。
 ///
-/// 当已经拼出整句时（`has_sentence == true`），从长到短取最多 2 档不同长度的多音节词
-/// （每档前 2 个，如「我想去」「我想」），再接单音节前缀，避免冷门同音单字（喔/窝）把第一页占满；
-/// 没拼出整句时，找到第一个查得到词的分段后立刻接单音节前缀。
+/// 当已经拼出整句时（`has_sentence == true`），从长到短取最多 4 档不同长度的多音节词
+/// （每档前 4 个，覆盖长句开头 4/3/2 字词以支持逐词分段确认），再接单音节前缀；
+/// 没拼出整句时，找到前 2 档有词的分段后接单音节前缀。
 fn prefix_candidates(
     dict: &Dict,
     scheme: &str,
@@ -251,9 +251,9 @@ fn prefix_candidates(
     let mut out: Vec<Candidate> = Vec::new();
     let shortest_consumed = prefix_codes.last().map(|(_, c)| *c);
 
-    // 1) "前面一整段"：从长到短找多音节词前缀
-    let max_tiers = if has_sentence { 2 } else { 1 };
-    let per_tier = if has_sentence { 2 } else { per_prefix };
+    // 1) "前面一整段"：从长到短找多音节词前缀（支持超长句逐词确认）
+    let max_tiers = if has_sentence { 4 } else { 2 };
+    let per_tier = if has_sentence { 4 } else { per_prefix };
     let mut matched_tiers = 0usize;
     for (code, consumed) in prefix_codes.iter().take(MAX_PREFIX_TRIES) {
         if has_sentence && Some(*consumed) == shortest_consumed {
@@ -289,8 +289,8 @@ fn prefix_candidates(
     out
 }
 
-/// 分段匹配最多往下试几个前缀（找到有词的就停，一般用不到这么多）
-const MAX_PREFIX_TRIES: usize = 6;
+/// 分段匹配最多往下试多少个前缀（覆盖最长 16 音节长句的 2/3/4 字词逐词分段确认）
+const MAX_PREFIX_TRIES: usize = 16;
 
 // ---- 模糊音（全拼扩展）-------------------------------------------------------
 

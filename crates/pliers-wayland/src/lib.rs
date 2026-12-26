@@ -750,6 +750,7 @@ impl State {
             format!("calculator={}", config.engine.calculator),
             format!("quick_symbol={}", config.engine.quick_symbol),
             format!("traditional={}", config.engine.traditional),
+            format!("capital_english={}", config.engine.capital_english),
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),

@@ -240,6 +240,8 @@ pub struct Settings {
     pub quick_symbol: bool,
     /// 繁体中文输出（离线内置简→繁转换；个人学习仍按简体记录以无缝互通）
     pub traditional: bool,
+    /// 首字母大写自动进英文补全（如中文模式下直接敲 `Hello` / `NixOS`）
+    pub capital_english: bool,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -275,6 +277,7 @@ impl Default for Settings {
             calculator: true,
             quick_symbol: true,
             traditional: false,
+            capital_english: false,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
@@ -522,6 +525,8 @@ pub struct Engine {
     quick_symbol: bool,
     /// 繁体输出开关
     traditional: bool,
+    /// 首字母大写自动进英文补全开关
+    capital_english: bool,
     /// 上一次落入当前输入框的末尾字符（供盘古之白判断中英边界；失焦/移动光标/退格时清空）
     last_committed_tail: Option<char>,
     /// 当前焦点是否处于敏感输入框（如浏览器无痕窗口 / 密码框），由平台前端通知
@@ -593,6 +598,7 @@ impl Engine {
             calculator: settings.calculator,
             quick_symbol: settings.quick_symbol,
             traditional: settings.traditional,
+            capital_english: settings.capital_english,
             last_committed_tail: None,
             sensitive: false,
             prev_word: None,
@@ -1609,11 +1615,17 @@ impl Engine {
         // 组词当中敲了大写字母（Shift+N、Caps Lock）：**不许上屏**。
         // `n` 之后按 Shift+N 不该变成「你N」—— 那半截拼音跟这个 N 一样，
         // 都是用户想打的英文原文。原样并进 buffer，整串不再匹配中文，
-        // 空格/回车时原样上屏（nihao 之后按 Shift+A 就是 nihaoA）
-        if composing
+        // 空格/回车时原样上屏（nihao 之后按 Shift+A 就是 nihaoA）。
+        // 若开启了 `engine.capital_english`，非组词态敲大写字母也直接进入英文原文缓冲（如 `Hello` / `NixOS`）。
+        if (composing || self.capital_english)
+            && !self.in_calc_mode()
+            && !self.in_symbol_mode()
             && let Key::Char(ch) = key.key
             && ch.is_ascii_uppercase()
         {
+            if !composing && predicting {
+                self.dismiss_prediction();
+            }
             self.insert_char(ch);
             self.eat(key.keycode);
             return self.changed();
@@ -4853,5 +4865,44 @@ mod tests {
         engine.set_traditional(false);
         type_letters(&mut engine, "nihaoma");
         assert_eq!(engine.preedit().candidates[0], "你好吗");
+    }
+
+    #[test]
+    fn 首字母大写自动进英文补全与长句多档分段确认() {
+        // 1) 开启 capital_english 后，中文模式下直接敲 `Hel` / `Nix` 不再分裂成 `H饿了`
+        let mut cap = engine_with(Settings {
+            capital_english: true,
+            ..Settings::default()
+        });
+        for ch in "Hel".chars() {
+            cap.on_key(key(ch as u32));
+        }
+        let cands = cap.preedit().candidates.clone();
+        assert_eq!(cands[0], "Hel", "{cands:?}");
+        assert!(cands.contains(&"Hello".to_string()), "{cands:?}");
+        assert!(cands.contains(&"Help".to_string()), "{cands:?}");
+        assert_eq!(cap.on_key(key(KEY_SPACE)), Action::Commit("Hel".into()));
+
+        for ch in "Nixo".chars() {
+            cap.on_key(key(ch as u32));
+        }
+        let nix_cands = cap.preedit().candidates.clone();
+        assert_eq!(nix_cands[0], "Nixo", "{nix_cands:?}");
+        assert!(nix_cands.contains(&"NixOS".to_string()), "{nix_cands:?}");
+        cap.on_key(key(KEY_ESCAPE));
+
+        // 2) 长句（超过 6 个音节）也能稳定找出前部 2 字词逐词分段确认
+        let mut long_eng = engine();
+        type_letters(&mut long_eng, "nihaobunengnihaoma");
+        let long_cands = long_eng.preedit().candidates.clone();
+        assert!(
+            long_cands.contains(&"你好".to_string()),
+            "超长句应能找出开头两字词「你好」用于逐词分段确认：{long_cands:?}"
+        );
+        let Action::CommitAndContinue(first, rest) = pick(&mut long_eng, "你好") else {
+            panic!("选前缀词应触发分段上屏");
+        };
+        assert_eq!(first, "你好");
+        assert_eq!(rest.text, "bunengnihaoma");
     }
 }

@@ -344,6 +344,10 @@ pub struct EngineConfig {
     /// 繁体中文输出：开启后候选与上屏自动转为繁体（用户词频仍与简体无缝共用）
     #[serde(default)]
     pub traditional: bool,
+    /// 首字母大写自动进英文补全：中文模式下非组词态敲大写字母（如 `Hello`、`Rust`、`NixOS`）
+    /// 直接进入选词框保留原文并补全英文，避免打出 `H饿了`（默认关，保持 CapsLock 直通）
+    #[serde(default)]
+    pub capital_english: bool,
 }
 
 impl Default for EngineConfig {
@@ -362,6 +366,7 @@ impl Default for EngineConfig {
             calculator: true,
             quick_symbol: true,
             traditional: false,
+            capital_english: false,
         }
     }
 }
@@ -738,6 +743,7 @@ impl Config {
             calculator: self.engine.calculator,
             quick_symbol: self.engine.quick_symbol,
             traditional: self.engine.traditional,
+            capital_english: self.engine.capital_english,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
@@ -1129,6 +1135,10 @@ impl Config {
             "engine.traditional" => {
                 self.engine.traditional = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
+            "engine.capital_english" => {
+                self.engine.capital_english =
+                    parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
@@ -1379,6 +1389,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.calculator"
         | "engine.quick_symbol"
         | "engine.traditional"
+        | "engine.capital_english"
         | "english.enabled"
         | "popup.show_preedit" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),

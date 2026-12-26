@@ -10,6 +10,7 @@
 //! - 打 `/dw` 或 `/unit`：单位货币 `℃ ℉ ° ‰ ¥ $ € £ ㎡ ...`；
 //! - 打 `/bd` 或 `/punct`：排版标点 `「 」 『 』 【 】 — …`；
 //! - 打 `/fk` 或 `/box`：几何方块 `■ □ ▲ △ ◆ ◇ ○ ●`；
+//! - 打 `/bq` 或 `/emoji`：常用彩绘 Emoji（以及 `/ss` 手势、`/kf` 开发、`/tq` 天气、`/ms` 美食、`/cw` 动物）；
 //! - 若继续输入路径（如 `/etc/nixos/flake.nix`），自动退化为路径原文保留在选词框，空格直接上屏。
 
 struct Group {
@@ -78,6 +79,48 @@ const GROUPS: &[Group] = &[
     Group {
         aliases: &["xq", "week", "xingqi"],
         items: &["㈠", "㈡", "㈢", "㈣", "㈤", "㈥", "㈦", "㈧", "㈨", "㈩"],
+    },
+    Group {
+        aliases: &["bq", "emoji", "em", "biaoqing"],
+        items: &[
+            "😀", "😂", "🤣", "😊", "😍", "🤔", "😅", "😭", "😎", "🥳", "👍", "👎", "👏", "🙏",
+            "👌", "🎉", "🔥", "❤️", "✨", "🚀", "💡", "✅", "❌", "⚠️", "💯", "👀", "🤝", "💪",
+        ],
+    },
+    Group {
+        aliases: &["ss", "hand", "shoushi"],
+        items: &[
+            "👍", "👎", "👌", "👏", "🙏", "🤝", "✌️", "🤞", "🤘", "👋", "💪", "🫶", "👆", "👇",
+            "👈", "👉", "🫡",
+        ],
+    },
+    Group {
+        aliases: &["kf", "dev", "code", "kaifa"],
+        items: &[
+            "🚀", "🐛", "✨", "🔥", "💡", "📝", "🔧", "⚙️", "📦", "🔒", "🔑", "⚡", "✅", "❌",
+            "⚠️", "🚧", "📌", "🏷️", "💻", "🖥️", "🤖", "🧪", "📊",
+        ],
+    },
+    Group {
+        aliases: &["tq", "weather", "tianqi"],
+        items: &[
+            "☀️", "⛅", "☁️", "🌧️", "⛈️", "❄️", "🌈", "⚡", "🔥", "💧", "🌊", "🌸", "🌹", "🍀",
+            "🌲", "🌙", "⭐",
+        ],
+    },
+    Group {
+        aliases: &["ms", "food", "meishi"],
+        items: &[
+            "☕", "🍵", "🧋", "🍺", "🍷", "🍜", "🍚", "🥟", "🍕", "🍔", "🍣", "🍰", "🍉", "🍓",
+            "🍎", "🍑",
+        ],
+    },
+    Group {
+        aliases: &["cw", "animal", "chongwu"],
+        items: &[
+            "🐱", "🐶", "🐼", "🦊", "🐰", "🐻", "🐯", "🦁", "🐸", "🐧", "🦆", "🦉", "🐳", "🦋",
+            "🐝", "🐢",
+        ],
     },
 ];
 
@@ -162,6 +205,14 @@ mod tests {
         assert_eq!(candidates("/xl")[0], "α");
         assert_eq!(candidates("/dw")[0], "℃");
         assert_eq!(candidates("/fh")[0], "✓");
+        assert_eq!(candidates("/bq")[0], "😀");
+        assert_eq!(candidates("/emoji")[0], "😀");
+        assert_eq!(candidates("/ss")[0], "👍");
+        assert_eq!(candidates("/kf")[0], "🚀");
+        assert_eq!(candidates("/dev")[0], "🚀");
+        assert_eq!(candidates("/tq")[0], "☀️");
+        assert_eq!(candidates("/ms")[0], "☕");
+        assert_eq!(candidates("/cw")[0], "🐱");
     }
 
     #[test]

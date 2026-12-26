@@ -102,6 +102,7 @@ impl SettingSpec {
             "engine.auto_space" => config.engine.auto_space.to_string(),
             "engine.calculator" => config.engine.calculator.to_string(),
             "engine.quick_symbol" => config.engine.quick_symbol.to_string(),
+            "engine.traditional" => config.engine.traditional.to_string(),
             "english.enabled" => config.english.enabled.to_string(),
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
@@ -392,6 +393,14 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "quick_symbol",
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "输入 / 触发箭头/数学/序号/希腊字母等特殊符号面板（如 /jt、/math）",
+    },
+    SettingSpec {
+        key: "engine.traditional",
+        label: "繁体输出",
+        group: "习惯",
+        status_field: "traditional",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "离线简繁转换：候选与上屏自动输出繁体中文（与简体共用学习词频）",
     },
     SettingSpec {
         key: "dict.packs",

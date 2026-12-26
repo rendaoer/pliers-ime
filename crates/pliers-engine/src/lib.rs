@@ -29,6 +29,7 @@ mod sentence;
 pub mod skin;
 pub mod snippets;
 pub mod symbols;
+pub mod zhconv;
 
 pub use config::{Config, EXAMPLE as EXAMPLE_CONFIG, SchemeConfig};
 pub use dict::Dict;
@@ -237,6 +238,8 @@ pub struct Settings {
     pub calculator: bool,
     /// 快捷特殊符号面板（`/` 前缀触发）
     pub quick_symbol: bool,
+    /// 繁体中文输出（离线内置简→繁转换；个人学习仍按简体记录以无缝互通）
+    pub traditional: bool,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -271,6 +274,7 @@ impl Default for Settings {
             auto_space: false,
             calculator: true,
             quick_symbol: true,
+            traditional: false,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
@@ -514,6 +518,8 @@ pub struct Engine {
     calculator: bool,
     /// 快捷特殊符号面板开关（`/` 前缀触发）
     quick_symbol: bool,
+    /// 繁体输出开关
+    traditional: bool,
     /// 上一次落入当前输入框的末尾字符（供盘古之白判断中英边界；失焦/移动光标/退格时清空）
     last_committed_tail: Option<char>,
     /// 当前焦点是否处于敏感输入框（如浏览器无痕窗口 / 密码框），由平台前端通知
@@ -582,6 +588,7 @@ impl Engine {
             auto_space: settings.auto_space,
             calculator: settings.calculator,
             quick_symbol: settings.quick_symbol,
+            traditional: settings.traditional,
             last_committed_tail: None,
             sensitive: false,
             prev_word: None,
@@ -634,6 +641,25 @@ impl Engine {
     /// 现在中文还是英文
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// 是否处于繁体中文输出模式
+    pub fn traditional(&self) -> bool {
+        self.traditional
+    }
+
+    /// 切换简体 / 繁体输出模式
+    pub fn set_traditional(&mut self, traditional: bool) {
+        self.traditional = traditional;
+    }
+
+    /// 按当前简繁开关格式化单个候选词的展示与上屏文本（英文词保持原样）
+    fn format_output(&self, text: &str, is_english: bool) -> String {
+        if self.traditional && !is_english {
+            zhconv::to_traditional(text)
+        } else {
+            text.to_string()
+        }
     }
 
     /// 直接定模式（换配置重建引擎之后，把用户原来在用的模式接上）。
@@ -714,7 +740,7 @@ impl Engine {
             text: self.buffer.clone(),
             candidates: self.pool[start..end]
                 .iter()
-                .map(|candidate| candidate.text.clone())
+                .map(|candidate| self.format_output(&candidate.text, candidate.english))
                 .collect(),
             selected: self.cursor.saturating_sub(start),
             page,
@@ -1812,21 +1838,30 @@ impl Engine {
             return None;
         }
         let mut chars = candidate.text.chars();
-        let first = chars.next()?;
-        let last = chars.next_back()?; // 至少 2 个字才会是 Some
-        let picked_text = if pick_first { first } else { last }.to_string();
+        let first_simp = chars.next()?;
+        let last_simp = chars.next_back()?; // 至少 2 个字才会是 Some
+        let picked_simp = if pick_first { first_simp } else { last_simp }.to_string();
+        // 繁体模式下先对整词做上下文简繁转换，再取首/尾字（保证一简多繁准确，如「後面」取尾得「面」、「頭髮」取尾得「髮」）
+        let display_word = self.format_output(&candidate.text, false);
+        let picked_out = {
+            let mut dc = display_word.chars();
+            match (dc.next(), dc.next_back()) {
+                (Some(f), Some(l)) => if pick_first { f } else { l }.to_string(),
+                _ => self.format_output(&picked_simp, false),
+            }
+        };
 
         self.eat(keycode);
         let consumed = candidate.consumed.min(self.buffer.chars().count());
         let rest: String = self.buffer.chars().skip(consumed).collect();
         let eaten: String = self.buffer.chars().take(consumed).collect();
 
-        // 以词定字不增加原多字词权重，仅在分段拼句时记下本段选出的单字，并更新上文为该单字
-        self.record_pick(&eaten, &picked_text);
+        // 以词定字不增加原多字词权重，仅在分段拼句时记下简体单字，并更新上文为简体单字
+        self.record_pick(&eaten, &picked_simp);
         self.prev_word = if self.sensitive {
             None
         } else {
-            Some(picked_text.clone())
+            Some(picked_simp)
         };
 
         if rest.is_empty() {
@@ -1836,15 +1871,15 @@ impl Engine {
             if let Some(prev) = predict_key.as_deref()
                 && self.load_predictions(prev)
             {
-                Some(Action::CommitAndContinue(picked_text, self.preedit()))
+                Some(Action::CommitAndContinue(picked_out, self.preedit()))
             } else {
-                Some(Action::Commit(picked_text))
+                Some(Action::Commit(picked_out))
             }
         } else {
             self.buffer = rest;
             self.cursor = 0;
             self.refresh_pool();
-            Some(Action::CommitAndContinue(picked_text, self.preedit()))
+            Some(Action::CommitAndContinue(picked_out, self.preedit()))
         }
     }
 
@@ -1880,6 +1915,7 @@ impl Engine {
             self.prev_word = None;
         }
 
+        let output_text = self.format_output(&candidate.text, candidate.english);
         if rest.is_empty() {
             self.clear_composing();
             self.remember_phrase();
@@ -1889,11 +1925,11 @@ impl Engine {
                 && self.load_predictions(prev)
             {
                 Picked::Part {
-                    text: candidate.text,
+                    text: output_text,
                     rest: self.preedit(),
                 }
             } else {
-                Picked::Whole(candidate.text)
+                Picked::Whole(output_text)
             }
         } else {
             // 剩下的接着组词：候选按剩下的那截重新查
@@ -1901,7 +1937,7 @@ impl Engine {
             self.cursor = 0;
             self.refresh_pool();
             Picked::Part {
-                text: candidate.text,
+                text: output_text,
                 rest: self.preedit(),
             }
         }
@@ -2079,8 +2115,9 @@ impl Engine {
                 } else {
                     self.prev_word = None;
                 }
+                let out = self.format_output(&candidate.text, candidate.english);
                 self.abandon();
-                candidate.text
+                out
             }
             None => {
                 let raw = std::mem::take(&mut self.buffer);
@@ -4679,5 +4716,41 @@ mod tests {
             ..Settings::default()
         });
         assert_eq!(off.on_key(key(b'/' as u32)), Action::Forward);
+    }
+
+    #[test]
+    fn 离线简繁切换支持候选和上屏转繁体且共享简体用户词频() {
+        let mut engine = engine_with(Settings {
+            traditional: true,
+            ..Settings::default()
+        });
+
+        // `shijie` 在测试词库里为「世界」，`nihaoma` 为「你好吗」→ 繁体「你好嗎」
+        type_letters(&mut engine, "nihaoma");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "你好嗎", "繁体模式候选框应显示繁体：{cands:?}");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("你好嗎".into())
+        );
+
+        // 计算器中文金额大写也同步转繁体（陆 → 陸）
+        for ch in "=4608".chars() {
+            engine.on_key(key(ch as u32));
+        }
+        assert!(
+            engine
+                .preedit()
+                .candidates
+                .contains(&"肆仟陸佰零捌元整".to_string()),
+            "{:?}",
+            engine.preedit().candidates
+        );
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 切回简体后恢复简体输出
+        engine.set_traditional(false);
+        type_letters(&mut engine, "nihaoma");
+        assert_eq!(engine.preedit().candidates[0], "你好吗");
     }
 }

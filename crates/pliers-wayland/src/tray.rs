@@ -80,6 +80,8 @@ struct Snapshot {
     english: bool,
     predict: bool,
     learn: bool,
+    traditional: bool,
+    auto_space: bool,
     indicator: bool,
     candidates: usize,
     toggle: String,
@@ -109,6 +111,8 @@ impl Default for Snapshot {
             english: false,
             predict: false,
             learn: true,
+            traditional: false,
+            auto_space: false,
             indicator: false,
             candidates: 7,
             toggle: String::new(),
@@ -141,6 +145,8 @@ impl Snapshot {
                 "english" => snapshot.english = value == "true",
                 "predict" => snapshot.predict = value == "true",
                 "learn" => snapshot.learn = value == "true",
+                "traditional" => snapshot.traditional = value == "true",
+                "auto_space" => snapshot.auto_space = value == "true",
                 "indicator" => snapshot.indicator = value == "true",
                 "candidates" => snapshot.candidates = value.parse().unwrap_or(7),
                 "toggle" => snapshot.toggle = value.to_string(),
@@ -652,6 +658,28 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         }
         .into(),
         CheckmarkItem {
+            label: "繁体输出".into(),
+            checked: s.traditional,
+            activate: Box::new(|tray: &mut PliersTray| {
+                let next = !tray.snapshot.traditional;
+                tray.snapshot.traditional = next;
+                save(tray, format!("engine.traditional {next}"));
+            }),
+            ..Default::default()
+        }
+        .into(),
+        CheckmarkItem {
+            label: "中英自动空格".into(),
+            checked: s.auto_space,
+            activate: Box::new(|tray: &mut PliersTray| {
+                let next = !tray.snapshot.auto_space;
+                tray.snapshot.auto_space = next;
+                save(tray, format!("engine.auto_space {next}"));
+            }),
+            ..Default::default()
+        }
+        .into(),
+        CheckmarkItem {
             label: "联想候选".into(),
             checked: s.predict,
             activate: Box::new(|tray: &mut PliersTray| {
@@ -1124,6 +1152,8 @@ mod tests {
                 english: true,
                 predict: false,
                 learn: true,
+                traditional: false,
+                auto_space: false,
                 indicator: true,
                 candidates: 7,
                 toggle: "ctrl+space".into(),

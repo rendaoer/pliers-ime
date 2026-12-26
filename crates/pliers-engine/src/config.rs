@@ -341,6 +341,9 @@ pub struct EngineConfig {
     /// 快捷特殊符号面板：非组词态输入 `/` 触发箭头/数学/序号/希腊字母等常用符号
     #[serde(default = "default_true")]
     pub quick_symbol: bool,
+    /// 繁体中文输出：开启后候选与上屏自动转为繁体（用户词频仍与简体无缝共用）
+    #[serde(default)]
+    pub traditional: bool,
 }
 
 impl Default for EngineConfig {
@@ -358,6 +361,7 @@ impl Default for EngineConfig {
             auto_space: false,
             calculator: true,
             quick_symbol: true,
+            traditional: false,
         }
     }
 }
@@ -733,6 +737,7 @@ impl Config {
             auto_space: self.engine.auto_space,
             calculator: self.engine.calculator,
             quick_symbol: self.engine.quick_symbol,
+            traditional: self.engine.traditional,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
@@ -1121,6 +1126,9 @@ impl Config {
             "engine.quick_symbol" => {
                 self.engine.quick_symbol = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
+            "engine.traditional" => {
+                self.engine.traditional = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
@@ -1370,6 +1378,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.auto_space"
         | "engine.calculator"
         | "engine.quick_symbol"
+        | "engine.traditional"
         | "english.enabled"
         | "popup.show_preedit" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),

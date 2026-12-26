@@ -58,6 +58,79 @@ pub fn terminal_rows() -> Option<usize> {
     }
 }
 
+/// 询问终端宽度（列数），非终端或失败时返回 None
+pub fn terminal_cols() -> Option<usize> {
+    if !io::stdout().is_terminal() {
+        return None;
+    }
+    let fd = io::stdout().as_raw_fd();
+    // SAFETY: winsize 是 POD，TIOCGWINSZ 读取当前窗口尺寸
+    let mut ws: libc::winsize = unsafe { std::mem::zeroed() };
+    if unsafe { libc::ioctl(fd, libc::TIOCGWINSZ, &mut ws) } == 0 && ws.ws_col > 0 {
+        Some(ws.ws_col as usize)
+    } else {
+        None
+    }
+}
+
+/// 把一行（可含 ANSI 颜色）截到不超过终端宽度，避免折行后「往上退 N 行」对不上而重复刷屏
+pub fn fit_line(line: &str) -> String {
+    let Some(cols) = terminal_cols() else {
+        return line.to_string();
+    };
+    fit_to_width(line, cols.saturating_sub(1).max(10))
+}
+
+fn fit_to_width(line: &str, max: usize) -> String {
+    if width_ansi(line) <= max {
+        return line.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0usize;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            out.push(ch);
+            if chars.peek() == Some(&'[') {
+                for c in chars.by_ref() {
+                    out.push(c);
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        let w = if is_wide(ch) { 2 } else { 1 };
+        if used + w > max.saturating_sub(1) {
+            break;
+        }
+        out.push(ch);
+        used += w;
+    }
+    out.push_str("…\x1b[0m");
+    out
+}
+
+fn width_ansi(line: &str) -> usize {
+    let mut used = 0usize;
+    let mut chars = line.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        used += if is_wide(ch) { 2 } else { 1 };
+    }
+    used
+}
+
 // ---- 排版小工具（为这点需求引 unicode-width 不划算）-------------------------
 
 /// 一个字符占几列：CJK、全角标点算两列，别的算一列
@@ -480,7 +553,7 @@ impl Picker {
         }
         let lines = self.lines();
         for line in &lines {
-            write!(out, "\x1b[2K{line}\r\n")?;
+            write!(out, "\x1b[2K{}\r\n", fit_line(line))?;
         }
         write!(out, "\x1b[J")?;
         out.flush()?;
@@ -726,6 +799,15 @@ pub fn input_line(title: &str, default: &str) -> io::Result<Option<String>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn 超宽行被截断且保留颜色码() {
+        let line = format!("\x1b[1m{}\x1b[0m", "很长的一行".repeat(20));
+        let fitted = fit_to_width(&line, 20);
+        assert!(width_ansi(&fitted) <= 20, "{}", width_ansi(&fitted));
+        assert!(fitted.ends_with("…\x1b[0m"));
+        assert_eq!(fit_to_width("短行", 20), "短行");
+    }
+
     use super::*;
 
     fn picker() -> Picker {

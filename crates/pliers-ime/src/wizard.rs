@@ -122,7 +122,7 @@ pub fn choose_many_ex(
             ));
         }
         for line in &lines {
-            write!(out, "{line}\r\n")?;
+            write!(out, "{}\r\n", pick::fit_line(line))?;
         }
         out.flush()?;
         *rendered_lines = lines.len();

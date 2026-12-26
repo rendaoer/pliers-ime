@@ -13,109 +13,127 @@
 //! - 打 `/bq` 或 `/emoji`：常用彩绘 Emoji（以及 `/ss` 手势、`/kf` 开发、`/tq` 天气、`/ms` 美食、`/cw` 动物）；
 //! - 若继续输入路径（如 `/etc/nixos/flake.nix`），自动退化为路径原文保留在选词框，空格直接上屏。
 
-struct Group {
-    aliases: &'static [&'static str],
-    items: &'static [&'static str],
+/// 单个快捷符号分组的公开元数据（供 CLI `pliers guide` 动态展示）
+#[derive(Debug, Clone, Copy)]
+pub struct SymbolGroupInfo {
+    pub name: &'static str,
+    pub aliases: &'static [&'static str],
+    pub items: &'static [&'static str],
 }
 
 const QUICK_DEFAULTS: &[&str] = &[
     "→", "←", "✓", "✗", "★", "≠", "≤", "≥", "±", "×", "÷", "℃", "•", "…",
 ];
 
-const GROUPS: &[Group] = &[
-    Group {
+const GROUPS: &[SymbolGroupInfo] = &[
+    SymbolGroupInfo {
+        name: "箭头",
         aliases: &["jt", "arrow", "jiantou"],
         items: &[
             "→", "←", "↑", "↓", "↔", "↕", "⇒", "⇐", "⇔", "↗", "↘", "↙", "↖", "↵", "↩", "↪",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "数学",
         aliases: &["sx", "math", "shuxue"],
         items: &[
             "≠", "≤", "≥", "≈", "±", "×", "÷", "∞", "√", "∑", "∫", "π", "∂", "∆", "∈", "∉",
             "⊂", "⊆", "∪", "∩", "∵", "∴", "∝", "⊥", "∥",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "序号",
         aliases: &["xh", "num", "xuhao"],
         items: &[
             "①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧", "⑨", "⑩", "⑪", "⑫", "Ⅰ", "Ⅱ", "Ⅲ", "Ⅳ",
             "Ⅴ", "Ⅵ", "Ⅶ", "Ⅷ", "Ⅸ", "Ⅹ",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "常用标记",
         aliases: &["fh", "sym", "mark", "fuhao"],
         items: &[
             "✓", "✗", "✔", "✘", "★", "☆", "♥", "♦", "♠", "♣", "•", "·", "※", "§", "¶", "†",
             "‡", "©", "®", "™", "°", "№",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "希腊字母",
         aliases: &["xl", "greek", "xila"],
         items: &[
             "α", "β", "γ", "δ", "ε", "ζ", "η", "θ", "λ", "μ", "ν", "ξ", "π", "ρ", "σ", "τ",
             "φ", "χ", "ψ", "ω", "Δ", "Σ", "Ω", "Φ", "Ψ", "Λ", "Θ",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "单位货币",
         aliases: &["dw", "unit", "danwei"],
         items: &[
             "℃", "℉", "°", "‰", "¥", "$", "€", "£", "¢", "㎡", "㎥", "㎞", "㎏", "㎜", "㎝",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "排版标点",
         aliases: &["bd", "punct", "biaodian"],
         items: &[
             "「", "」", "『", "』", "【", "】", "〔", "〕", "〈", "〉", "《", "》", "—", "…",
             "·", "～", "、",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "几何方块",
         aliases: &["fk", "box", "geo", "fangkuai"],
         items: &[
             "■", "□", "▪", "▫", "▲", "△", "▼", "▽", "◆", "◇", "○", "●", "◎", "◯", "◀", "▶",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "带圈序数",
         aliases: &["xq", "week", "xingqi"],
         items: &["㈠", "㈡", "㈢", "㈣", "㈤", "㈥", "㈦", "㈧", "㈨", "㈩"],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "常用表情",
         aliases: &["bq", "emoji", "em", "biaoqing"],
         items: &[
             "😀", "😂", "🤣", "😊", "😍", "🤔", "😅", "😭", "😎", "🥳", "👍", "👎", "👏", "🙏",
             "👌", "🎉", "🔥", "❤️", "✨", "🚀", "💡", "✅", "❌", "⚠️", "💯", "👀", "🤝", "💪",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "手势表情",
         aliases: &["ss", "hand", "shoushi"],
         items: &[
             "👍", "👎", "👌", "👏", "🙏", "🤝", "✌️", "🤞", "🤘", "👋", "💪", "🫶", "👆", "👇",
             "👈", "👉", "🫡",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "开发工作",
         aliases: &["kf", "dev", "code", "kaifa"],
         items: &[
             "🚀", "🐛", "✨", "🔥", "💡", "📝", "🔧", "⚙️", "📦", "🔒", "🔑", "⚡", "✅", "❌",
             "⚠️", "🚧", "📌", "🏷️", "💻", "🖥️", "🤖", "🧪", "📊",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "天气自然",
         aliases: &["tq", "weather", "tianqi"],
         items: &[
             "☀️", "⛅", "☁️", "🌧️", "⛈️", "❄️", "🌈", "⚡", "🔥", "💧", "🌊", "🌸", "🌹", "🍀",
             "🌲", "🌙", "⭐",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "美食饮品",
         aliases: &["ms", "food", "meishi"],
         items: &[
             "☕", "🍵", "🧋", "🍺", "🍷", "🍜", "🍚", "🥟", "🍕", "🍔", "🍣", "🍰", "🍉", "🍓",
             "🍎", "🍑",
         ],
     },
-    Group {
+    SymbolGroupInfo {
+        name: "动物表情",
         aliases: &["cw", "animal", "chongwu"],
         items: &[
             "🐱", "🐶", "🐼", "🦊", "🐰", "🐻", "🐯", "🦁", "🐸", "🐧", "🦆", "🦉", "🐳", "🦋",
@@ -123,6 +141,16 @@ const GROUPS: &[Group] = &[
         ],
     },
 ];
+
+/// 返回全部快捷符号/Emoji 分组（供帮助页动态展示）
+pub fn groups() -> &'static [SymbolGroupInfo] {
+    GROUPS
+}
+
+/// 返回单独输入 `/` 时的默认速选符号
+pub fn quick_defaults() -> &'static [&'static str] {
+    QUICK_DEFAULTS
+}
 
 /// 判断以 `/` 开头的缓冲是否已经转成路径/命令原文（例如 `/etc/nixos`、`/var-log`、`/Users`）：
 /// 一旦后续出现 `/`、`-`、`_`、`.`、`:`、数字或大写字母，就视为路径原文而不再把数字当选词键。

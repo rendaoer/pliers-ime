@@ -16,6 +16,7 @@ mod dict_cmd;
 mod doctor;
 mod english;
 mod fetch;
+mod guide;
 mod help;
 mod init;
 mod lookup;
@@ -102,6 +103,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         Some("toggle") => client::toggle_command(&args[1..]),
         Some("reload") => client::reload_command(&args[1..]),
         Some("lookup") => lookup::command(&args[1..]),
+        Some("guide") => guide::command(&args[1..]),
         Some("user") => user_cmd::command(&args[1..]),
         Some("dict") => dict_cmd::command(&args[1..]),
         Some("completions") => completions::command(&args[1..]),

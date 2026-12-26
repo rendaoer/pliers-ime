@@ -51,6 +51,7 @@ fn bash() -> String {
     let scheme_subs = SCHEME_SUBS.join(" ");
     let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
     let shells = SHELLS.join(" ");
+    let guide_topics = crate::guide::TOPICS.join(" ");
 
     let mut value_cases = String::new();
     for spec in settings::SETTINGS {
@@ -147,6 +148,9 @@ fn bash() -> String {
     completions)
       COMPREPLY=($(compgen -W "{shells}" -- "$cur"))
       ;;
+    guide)
+      COMPREPLY=($(compgen -W "{guide_topics} --help" -- "$cur"))
+      ;;
     skin)
       if [[ $COMP_CWORD -eq 2 ]]; then
         COMPREPLY=($(compgen -W "{skin_subs} --help" -- "$cur"))
@@ -181,6 +185,7 @@ fn zsh() -> String {
     let scheme_subs = SCHEME_SUBS.join(" ");
     let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
     let shells = SHELLS.join(" ");
+    let guide_topics = crate::guide::TOPICS.join(" ");
 
     let mut value_cases = String::new();
     for spec in settings::SETTINGS {
@@ -259,6 +264,9 @@ _pliers() {{
     completions)
       _values shell {shells}
       ;;
+    guide)
+      _values topic {guide_topics} --help
+      ;;
     skin)
       if (( CURRENT == 3 )); then
         _values subcommand {skin_subs} --help
@@ -302,6 +310,7 @@ fn fish() -> String {
         ("toggle", "切换中英文"),
         ("reload", "热重载配置文件"),
         ("lookup", "命令行试打候选"),
+        ("guide", "高级功能与符号表速查"),
         ("user", "查看与清理个人学习数据"),
         ("completions", "生成 Shell 补全"),
         ("version", "打印版本"),
@@ -318,6 +327,7 @@ fn fish() -> String {
     let scheme_subs = SCHEME_SUBS.join(" ");
     let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
     let shells = SHELLS.join(" ");
+    let guide_topics = crate::guide::TOPICS.join(" ");
 
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -a 'pinyin english all'\n");
     out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -s f -l force -d '强制覆盖'\n");
@@ -351,6 +361,9 @@ fn fish() -> String {
     }
     out.push_str(&format!(
         "complete -c pliers -n '__fish_seen_subcommand_from completions' -a '{shells}'\n"
+    ));
+    out.push_str(&format!(
+        "complete -c pliers -n '__fish_seen_subcommand_from guide' -a '{guide_topics}'\n"
     ));
     out.push_str(&format!(
         "complete -c pliers -n '__fish_seen_subcommand_from skin; and not __fish_seen_subcommand_from {skin_subs}' -a '{skin_subs}'\n"
@@ -659,6 +672,13 @@ export extern "pliers scheme validate" [
 ]
 
 export extern "pliers scheme dir" [
+  --help(-h)
+]
+
+def "nu-complete pliers guide-topics" [] { ["all" "keys" "symbols" "tools" "modes"] }
+
+export extern "pliers guide" [
+  topic?: string@"nu-complete pliers guide-topics" # 速查主题（all / keys / symbols / tools / modes）
   --help(-h)
 ]
 "#,

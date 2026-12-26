@@ -395,7 +395,8 @@ pliers config set engine.capital_english true
 
 ## 命令行小帮手
 
-* **补全**：`pliers completions bash|zsh|fish` 打印补全脚本，例如
+* **高级功能速查**：`pliers guide` 一键查看所有按键配置、`/` 符号与 Emoji 触发词表、`=` 计算器、动态时间/UUID/ISO、自定义短语与简繁开关；支持按主题过滤：`pliers guide keys`、`pliers guide symbols`、`pliers guide tools`、`pliers guide modes`。
+* **补全**：`pliers completions bash|zsh|fish|nu` 打印补全脚本，例如
   `pliers completions fish > ~/.config/fish/completions/pliers.fish`。
   动词、种类、能 `set` 的配置项都会补。
 * **敲错有提示**：`pliers stauts` → 你是不是想输 `pliers status`；

@@ -24,6 +24,7 @@ pub const VERBS: &[&str] = &[
     "toggle",
     "reload",
     "lookup",
+    "guide",
     "user",
     "completions",
     "version",
@@ -58,6 +59,7 @@ pub fn top() -> String {
         ("pliers doctor", "环境自检：字体、词库、Wayland 协议、下载工具"),
         ("pliers status [种类]", "查看实例与词库状态（支持 --json）"),
         ("pliers lookup <输入>", "命令行试打：不启输入法直接看候选与耗时"),
+        ("pliers guide [主题]", "高级功能速查：翻页/选词、符号/Emoji、计算器、短语与简繁"),
     ] {
         out.push_str(&line_cmd(cmd, desc));
     }
@@ -102,7 +104,7 @@ pub fn top() -> String {
 
     out.push('\n');
     out.push_str(&ui::dim(
-        "提示：运行 `pliers <命令> --help` 看详细选项；`pliers config list` 看全部可配置项。\n",
+        "提示：运行 `pliers <命令> --help` 看详细选项；`pliers guide` 看高级输入技巧与符号表；`pliers config list` 看全部配置项。\n",
     ));
     out
 }
@@ -338,6 +340,17 @@ pub fn subcommand(cmd: &str) -> String {
             out.push_str("  中文主词库（建议三选一）：cn-wanxiang（万象）| cn-ice（雾凇）| cn-base（白霜基础）\n");
             out.push_str("  中文扩展包（按需叠加）：cn-zhwiki（维基百科）| cn-emoji（表情）| cn-ext | cn-tencent | cn-others\n");
             out.push_str("  英文词包（可全开）：en-os（系统/硬件）| en-dev（编程/运维）| en-ai（AI/平台）| en-acronyms（缩写）\n");
+        }
+        "guide" => {
+            out.push_str(&format!("{}\n\n", ui::bold("pliers guide [主题]")));
+            out.push_str("打印高级输入功能速查手册（按键与翻页/选词配置、`/` 符号与 Emoji 表、`=` 计算器、动态时间/UUID/ISO、自定义短语、简繁切换等）。\n\n");
+            out.push_str(&ui::heading("可选主题"));
+            out.push('\n');
+            out.push_str(&line_cmd("pliers guide / all", "查看完整高级功能速查总览"));
+            out.push_str(&line_cmd("pliers guide keys", "按键表、编码光标编辑、翻页与选词配置方案、以词定字"));
+            out.push_str(&line_cmd("pliers guide symbols", "全部 `/` 快捷特殊符号与彩绘 Emoji 分组触发词表"));
+            out.push_str(&line_cmd("pliers guide tools", "`=` 计算器与金融大写、动态时间/UUID/ISO、自定义短语模板"));
+            out.push_str(&line_cmd("pliers guide modes", "离线简繁、盘古之白、大写英文补全、长句分段与隐私模式"));
         }
         "completions" => {
             out.push_str(&format!(

@@ -100,6 +100,7 @@ impl SettingSpec {
             "engine.bracket_pick" => config.engine.bracket_pick.to_string(),
             "engine.snippets" => config.engine.snippets.clone(),
             "engine.auto_space" => config.engine.auto_space.to_string(),
+            "engine.calculator" => config.engine.calculator.to_string(),
             "english.enabled" => config.english.enabled.to_string(),
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
@@ -374,6 +375,14 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "auto_space",
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "盘古之白：连续提交的汉字与英文/数字之间自动补半角空格",
+    },
+    SettingSpec {
+        key: "engine.calculator",
+        label: "快捷计算器",
+        group: "习惯",
+        status_field: "calculator",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "输入 = 触发内联表达式求值与中文金额大写（如 =128*36）",
     },
     SettingSpec {
         key: "dict.packs",

@@ -14,6 +14,7 @@
 //! 拆开的好处：换输入方案（全拼↔双拼↔五笔）改配置文件就行；加词、调权重改数据库就行；
 //! 都不需要动这个文件。
 
+pub mod calc;
 pub mod config;
 pub mod custom_scheme;
 pub mod dict;
@@ -231,6 +232,8 @@ pub struct Settings {
     pub snippets: snippets::Snippets,
     /// 中英文自动加空格（盘古之白）：在连续提交的汉字与 ASCII 字母/数字交界自动补半角空格
     pub auto_space: bool,
+    /// 内联快捷计算器与金额大写（`=` 前缀触发）
+    pub calculator: bool,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -263,6 +266,7 @@ impl Default for Settings {
             bracket_pick: true,
             snippets: snippets::Snippets::default(),
             auto_space: false,
+            calculator: true,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
@@ -502,6 +506,8 @@ pub struct Engine {
     snippets: snippets::Snippets,
     /// 中英文自动加空格开关（盘古之白）
     auto_space: bool,
+    /// 内联快捷计算器开关（`=` 前缀触发）
+    calculator: bool,
     /// 上一次落入当前输入框的末尾字符（供盘古之白判断中英边界；失焦/移动光标/退格时清空）
     last_committed_tail: Option<char>,
     /// 当前焦点是否处于敏感输入框（如浏览器无痕窗口 / 密码框），由平台前端通知
@@ -568,6 +574,7 @@ impl Engine {
             bracket_pick: settings.bracket_pick,
             snippets: settings.snippets,
             auto_space: settings.auto_space,
+            calculator: settings.calculator,
             last_committed_tail: None,
             sensitive: false,
             prev_word: None,
@@ -719,6 +726,11 @@ impl Engine {
         self.page() * self.limit
     }
 
+    /// 当前是否处于内联快捷计算器模式（`=` 开头）
+    fn in_calc_mode(&self) -> bool {
+        self.calculator && self.buffer.starts_with('=')
+    }
+
     /// 这串是不是"英文/代码原文"：里面混着大写字母或连接符号（`- _ . / : @ +` 等）。
     /// 是的话不再匹配中文拼音，但会把原文（以及纯字母时的大小写感知英文补全）保留在选词框内，
     /// 避免选词框突然消失；默认选中原文，空格/回车直接上屏
@@ -750,6 +762,14 @@ impl Engine {
     fn refresh_pool(&mut self) {
         if self.buffer.is_empty() {
             self.pool.clear();
+            return;
+        }
+        if self.in_calc_mode() {
+            self.pool = calc::candidates(&self.buffer)
+                .into_iter()
+                .map(|text| Candidate::whole(text, &self.buffer).as_raw())
+                .collect();
+            self.pool.truncate(self.pool_size);
             return;
         }
         if self.literal() {
@@ -1407,9 +1427,32 @@ impl Engine {
             return Action::Forward;
         }
 
+        // 内联快捷计算器：非组词态下按 `=` 进入计算器模式；已在计算器模式时直接接收数字与运算符
+        if !composing && self.calculator && key.key == Key::Char('=') {
+            if predicting {
+                self.dismiss_prediction();
+            }
+            self.buffer.push('=');
+            self.eat(key.keycode);
+            return self.changed();
+        }
+        if self.in_calc_mode() {
+            let expr_ch = match key.key {
+                Key::Char(ch) if calc::is_expr_char(ch) => Some(ch),
+                Key::KeypadDigit(d @ 0..=9) => Some((b'0' + d) as char),
+                _ => None,
+            };
+            if let Some(ch) = expr_ch {
+                self.buffer.push(ch);
+                self.eat(key.keycode);
+                return self.changed();
+            }
+        }
+
         // 能进组词的字符：由当前方案决定（全拼 a-z 且组词中支持 `'` 隔音、微软双拼含 `;`、自定义码表按 alphabet）。
-        // 大写有自己的去处，见下面那段
-        if let Key::Char(ch) = key.key
+        // 大写有自己的去处，见下面那段；计算器模式下只接收上方表达式字符
+        if !self.in_calc_mode()
+            && let Key::Char(ch) = key.key
             && !ch.is_ascii_uppercase()
             && if composing {
                 self.scheme.accepts_in_composing(ch.to_ascii_lowercase())
@@ -1501,6 +1544,7 @@ impl Engine {
         // 组词当中还要先把候选上屏（`nihao,` → 「你好，」），一步到位 ——
         // 走的是 commit_string，不用转发原键，所以应用收到的一定是全角那个
         if self.chinese_punctuation
+            && !self.in_calc_mode()
             && let Key::Char(ch) = key.key
             && let Some(punctuation) = self.map_chinese_punctuation(ch)
         {
@@ -1612,8 +1656,8 @@ impl Engine {
             }
 
             // 数字 1-9（主键盘和小键盘）：直接选第几个候选上屏
-            //（拼音里的数字没法组词，吃掉不亏）
-            k if (composing || predicting) && k.selection_digit().is_some() => {
+            //（拼音里的数字没法组词，吃掉不亏；计算器模式下数字已由上方分支吃进表达式）
+            k if (composing || predicting) && !self.in_calc_mode() && k.selection_digit().is_some() => {
                 let index = k.selection_digit().unwrap();
                 // 数字选的是**这一页**的第几个：超出一页（`limit`）或者这一页没那么多个，
                 // 组词中就吞掉；联想状态下按到空位就收掉联想把数字放给应用
@@ -4491,5 +4535,48 @@ mod tests {
             engine.on_key(key(KEY_SPACE)),
             Action::Commit("hello".into())
         );
+    }
+
+    #[test]
+    fn 内联快捷计算器与中文金额大写() {
+        let mut engine = engine();
+        // 输入 `=128*36`：第 1 位为 4608，同时给出等式、金融大写、中文小写
+        for ch in "=128*36".chars() {
+            engine.on_key(key(ch as u32));
+        }
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "4608", "{cands:?}");
+        assert_eq!(cands[1], "128*36=4608", "{cands:?}");
+        assert_eq!(cands[2], "肆仟陆佰零捌元整", "{cands:?}");
+        assert_eq!(cands[3], "四千六百零八", "{cands:?}");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("4608".into())
+        );
+
+        // 带括号和小数：`=(199+299)*0.8` → `398.4`，不被中文标点拦截括号
+        for ch in "=(199+299)*0.8".chars() {
+            engine.on_key(key(ch as u32));
+        }
+        assert_eq!(engine.preedit().candidates[0], "398.4");
+        // 切到金额大写上屏
+        engine.on_key(key(KEY_RIGHT));
+        engine.on_key(key(KEY_RIGHT));
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("叁佰玖拾捌元肆角整".into())
+        );
+
+        // 只敲一个 `=` 再按空格直接输出 `=`，不干扰正常输入
+        engine.on_key(key(b'=' as u32));
+        assert_eq!(engine.preedit().candidates, ["="]);
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("=".into()));
+
+        // 关闭开关后 `=` 原样转发
+        let mut off = engine_with(Settings {
+            calculator: false,
+            ..Settings::default()
+        });
+        assert_eq!(off.on_key(key(b'=' as u32)), Action::Forward);
     }
 }

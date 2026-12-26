@@ -341,14 +341,14 @@ pub const SETTINGS: &[SettingSpec] = &[
         group: "习惯",
         status_field: "page_keys",
         kind: ValueKind::Choice(&[
+            "arrows,page",
             "arrows,page,tab",
             "page,tab",
-            "arrows,page",
-            "arrows,page,tab,bracket",
-            "arrows,page,tab,minus_equal",
+            "arrows,page,bracket",
+            "arrows,page,minus_equal",
             "arrows,page,comma_period",
         ]),
-        desc: "候选框整页翻页键（arrows / page / tab / bracket / minus_equal / comma_period；去掉 arrows 或 tab 时对应键变为逐个选词）",
+        desc: "候选框整页翻页键（arrows / page / tab / bracket / minus_equal / comma_period；未加 arrows 或 tab 时对应键用于逐个选词）",
     },
     SettingSpec {
         key: "engine.left_right",

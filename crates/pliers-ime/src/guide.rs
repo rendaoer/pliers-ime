@@ -77,8 +77,9 @@ fn section_keys() -> String {
     out.push('\n');
     for (k, v) in [
         ("← / → / Home / End", "默认在预编辑编码中移动光标编辑（中间可插字、Backspace 删左、Del 删右）"),
-        ("Tab / Shift+Tab", "默认多页整页翻页、单页内切换候选（配合数字键 1–9 或空格选词）"),
-        ("↑ / ↓ / PgUp / PgDn", "默认整页翻页；从 page_keys 去掉 arrows 后 ↑/↓ 改为上下逐个选词"),
+        ("Tab / Shift+Tab", "默认逐个选择下一个/上一个候选（跨页自动翻页；加入 page_keys 后可整页翻）"),
+        ("↑ / ↓ / PgUp / PgDn", "默认整页上下翻页；从 page_keys 去掉 arrows 后 ↑/↓ 改为上下逐个选词"),
+        ("Ctrl + 空格", "默认切换中英文（可通过 engine.toggle_keys 增加轻按 Shift）"),
         ("[ / ]（以词定字）", "对多字中文词按 [ 取首字、] 取尾字（如「深邃」+] → 邃；开 bracket 翻页时翻页优先）"),
         ("Del（光标在末尾）", "删掉自己分段拼出的整句，或清除词库词的个人调频恢复默认权重（绝不删词库词）"),
         ("Enter / Esc", "Enter 原样提交原始编码（不交给应用）；Esc 取消本次组词"),
@@ -89,23 +90,23 @@ fn section_keys() -> String {
     out.push_str(&format!("\n  {}\n", ui::bold("常用翻页 / 选词配置方案：")));
     for (cmd, desc) in [
         (
+            "pliers config set engine.page_keys arrows,page",
+            "默认：↑/↓ + PgUp/Dn 整页翻页，Tab/Shift+Tab 逐个选词，←/→ 改编码光标",
+        ),
+        (
             "pliers config set engine.page_keys arrows,page,tab",
-            "默认：↑/↓ + Tab + PgUp/Dn 翻页，←/→ 改编码光标",
+            "Tab 翻页模式：Tab/Shift+Tab 也整页翻页，配合数字键 1–9 选词",
         ),
         (
             "pliers config set engine.page_keys page,tab",
             "竖排推荐：↑/↓ 上下逐个选词，Tab + PgUp/Dn 翻页",
         ),
         (
-            "pliers config set engine.page_keys arrows,page",
-            "经典 Tab 选词：Tab/Shift+Tab 逐个切候选，↑/↓ 翻页",
-        ),
-        (
             "pliers config set engine.left_right candidate",
             "传统横排：←/→ 改为左右逐个选词（切回 cursor 恢复光标编辑）",
         ),
         (
-            "pliers config set engine.page_keys arrows,page,tab,minus_equal",
+            "pliers config set engine.page_keys arrows,page,minus_equal",
             "额外启用 - / = 翻页（或把 minus_equal 换成 bracket 启用 [/]）",
         ),
     ] {

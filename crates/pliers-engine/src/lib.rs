@@ -153,11 +153,12 @@ pub struct PageKeys {
 
 impl Default for PageKeys {
     fn default() -> Self {
-        // 默认用 ↑/↓、PageUp/PageDown 与 Tab/Shift+Tab 整页翻页，释放 `-` `=` 与 `[` `]`
+        // 默认用 ↑/↓ 和 PageUp/PageDown 整页翻页；Tab/Shift+Tab 默认逐个切换候选，
+        // 释放 `-` `=` 与 `[` `]`（均可通过 `engine.page_keys` 自定义）
         Self {
             arrows: true,
             page: true,
-            tab: true,
+            tab: false,
             minus_equal: false,
             bracket: false,
             comma_period: false,
@@ -3138,22 +3139,32 @@ mod tests {
     }
 
     #[test]
-    fn tab_和_shift_tab_整页翻页() {
+    fn tab_默认逐个选候选_配置后可整页翻页() {
+        // 默认：Tab / Shift+Tab 逐个选择下一个/上一个候选（绕圈，跨页自动翻页）
         let mut engine = engine();
         type_letters(&mut engine, "ni");
         assert_eq!(engine.preedit().pages, 3);
-        // 多页时 Tab 整页向后翻，Shift+Tab 整页向前翻（绕圈）
         engine.on_key(key(KEY_TAB));
-        assert_eq!((engine.preedit().page, engine.preedit().selected), (1, 0));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 1));
         engine.on_key(key(KEY_TAB));
-        assert_eq!((engine.preedit().page, engine.preedit().selected), (2, 0));
-        engine.on_key(key(KEY_TAB));
-        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 0));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 2));
         engine.on_key(key(KEY_ISO_LEFT_TAB));
-        assert_eq!((engine.preedit().page, engine.preedit().selected), (2, 0));
-        // 翻页后直接用数字键 2 选当前页第 2 个词上屏
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 1));
         let second = engine.preedit().candidates[1].clone();
-        assert_eq!(engine.on_key(key(0x32)), Action::Commit(second));
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit(second));
+
+        // 显式在 page_keys 加入 `tab` 后，Tab / Shift+Tab 变为整页翻页
+        let mut paged = engine_with(Settings {
+            page_keys: PageKeys::parse(&["arrows".into(), "page".into(), "tab".into()]).unwrap(),
+            ..Settings::default()
+        });
+        type_letters(&mut paged, "ni");
+        paged.on_key(key(KEY_TAB));
+        assert_eq!((paged.preedit().page, paged.preedit().selected), (1, 0));
+        paged.on_key(key(KEY_TAB));
+        assert_eq!((paged.preedit().page, paged.preedit().selected), (2, 0));
+        paged.on_key(key(KEY_ISO_LEFT_TAB));
+        assert_eq!((paged.preedit().page, paged.preedit().selected), (1, 0));
     }
 
     #[test]
@@ -3402,16 +3413,21 @@ mod tests {
     }
 
     #[test]
-    fn 上下与tab整页翻页() {
+    fn 上下与page整页翻页_tab逐个选词() {
         let mut engine = engine();
         type_letters(&mut engine, "ni");
-        // ↑↓ 与 Tab/Shift+Tab 都整页翻页
+        // ↑↓ 与 PageUp/PageDown 整页翻页
         engine.on_key(key(KEY_DOWN));
         assert_eq!((engine.preedit().page, engine.preedit().selected), (1, 0));
-        engine.on_key(key(KEY_TAB));
+        engine.on_key(key(KEY_PAGE_DOWN));
         assert_eq!((engine.preedit().page, engine.preedit().selected), (2, 0));
         engine.on_key(key(KEY_UP));
         assert_eq!((engine.preedit().page, engine.preedit().selected), (1, 0));
+        engine.on_key(key(KEY_PAGE_UP));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 0));
+        // Tab / Shift+Tab 逐个切换候选
+        engine.on_key(key(KEY_TAB));
+        assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 1));
         engine.on_key(key(KEY_ISO_LEFT_TAB));
         assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 0));
     }
@@ -3470,7 +3486,7 @@ mod tests {
         let mut engine = engine();
         type_letters(&mut engine, "nihao");
         engine.on_key(key(KEY_TAB));
-        assert_eq!(engine.preedit().page, 1);
+        assert_eq!(engine.preedit().selected, 1);
         engine.on_key(key(KEY_BACKSPACE));
         assert_eq!((engine.preedit().page, engine.preedit().selected), (0, 0));
     }

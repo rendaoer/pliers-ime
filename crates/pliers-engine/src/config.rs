@@ -306,9 +306,9 @@ pub struct EngineConfig {
     /// 中英文切换键，可以写多个：`"ctrl+space"`、`"shift"`。空数组 = 不要切换键
     #[serde(default = "default_toggle_keys")]
     pub toggle_keys: Vec<String>,
-    /// 候选框整页翻页键，默认 `["arrows", "page", "tab"]`（释放 `-` `=` 与 `[` `]`）；
-    /// 可选：`"arrows"`（↑/↓，关闭后 ↑/↓ 改为上下逐个选词）、`"page"`（PageUp/PageDown）、
-    /// `"tab"`（Tab/Shift+Tab，关闭后改为逐个选词）、`"minus_equal"`（-/=）、
+    /// 候选框整页翻页键，默认 `["arrows", "page"]`（↑/↓、PageUp/PageDown 翻页；Tab 默认逐个选词，释放 `-` `=` 与 `[` `]`）；
+    /// 可选：`"arrows"`（↑/↓，关闭后改为上下逐个选词）、`"page"`（PageUp/PageDown）、
+    /// `"tab"`（Tab/Shift+Tab 整页翻页，默认关闭即逐个选词）、`"minus_equal"`（-/=）、
     /// `"bracket"`（[/]）、`"comma_period"`（,/.，关中文标点时生效）
     #[serde(default = "default_page_keys")]
     pub page_keys: Vec<String>,
@@ -381,7 +381,7 @@ fn default_toggle_keys() -> Vec<String> {
 }
 
 fn default_page_keys() -> Vec<String> {
-    vec!["arrows".to_string(), "page".to_string(), "tab".to_string()]
+    vec!["arrows".to_string(), "page".to_string()]
 }
 
 fn default_true() -> bool {

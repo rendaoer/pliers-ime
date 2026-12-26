@@ -44,14 +44,14 @@ kind = "full-pinyin"
 # 空数组 [] = 不要切换键（那就一直是中文）
 # toggle_keys = ["ctrl+space", "shift"]
 
-# 候选框整页翻页键（默认 arrows + page + tab，把 `-` `=` 和 `[` `]` 释放给输入/以词定字）：
+# 候选框整页翻页键（默认 arrows + page：↑/↓ 和 PageUp/PageDown 翻页，Tab 默认逐个选词，释放 `-` `=` 与 `[` `]`）：
 #   "arrows"       ↑ / ↓（未启用时，↑ / ↓ 自动变为上下逐个切换候选）
 #   "page"         PageUp / PageDown
-#   "tab"          Tab / Shift+Tab（多页时整页翻页；未启用时始终逐个切换候选）
+#   "tab"          Tab / Shift+Tab（多页时整页翻页；未启用时逐个切换候选）
 #   "bracket"      [ / ]（组词中优先翻页，优先于以词定字）
 #   "minus_equal"  - / =（传统微软拼音习惯）
 #   "comma_period" , / .（关闭中文标点时生效）
-# page_keys = ["arrows", "page", "tab"]
+# page_keys = ["arrows", "page"]
 
 # 组词中 ← / → 方向键行为：
 #   "cursor"     移动预编辑编码光标，方便在拼音中间插删改字（默认）

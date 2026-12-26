@@ -19,12 +19,15 @@ pliers                                       # 启动输入法，打 nihao + 空
 ## 特性
 
 * **多种输入方案与自定义输入法**：内置全拼（支持模糊音）、双拼（自然码 / 小鹤 / 微软）、五笔 / 码表，支持通过 `~/.config/pliers/schemes/*.toml` 定义自定义输入法（内联/纯文本/SQLite 码表、自定义双拼键位、满码自动上屏）
-* **英文补全**：内置约 2.5 万词表，切不出拼音时自动给出英文补全（`hel` → help/hello）
-* **原生 Wayland 渲染与自定义皮肤**：无 GUI 框架，支持 7 套内置主题及 `~/.config/pliers/skins/*.toml` 自定义皮肤（配色、横/竖排布局、圆角、字号、字体、框内编码栏，保存即热更新）
-* **系统托盘**：自动注册 `StatusNotifierItem`（支持 Noctalia / waybar / KDE），左键切中英文，右键改配置
-* **SQLite 词库**：基于 rusqlite，词库与用户数据分离，支持直接用 SQL 加词调权
-* **命令行工具**：提供 `init` / `doctor` / `status` / `lookup` / `scheme` / `skin` / `fetch` / `build` / `update` / `config` / `set`、子命令 `--help`、`--json` 输出及 bash/zsh/fish/Nushell 补全
-* **Nix 支持**：内置 flake 与 Home Manager 模块
+* **中英混输与分类词包**：内置万象 / 雾凇 / zhwiki / 技术英文分类词包与 `cn-emoji` 彩绘表情词包（支持全拼/双拼/英文直出 Noto Color Emoji），精确英文词优先、大小写混合保留选词框、支持 `pliers dict` 交互管理
+* **高效输入工具箱**：
+  * **以词定字**：组词中 `[` 取首字、`]` 取尾字，告别生僻单字翻页
+  * **自定义短语与动态模板**：`snippets.toml` / `[snippets]` 热重载，内置 `时间` / `日期` / `星期` / `uuid` / `iso` 与 `{date}`/`{uuid}` 动态模板
+  * **内联计算器 & 符号面板**：`=` 触发四则/幂运算与中文金额大写（`=128*36`），`/` 触发箭头/数学/序号/希腊字母等特殊符号并自动兼容 `/etc/nixos` 路径原文
+  * **编码内光标编辑 & 离线简繁**：`←`/`→`/`Home`/`End` 直接在预编辑串中插删改字，`Tab`/`Shift+Tab` 整页翻页；内置离线简繁一键切换（与简体共用学习词频）与可选盘古之白（`engine.auto_space`，默认关）
+* **原生 Wayland 渲染与自定义皮肤**：无 GUI 框架，默认 `auto` 浅/深色跟随系统主题 + 7 套内置主题与自定义皮肤，支持全彩位图 Emoji 与多字体缺字过滤（无豆腐块）
+* **系统托盘与隐私保护**：自动注册 `StatusNotifierItem`（Noctalia / waybar / KDE），左键切中英文、右键改配置；`user.db` 自动收紧 `0600` 权限，密码框与无痕窗口自动暂停学习
+* **命令行工具与 Nix 支持**：提供 `init` / `doctor` / `status` / `lookup` / `dict` / `user` / `scheme` / `skin` / `config` / `set`，内置 flake 与 Home Manager 模块
 
 ## 文档
 

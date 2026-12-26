@@ -147,11 +147,35 @@ toggle_keys = ["ctrl+space"]   # 中英切换键：ctrl+space / shift（轻按�
 page_keys = ["arrows", "page"] # 整页翻页键：arrows(↑↓) / page(PgUp/Dn) / bracket([]) / minus_equal(-=) / comma_period(,.)
 start_mode = "chinese"         # 启动模式：chinese | english
 indicator = true               # 切换时那个「中」/「英」小方块
-chinese_punctuation = true     # 中文模式下 , → ，（英文/代码串中的 - _ . / : @ + 会智能并入原文）
+chinese_punctuation = true     # 中文模式下 , → ，（配对引号 “”/‘’；数字后 . : 保持半角）
 predict = false                # 上屏后联想下一个词（按 user_bigram 推荐，默认关）
+learn = true                   # 记录学习词频到 user.db（false = 全局隐私模式，只读不写）
+bracket_pick = true            # 以词定字：[ 取当前词首字、] 取尾字（未开 bracket 翻页时生效）
+snippets = ""                  # 自定义短语 TOML 文件路径（留空默认加载 ~/.config/pliers/snippets.toml）
+auto_space = false             # 中英文自动加空格（盘古之白，默认关）
+calculator = true              # = 前缀内联快捷计算器与中文金额大写
+quick_symbol = true            # / 前缀快捷特殊符号面板（自动兼容 /etc/... 路径原文）
+traditional = false            # 离线简繁转换：开启后输出繁体中文（与简体共用学习词频）
+capital_english = false        # 中文模式下敲首字母大写自动进英文补全（默认关，保持 CapsLock 直通）
 ```
 
-这几项的运行时效果见[使用](usage.md#中英文切换)和[使用](usage.md#中文标点)。
+### 自定义短语（`[snippets]` 与 `snippets.toml`）
+
+既可以在 `~/.config/pliers/snippets.toml` 独立维护（输入法自动热监听，保存即生效），也可以直接在 `config.toml` 中内联 `[snippets]` 段（内联优先）：
+
+```toml
+[snippets]
+mail = "alice@example.com"
+addr = ["北京市海淀区", "上海市浦东新区"]
+todo = "TODO({date}): "
+shrug = "¯\\_(ツ)_/¯"
+"邮箱" = "alice@example.com"
+```
+
+* 支持动态模板占位符：`{date}`、`{time}`、`{datetime}`、`{iso}`、`{timestamp}`、`{uuid}`。
+* 内置常用触发词：`时间` / `time`、`现在` / `now`、`日期` / `今天` / `date`、`明天` / `昨天`、`星期` / `week`、`时间戳` / `timestamp`、`iso`、`uuid`。
+
+这几项的运行时效果见[使用](usage.md#实用效率工具)。
 
 ## 英文候选（english）
 
@@ -235,7 +259,7 @@ sel_fg = "#1e1e2e"
 ```bash
 pliers status [--json]                    # 实例现状 + 词库（给个种类就只看那一块）
 pliers config                             # 交互模式：上下选着改配置文件（支持 `/` 搜索过滤）
-pliers config list [--json]               # 分组列出全部 20 项可配置项及当前值
+pliers config list [--json]               # 分组列出全部可配置项及当前值
 pliers config get <项> [--json]           # 读取单项配置值
 pliers config set <项> [值]               # 写配置文件（保留注释并热重载；缺值弹选择器，-t 仅改内存）
 pliers config show | edit | init          # 查看内容 / $VISUAL|$EDITOR 打开 / 生成模板

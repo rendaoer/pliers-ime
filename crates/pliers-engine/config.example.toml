@@ -69,6 +69,37 @@ kind = "full-pinyin"
 # 设为 false 即全局隐私模式（只读词库与已有偏好，不写入任何新记录）
 # learn = true
 
+# 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未开启 `[`/`]` 翻页时生效）
+# bracket_pick = true
+
+# 自定义短语 TOML 文件路径（留空则自动尝试加载 ~/.config/pliers/snippets.toml，保存即热重载）
+# snippets = "~/.config/pliers/snippets.toml"
+
+# 中英文自动加空格（盘古之白）：在连续提交的汉字与 ASCII 字母/数字之间自动补半角空格（默认关）
+# auto_space = false
+
+# 内联快捷计算器与中文金额大写：非组词态输入 `=` 进入求值模式（如 `=128*36`、`=(199+299)*0.8`）
+# calculator = true
+
+# 快捷特殊符号面板：非组词态输入 `/` 呼出符号（如 `/jt` 箭头、`/sx` 数学、`/xh` 序号、`/xl` 希腊字母）
+# quick_symbol = true
+
+# 繁体中文输出：开启后候选与上屏自动转为繁体（离线零依赖，与简体共用个人学习词频）
+# traditional = false
+
+# 首字母大写自动进英文补全：中文模式下直接敲大写字母（如 `Hello`、`NixOS`）直接进选词框补全；
+# 默认关闭，保持 Caps Lock 直接输出大写英文习惯
+# capital_english = false
+
+# ---- 自定义短语（可选，也可写在 ~/.config/pliers/snippets.toml）-------------
+# 支持单值或数组；支持动态模板占位符：{date} / {time} / {datetime} / {iso} / {timestamp} / {uuid}
+# [snippets]
+# mail = "alice@example.com"
+# addr = ["北京市海淀区", "上海市浦东新区"]
+# todo = "TODO({date}): "
+# shrug = "¯\\_(ツ)_/¯"
+# "邮箱" = "alice@example.com"
+
 # ---- 英文候选 ---------------------------------------------------------------
 # 打英文单词时的补全：敲 `hel` 就出 help / hello / hell，空格上屏选中的那个。
 # 词表（两万五千个常用词 + 开发常用词）编译在二进制里，不用下载、也不进词库。
@@ -119,7 +150,8 @@ kind = "full-pinyin"
 # max_candidates = 7
 
 # 一次准备多少个候选 = 最多能翻多少页（90 就是 10 页）。
-# 候选框支持 ← → / Tab 挪选中（挪出本页自动翻页），以及 [engine] page_keys 整页翻
+# 候选框支持 Tab / Shift+Tab（多页整页翻、单页内切换）与 [engine] page_keys 整页翻；
+# ← / → 与 Home / End 用于在预编辑编码内移动光标编辑
 # pool_size = 90
 
 # ---- 托盘菜单 ---------------------------------------------------------------

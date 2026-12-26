@@ -141,7 +141,7 @@ fn manage_cmd(args: &[String]) -> Result<()> {
 
     let mut start = 0usize;
     loop {
-        let cfg = Config::load()?;
+        let cfg = load_config()?;
         let rows = collect_rows(&cfg);
         let labels: Vec<String> = rows
             .iter()
@@ -341,7 +341,7 @@ fn list(args: &[String]) -> Result<()> {
     }
     parsed.ensure_max_positional(0, "dict list")?;
 
-    let config = Config::load()?;
+    let config = load_config()?;
     let rows = collect_rows(&config);
 
     if parsed.has("json") {
@@ -538,7 +538,7 @@ fn install_cmd(args: &[String]) -> Result<()> {
     }
 
     let targets = if parsed.positional.is_empty() && wizard::interactive() {
-        let preview_cfg = Config::load()?;
+        let preview_cfg = load_config()?;
         let rows = collect_rows(&preview_cfg);
         let any_cn_installed = rows
             .iter()
@@ -597,7 +597,7 @@ fn install_cmd(args: &[String]) -> Result<()> {
         return Err("`--url` 一次只能用于单个词包".into());
     }
 
-    let mut config = Config::load()?;
+    let mut config = load_config()?;
     let force = parsed.has("force");
     let offline = parsed.has("offline");
     let mirror = parsed.value("mirror");
@@ -918,7 +918,7 @@ fn toggle_enabled(args: &[String], enable: bool) -> Result<()> {
         return Ok(());
     }
 
-    let mut config = Config::load()?;
+    let mut config = load_config()?;
     let target_ids: Vec<String> = if parsed.positional.is_empty() && wizard::interactive() {
         let rows = collect_rows(&config);
         let pool: Vec<&PackRow> = rows
@@ -1003,7 +1003,7 @@ fn remove_cmd(args: &[String]) -> Result<()> {
         return Ok(());
     }
 
-    let mut config = Config::load()?;
+    let mut config = load_config()?;
     let target_ids: Vec<String> = if parsed.positional.is_empty() && wizard::interactive() {
         let rows = collect_rows(&config);
         let pool: Vec<&PackRow> = rows.iter().filter(|r| r.installed).collect();
@@ -1143,7 +1143,7 @@ fn import_cmd(args: &[String]) -> Result<()> {
         .unwrap_or(inferred_name);
     validate_id(&id)?;
 
-    let mut config = Config::load()?;
+    let mut config = load_config()?;
     let packs_dir = config.packs_dir();
     let target = pack_path(&packs_dir, kind, &id);
     if target.is_file() && !parsed.has("force") {
@@ -1189,7 +1189,7 @@ fn update_cmd(args: &[String]) -> Result<()> {
         print!("{}", help::subcommand("dict"));
         return Ok(());
     }
-    let config = Config::load()?;
+    let config = load_config()?;
     let packs_dir = config.packs_dir();
     let targets: Vec<String> =
         if parsed.positional.is_empty() || parsed.positional.iter().any(|s| s == "all") {
@@ -1364,4 +1364,28 @@ fn reload_running_if_any() {
             );
         }
     }
+}
+
+/// 读取配置；若 `config.toml` 只读（Nix 管理），词包启用列表以运行中实例的实时状态为准，
+/// 否则在管理页里启停（通过 `set` 热推送）后重新读文件，会显示回旧状态。
+fn load_config() -> Result<Config> {
+    let mut config = Config::load()?;
+    let cfg_path = pliers_engine::config::config_path();
+    if pliers_engine::config::config_is_read_only(&cfg_path)
+        && let Ok(client::Reply::Done(payload)) = client::ask("status")
+    {
+            let fields = client::Fields::parse(&payload);
+            if fields.get("packs_reported") == "true" {
+                let split = |s: &str| -> Vec<String> {
+                    s.split(',')
+                        .map(str::trim)
+                        .filter(|x| !x.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                };
+                config.dict.packs = split(fields.get("dict_packs"));
+                config.english.packs = split(fields.get("english_packs"));
+            }
+    }
+    Ok(config)
 }

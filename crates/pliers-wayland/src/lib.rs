@@ -776,6 +776,10 @@ impl State {
             format!("traditional={}", config.engine.traditional),
             format!("capital_english={}", config.engine.capital_english),
             format!("english={}", config.english.enabled),
+            // 当前生效的词包启用列表（只读配置下 `pliers dict` 用它显示实时状态）
+            "packs_reported=true".to_string(),
+            format!("dict_packs={}", config.dict.packs.join(",")),
+            format!("english_packs={}", config.english.packs.join(",")),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),
             format!("system_theme={}", self.system_theme.as_str()),

@@ -435,6 +435,9 @@ pub enum Action {
     Swallow,
 }
 
+/// 候选字形覆盖判定器（由前端 UI 注入，返回 `true` 表示当前字体可正常渲染）
+pub type GlyphFilter = Box<dyn Fn(&str) -> bool>;
+
 /// 输入法引擎
 pub struct Engine {
     /// 词库（SQLite）
@@ -465,6 +468,9 @@ pub struct Engine {
     sensitive: bool,
     /// 上一次上屏的词（用来记个人 bigram 并按上文重排候选）
     prev_word: Option<String>,
+    /// 可选的字形覆盖检查器（由 UI 前端注入，如 `Painter::glyph_checker`）：
+    /// 自动跳过当前系统字体完全无法渲染（会显示「口中间一个叉」缺字框）的极生僻字候选
+    glyph_filter: Option<GlyphFilter>,
     /// 英文候选词表（`[english] enabled = false` 时是 None，那就一个英文候选都不出）
     english: Option<english::Words>,
     /// 一次最多给几个英文候选
@@ -521,6 +527,7 @@ impl Engine {
             learn: settings.learn,
             sensitive: false,
             prev_word: None,
+            glyph_filter: None,
             // 词表在这里一次性读进内存（外部文件，读不了就用二进制里那份兜底）。
             // 英文候选关掉的话连读都不读
             english: settings.english.then(|| {
@@ -555,6 +562,15 @@ impl Engine {
     ) -> dict::Result<Self> {
         let (dict, scheme) = config.build_engine_parts_with_user_path(user_path)?;
         Ok(Self::new(dict, scheme, config.settings()?))
+    }
+
+    /// 注入或清除候选字形覆盖过滤器（前端 UI 在字体就绪/切换皮肤后调用）
+    pub fn set_glyph_filter(&mut self, filter: Option<GlyphFilter>) {
+        self.glyph_filter = filter;
+        if !self.buffer.is_empty() {
+            self.refresh_pool();
+            self.cursor = 0;
+        }
     }
 
     /// 现在中文还是英文
@@ -751,6 +767,18 @@ impl Engine {
         if !hidden.is_empty() {
             self.pool
                 .retain(|candidate| candidate.from_dict || !hidden.contains(&candidate.text));
+        }
+        // 过滤当前系统字体完全渲染不出来的极生僻字（避免候选框出现「口中间一个叉」豆腐块）；
+        // 始终保留原文、英文词与用户自造词，且若全都被滤空则退回保留原候选列表。
+        if let Some(can_render) = self.glyph_filter.as_deref() {
+            let has_renderable = self.pool.iter().any(|c| {
+                c.raw || c.english || c.learned || can_render(&c.text)
+            });
+            if has_renderable {
+                self.pool.retain(|c| {
+                    c.raw || c.english || c.learned || can_render(&c.text)
+                });
+            }
         }
         self.pool.truncate(self.pool_size);
         // 一个候选都没有：把原文贴出来（见函数头的说明）。注意不能在这里
@@ -3816,5 +3844,24 @@ mod tests {
             "{:?}",
             engine.preedit().candidates
         );
+    }
+
+    #[test]
+    fn 注入字形过滤器后自动跳过无字形的极生僻字候选() {
+        let dict = dict::testing::sample_dict_with(&[
+            ("en", "恩", 52_718),
+            ("en", "摁", 30_518),
+            ("en", "𤫹", 2),
+            ("en", "𤇯", 2),
+        ]);
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+        // 模拟标准中文字体不支持 Plane-2 扩 B 生僻字
+        engine.set_glyph_filter(Some(Box::new(|s: &str| {
+            s.chars().all(|ch| (ch as u32) <= 0xFFFF)
+        })));
+        type_letters(&mut engine, "en");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands, ["恩", "摁"], "无字形生僻字应被过滤：{cands:?}");
     }
 }

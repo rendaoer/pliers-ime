@@ -147,6 +147,10 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
         .map_or(SystemColorScheme::Light, theme::Watcher::current);
     let skin = config.resolve_skin_for(system_theme).unwrap_or_default();
     let config_stamp = watch_stamp(&config);
+    // 找字体要扫系统字体目录（几十毫秒），放启动时做，别卡在第一次敲键上
+    let painter = Painter::from_skin(skin);
+    let mut engine = engine;
+    engine.set_glyph_filter(painter.glyph_checker());
     let mut state = State {
         config_stamp,
         engine: Some(engine),
@@ -155,8 +159,7 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
         system_theme,
         theme_watcher,
         debug,
-        // 找字体要扫系统字体目录（几十毫秒），放启动时做，别卡在第一次敲键上
-        painter: Some(Painter::from_skin(skin)),
+        painter: Some(painter),
         // 一般不用管缩放（问合成器就知道了），调试的时候可以用它强制指定
         scale_override: std::env::var("PLIERS_SCALE")
             .ok()
@@ -464,6 +467,8 @@ impl State {
                                 self.config.popup = config.popup;
                                 if let Some(painter) = self.painter.as_mut() {
                                     painter.apply_skin(skin);
+                                    let checker = painter.glyph_checker();
+                                    self.engine().set_glyph_filter(checker);
                                 }
                                 Ok(())
                             }
@@ -566,15 +571,16 @@ impl State {
         let composing = self.engine().text().to_string();
 
         let skin = config.resolve_skin_for(self.system_theme)?;
-        let engine = Engine::from_config(&config)?;
+        let mut engine = Engine::from_config(&config)?;
         let sensitive = self.is_sensitive_field();
+        if let Some(painter) = self.painter.as_mut() {
+            painter.apply_skin(skin);
+            engine.set_glyph_filter(painter.glyph_checker());
+        }
         self.engine = Some(engine);
         self.engine().set_mode(mode);
         self.engine().set_sensitive(sensitive);
         self.config = config;
-        if let Some(painter) = self.painter.as_mut() {
-            painter.apply_skin(skin);
-        }
 
         if composing.is_empty() {
             self.set_preedit(&Preedit::default());
@@ -600,6 +606,8 @@ impl State {
                 Ok(skin) => {
                     if let Some(painter) = self.painter.as_mut() {
                         painter.apply_skin(skin);
+                        let checker = painter.glyph_checker();
+                        self.engine().set_glyph_filter(checker);
                     }
                     Ok(())
                 }

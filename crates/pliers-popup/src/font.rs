@@ -12,16 +12,33 @@ use std::path::{Path, PathBuf};
 
 use ab_glyph::{Font as _, FontVec, Glyph, PxScale, ScaleFont, VariableFont};
 
-/// 优先找的字体家族，越靠前越想要。前几个覆盖了绝大多数 Linux 发行版装的中文字体
+/// 主选字体家族，越靠前越想要。前几个覆盖了绝大多数 Linux 发行版装的中文字体
 const FAMILIES: &[&str] = &[
     "Noto Sans CJK SC",
     "Noto Sans SC",
     "Source Han Sans SC",
     "Noto Sans CJK TC",
+    "Noto Sans CJK HK",
+    "Noto Sans CJK JP",
     "WenQuanYi Micro Hei",
     "Droid Sans Fallback",
     "Microsoft YaHei",
     "PingFang SC",
+];
+
+/// 生僻汉字向量回退字体家族（跳过像素化的 Unifont，避免和高清矢量字混排发虚）
+const FALLBACK_FAMILIES: &[&str] = &[
+    "Noto Sans CJK TC",
+    "Noto Sans CJK HK",
+    "Noto Sans CJK JP",
+    "Source Han Sans SC",
+    "Source Han Sans TC",
+    "BabelStone Han",
+    "TH-Tshyn-P0",
+    "TH-Tshyn-P1",
+    "TH-Tshyn-P2",
+    "WenQuanYi Micro Hei",
+    "Droid Sans Fallback",
 ];
 
 /// 家族名里带这些词的，多半是能画中文的字体（发行版名字五花八门，用来兜底）
@@ -75,15 +92,44 @@ pub fn ink_bounds(rasters: &[Raster]) -> (f32, f32) {
     }
 }
 
-/// 一套加载好的字体
-pub struct Font {
+/// 单个已加载的矢量字面
+struct FontFace {
     inner: FontVec,
-    /// 字体名（只用来打日志：候选框里全是豆腐块的时候好知道选错哪套字体了）
-    name: String,
     /// ab_glyph 的 `PxScale` 是**行高**不是字号：中文行高一般是字号的 1.4 倍上下，
     /// 直接把字号填进去，汉字会小一大圈。这里存下换算比例，
-    /// 让下面所有 `size` 参数都是真正的字号（em）
+    /// 让所有 `size` 参数都是真正的字号（em）
     ratio: f32,
+}
+
+impl FontFace {
+    fn from_data(data: Vec<u8>, index: u32) -> Option<(Self, bool)> {
+        let mut inner = FontVec::try_from_vec_and_index(data, index).ok()?;
+        let variable = inner.set_variation(b"wght", 400.0);
+        let upem = inner.units_per_em().unwrap_or(1000.0);
+        let ratio = inner.height_unscaled() / upem;
+        let ratio = if ratio.is_finite() && ratio > 0.1 {
+            ratio
+        } else {
+            1.0
+        };
+        Some((Self { inner, ratio }, variable))
+    }
+
+    fn covers(&self, ch: char) -> bool {
+        self.inner.glyph_id(ch).0 != 0
+    }
+
+    fn px(&self, size: f32) -> PxScale {
+        PxScale::from(size * self.ratio)
+    }
+}
+
+/// 一套加载好的字体（主字体 + 若干生僻字矢量回退字面）
+pub struct Font {
+    primary: FontFace,
+    fallbacks: Vec<FontFace>,
+    /// 字体名（只用来打日志：候选框里全是豆腐块的时候好知道选错哪套字体了）
+    name: String,
 }
 
 impl Font {
@@ -95,13 +141,24 @@ impl Font {
 
     /// 找一套有中文的字体：`PLIERS_FONT` 环境变量 > `custom`（文件路径或字体家族名）> 系统自动查找
     pub fn load_with(custom: Option<&str>) -> Option<Font> {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        // fontdb 不认识 NixOS 的字体目录（它们不在 /usr/share/fonts，只在 fontconfig
+        // 的配置里写着）。把 fontconfig 说过的目录补扫一遍，不然候选框会是空框
+        for dir in extra_font_dirs() {
+            db.load_fonts_dir(&dir);
+        }
+
         if let Some(path) = std::env::var_os("PLIERS_FONT") {
             let name = format!("{path:?}（PLIERS_FONT 指定）");
             match std::fs::read(Path::new(&path))
                 .ok()
                 .and_then(|data| Font::from_data(data, 0, name))
             {
-                Some(font) => return Some(font),
+                Some(mut font) => {
+                    font.fallbacks = load_fallback_faces(&db, None);
+                    return Some(font);
+                }
                 None => eprintln!("pliers: 读不出 PLIERS_FONT={path:?}，改用系统字体"),
             }
         }
@@ -111,10 +168,11 @@ impl Font {
             let expanded = pliers_engine::config::expand(spec);
             if expanded.is_file() {
                 let name = format!("{}（皮肤指定）", expanded.display());
-                if let Some(font) = std::fs::read(&expanded)
+                if let Some(mut font) = std::fs::read(&expanded)
                     .ok()
                     .and_then(|data| Font::from_data(data, 0, name))
                 {
+                    font.fallbacks = load_fallback_faces(&db, None);
                     return Some(font);
                 }
                 eprintln!("pliers: 读不出指定字体 {}，改用系统字体", expanded.display());
@@ -126,19 +184,12 @@ impl Font {
             None
         };
 
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        // fontdb 不认识 NixOS 的字体目录（它们不在 /usr/share/fonts，只在 fontconfig
-        // 的配置里写着）。把 fontconfig 说过的目录补扫一遍，不然候选框会是空框
-        for dir in extra_font_dirs() {
-            db.load_fonts_dir(&dir);
-        }
-
         // 0. 皮肤/配置里按家族名指定的字体
         if let Some(family) = custom_family
             && let Some(id) = best_face_for(&db, family)
-            && let Some(font) = load_face(&db, id)
+            && let Some(mut font) = load_face(&db, id)
         {
+            font.fallbacks = load_fallback_faces(&db, Some(id));
             return Some(font);
         }
 
@@ -147,10 +198,11 @@ impl Font {
             let Some(id) = best_face_for(&db, family) else {
                 continue;
             };
-            let Some(font) = load_face(&db, id) else {
+            let Some(mut font) = load_face(&db, id) else {
                 continue;
             };
             if font.covers('你') {
+                font.fallbacks = load_fallback_faces(&db, Some(id));
                 return Some(font);
             }
         }
@@ -161,9 +213,10 @@ impl Font {
             if !looks_cjk(&db, id) {
                 continue;
             }
-            if let Some(font) = load_face(&db, id)
+            if let Some(mut font) = load_face(&db, id)
                 && font.covers('你')
             {
+                font.fallbacks = load_fallback_faces(&db, Some(id));
                 return Some(font);
             }
         }
@@ -178,7 +231,8 @@ impl Font {
         let fallback = db
             .query(&query)
             .or_else(|| db.faces().next().map(|face| face.id));
-        let font = fallback.and_then(|id| load_face(&db, id))?;
+        let mut font = fallback.and_then(|id| load_face(&db, id))?;
+        font.fallbacks = load_fallback_faces(&db, fallback);
         if !font.covers('你') {
             eprintln!(
                 "pliers: 选中的字体没有中文字形（装个 noto-fonts-cjk，\
@@ -194,42 +248,52 @@ impl Font {
     }
 
     fn from_data(data: Vec<u8>, index: u32, name: String) -> Option<Font> {
-        let mut inner = FontVec::try_from_vec_and_index(data, index).ok()?;
-        // 可变字体（NixOS 的 Noto Sans CJK 就是 VF）默认实例常常是 **Thin**：
-        // 不设轴的话，候选框里的字细得像没画。明确把字重放到 400（常规体）。
-        // 不是可变字体的话 `set_variation` 直接返回 false，什么都不影响
-        let variable = inner.set_variation(b"wght", 400.0);
+        let (primary, variable) = FontFace::from_data(data, index)?;
         let name = if variable {
             // postscript 名字还是 "…-Thin"，不注明一下看日志会以为选错了
             format!("{name}（可变字体，字重设成 400）")
         } else {
             name
         };
-        let upem = inner.units_per_em().unwrap_or(1000.0);
-        let ratio = inner.height_unscaled() / upem;
-        let ratio = if ratio.is_finite() && ratio > 0.1 {
-            ratio
-        } else {
-            1.0
-        };
-        Some(Font { inner, name, ratio })
+        Some(Font {
+            primary,
+            fallbacks: Vec::new(),
+            name,
+        })
     }
 
-    /// 这套字体有某个字的字形吗（没有的话画出来是空白）
+    fn face_for(&self, ch: char) -> &FontFace {
+        if self.primary.covers(ch) {
+            return &self.primary;
+        }
+        for fb in &self.fallbacks {
+            if fb.covers(ch) {
+                return fb;
+            }
+        }
+        &self.primary
+    }
+
+    /// 这套字体（含回退字体）有某个字的字形吗（没有的话画出来会是豆腐块/口中间一个叉）
     pub fn covers(&self, ch: char) -> bool {
-        self.inner.glyph_id(ch).0 != 0
+        self.primary.covers(ch) || self.fallbacks.iter().any(|fb| fb.covers(ch))
     }
 
-    /// 字号 → ab_glyph 要的 PxScale
-    fn px(&self, size: f32) -> PxScale {
-        PxScale::from(size * self.ratio)
+    /// 整段文本里每个可见字符是否都能正常渲染（不出现 `.notdef` 缺字框）
+    pub fn covers_text(&self, text: &str) -> bool {
+        text.chars()
+            .filter(|ch| !ch.is_whitespace() && !ch.is_control())
+            .all(|ch| self.covers(ch))
     }
 
     /// 一行字有多宽（含字距，不含任何留白）
     pub fn width(&self, text: &str, size: f32) -> f32 {
-        let scaled = self.inner.as_scaled(self.px(size));
         text.chars()
-            .map(|ch| scaled.h_advance(scaled.glyph_id(ch)))
+            .map(|ch| {
+                let face = self.face_for(ch);
+                let scaled = face.inner.as_scaled(face.px(size));
+                scaled.h_advance(scaled.glyph_id(ch))
+            })
             .sum()
     }
 
@@ -237,11 +301,12 @@ impl Font {
     ///
     /// 一帧也就十来个字，直接重画；真要抠性能的话可以在 `(char, size)` 上做缓存。
     pub fn glyphs(&self, text: &str, size: f32) -> Vec<Raster> {
-        let scale = self.px(size);
-        let scaled = self.inner.as_scaled(scale);
         let mut out = Vec::with_capacity(text.chars().count());
         let mut pen = 0.0f32;
         for ch in text.chars() {
+            let face = self.face_for(ch);
+            let scale = face.px(size);
+            let scaled = face.inner.as_scaled(scale);
             let id = scaled.glyph_id(ch);
             // 空格之类没有轮廓的字：只推进笔，不贴图
             let glyph = Glyph {
@@ -274,6 +339,37 @@ impl Font {
         }
         out
     }
+}
+
+/// 加载最多 4 个不同家族的矢量 CJK 回退字面（用于补齐主字体缺少的 Ext-A/Ext-B 生僻字）
+fn load_fallback_faces(db: &fontdb::Database, primary_id: Option<fontdb::ID>) -> Vec<FontFace> {
+    let mut out = Vec::new();
+    let mut seen = Vec::new();
+    if let Some(id) = primary_id {
+        seen.push(id);
+    }
+    for family in FALLBACK_FAMILIES {
+        if out.len() >= 4 {
+            break;
+        }
+        let Some(id) = best_face_for(db, family) else {
+            continue;
+        };
+        if seen.contains(&id) {
+            continue;
+        }
+        let Some((face, _)) = db
+            .with_face_data(id, |data, index| FontFace::from_data(data.to_vec(), index))
+            .flatten()
+        else {
+            continue;
+        };
+        if face.covers('你') {
+            seen.push(id);
+            out.push(face);
+        }
+    }
+    out
 }
 
 /// 从 fontdb 里把某个字面加载出来
@@ -530,5 +626,14 @@ mod tests {
         assert_eq!(attr(r#" prefix='xdg'"#, "prefix").as_deref(), Some("xdg"));
         assert_eq!(attr(" prefix=xdg", "prefix"), None);
         assert_eq!(attr("", "prefix"), None);
+    }
+
+    #[test]
+    fn 能判断整段文本字形覆盖并识别缺字() {
+        let Some(font) = font() else { return };
+        assert!(font.covers_text("恩摁你好"));
+        assert!(font.covers_text("nix NixOS"));
+        // 含私用区未定义码位应判定为无法完整渲染
+        assert!(!font.covers_text("恩\u{E000}"));
     }
 }

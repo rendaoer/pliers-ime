@@ -15,6 +15,8 @@
 mod font;
 mod paint;
 
+use std::sync::Arc;
+
 #[cfg(unix)]
 use std::fs::File;
 #[cfg(unix)]
@@ -165,7 +167,7 @@ impl Image {
 
 /// 画候选框的东西：一套字体 + 一套皮肤规格（配色 + 布局 + 尺寸），画一帧用一次
 pub struct Painter {
-    font: Option<Font>,
+    font: Option<Arc<Font>>,
     theme: Theme,
     skin: ResolvedSkin,
 }
@@ -184,7 +186,7 @@ impl Painter {
 
     /// 按已解析皮肤构建 Painter（支持自定义字体、配色、横/竖排布局与尺寸）
     pub fn from_skin(skin: ResolvedSkin) -> Self {
-        let font = Font::load_with(skin.font.as_deref());
+        let font = Font::load_with(skin.font.as_deref()).map(Arc::new);
         if std::env::var_os("PLIERS_DEBUG").is_some() {
             match &font {
                 Some(font) => eprintln!(
@@ -206,7 +208,7 @@ impl Painter {
     /// 应用新皮肤（若字体项发生变化会自动重新加载字体）
     pub fn apply_skin(&mut self, skin: ResolvedSkin) {
         if self.skin.font != skin.font {
-            self.font = Font::load_with(skin.font.as_deref());
+            self.font = Font::load_with(skin.font.as_deref()).map(Arc::new);
         }
         self.theme = theme_from_skin(&skin);
         self.skin = skin;
@@ -257,7 +259,21 @@ impl Painter {
 
     /// 用的是哪套字体（`pliers doctor` 报给人看；没找到就是 None）
     pub fn font_name(&self) -> Option<&str> {
-        self.font.as_ref().map(Font::name)
+        self.font.as_deref().map(Font::name)
+    }
+
+    /// 当前字体（含矢量回退字体）能否完整渲染这段文本（不出现缺字框）
+    pub fn can_render(&self, text: &str) -> bool {
+        self.font.as_deref().is_none_or(|font| font.covers_text(text))
+    }
+
+    /// 构造一个可注入到 `pliers-engine` 的字形覆盖判定器，用于过滤当前字体完全画不出来的极生僻字
+    pub fn glyph_checker(&self) -> Option<pliers_engine::GlyphFilter> {
+        let font = self.font.clone()?;
+        if !font.covers('你') {
+            return None;
+        }
+        Some(Box::new(move |text: &str| font.covers_text(text)))
     }
 
     /// 这套字体能画出汉字吗（字体在、但缺中文字形时是 false）

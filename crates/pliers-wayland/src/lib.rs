@@ -745,6 +745,7 @@ impl State {
             format!("predict={}", config.engine.predict),
             format!("learn={}", config.engine.learn),
             format!("bracket_pick={}", config.engine.bracket_pick),
+            format!("snippets_path={}", config.snippets_path().display()),
             format!("english={}", config.english.enabled),
             format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),

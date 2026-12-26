@@ -142,6 +142,8 @@ pub struct LocalDateTime {
     pub weekday: u32,
     /// 当前 Unix 秒级时间戳（UTC）
     pub unix_secs: i64,
+    /// 本地时区相对 UTC 的偏移分钟数（例如东八区 `+480`）
+    pub tz_offset_mins: i32,
 }
 
 impl LocalDateTime {
@@ -156,6 +158,18 @@ impl LocalDateTime {
             6 => "六",
             _ => "日",
         }
+    }
+
+    /// 格式化为带本地时区偏移的 ISO 8601 字符串（如 `2026-12-26T17:30:45+08:00`）
+    pub fn iso8601(self) -> String {
+        let sign = if self.tz_offset_mins >= 0 { '+' } else { '-' };
+        let abs = self.tz_offset_mins.unsigned_abs();
+        let tz_h = abs / 60;
+        let tz_m = abs % 60;
+        format!(
+            "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}{}{:02}:{:02}",
+            self.year, self.month, self.day, self.hour, self.minute, self.second, sign, tz_h, tz_m
+        )
     }
 }
 
@@ -1412,12 +1426,15 @@ impl Dict {
         let mut stmt = self
             .conn
             .prepare_cached(
-                "SELECT strftime('%Y|%m|%d|%H|%M|%S|%w', 'now', ?1, 'localtime'), strftime('%s', 'now')",
+                "SELECT strftime('%Y|%m|%d|%H|%M|%S|%w', 'now', ?1, 'localtime'), \
+                        strftime('%s', 'now'), \
+                        (CAST(strftime('%s', datetime('now', 'localtime')) AS INTEGER) \
+                         - CAST(strftime('%s', 'now') AS INTEGER)) / 60",
             )
             .ok()?;
-        let (formatted, unix_str): (String, String) = stmt
+        let (formatted, unix_str, tz_offset_mins): (String, String, i32) = stmt
             .query_row(rusqlite::params![modifier], |row| {
-                Ok((row.get(0)?, row.get(1)?))
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
             })
             .ok()?;
         let mut parts = formatted.split('|');
@@ -1438,6 +1455,7 @@ impl Dict {
             second,
             weekday,
             unix_secs,
+            tz_offset_mins,
         })
     }
 

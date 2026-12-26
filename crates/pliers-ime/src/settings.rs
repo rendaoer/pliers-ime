@@ -98,6 +98,7 @@ impl SettingSpec {
             "engine.predict" => config.engine.predict.to_string(),
             "engine.learn" => config.engine.learn.to_string(),
             "engine.bracket_pick" => config.engine.bracket_pick.to_string(),
+            "engine.snippets" => config.engine.snippets.clone(),
             "english.enabled" => config.english.enabled.to_string(),
             "english.limit" => config.english.limit.to_string(),
             "english.path" => config.english.path.clone(),
@@ -356,6 +357,14 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "bracket_pick",
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "组词中按 [ 取当前词首字、按 ] 取尾字（未开启 bracket 翻页时生效）",
+    },
+    SettingSpec {
+        key: "engine.snippets",
+        label: "自定义短语文件",
+        group: "习惯",
+        status_field: "snippets_path",
+        kind: ValueKind::Text,
+        desc: "自定义短语 TOML 文件路径（留空默认加载 ~/.config/pliers/snippets.toml）",
     },
     SettingSpec {
         key: "dict.packs",

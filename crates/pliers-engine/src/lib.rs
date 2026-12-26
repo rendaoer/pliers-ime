@@ -26,6 +26,7 @@ mod pinyin;
 mod scheme;
 mod sentence;
 pub mod skin;
+pub mod snippets;
 
 pub use config::{Config, EXAMPLE as EXAMPLE_CONFIG, SchemeConfig};
 pub use dict::Dict;
@@ -204,6 +205,8 @@ pub struct Settings {
     pub learn: bool,
     /// 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未启用 `bracket` 翻页时生效）
     pub bracket_pick: bool,
+    /// 自定义短语表（`snippets.toml` + `config.toml` 的 `[snippets]`）
+    pub snippets: snippets::Snippets,
     /// 一次准备多少个候选（翻页能翻多深）
     pub pool: usize,
     /// 用哪些键切中英文
@@ -234,6 +237,7 @@ impl Default for Settings {
             predict: false,
             learn: true,
             bracket_pick: true,
+            snippets: snippets::Snippets::default(),
             pool: 90,
             toggle_keys: ToggleKeys::default(),
             page_keys: PageKeys::default(),
@@ -469,6 +473,8 @@ pub struct Engine {
     learn: bool,
     /// 以词定字开关（`[` 取首字、`]` 取尾字）
     bracket_pick: bool,
+    /// 自定义短语表（支持静态与 `{date}`/`{time}`/`{iso}`/`{uuid}` 动态模板）
+    snippets: snippets::Snippets,
     /// 当前焦点是否处于敏感输入框（如浏览器无痕窗口 / 密码框），由平台前端通知
     sensitive: bool,
     /// 上一次上屏的词（用来记个人 bigram 并按上文重排候选）
@@ -531,6 +537,7 @@ impl Engine {
             predict: settings.predict,
             learn: settings.learn,
             bracket_pick: settings.bracket_pick,
+            snippets: settings.snippets,
             sensitive: false,
             prev_word: None,
             glyph_filter: None,
@@ -718,6 +725,8 @@ impl Engine {
             // 但保留原文在选词框首位（并附带大小写感知的英文补全），不让选词框消失
             self.pool = self.literal_candidates();
             self.inject_dynamic_datetime();
+            self.inject_snippets();
+            self.pool.truncate(self.pool_size);
             return;
         }
         // 1) 用户自己拼过的整串（分段挑出来的句子）：这是他自己的选择，排最前
@@ -795,15 +804,45 @@ impl Engine {
             self.pool
                 .push(Candidate::whole(text.clone(), &text).as_raw());
         }
-        // 命中时间/日期/星期等触发词时，在次位（第 2、3 位）动态插入格式化好的实时时间日期，
-        // 绝不抢占第 1 位正常候选，也不写入 user.db
+        // 命中时间/日期/星期/uuid/iso 等内置动态触发词与用户自定义短语时，
+        // 注入实时结果（不写入 user.db）
         self.inject_dynamic_datetime();
+        self.inject_snippets();
         self.pool.truncate(self.pool_size);
     }
 
-    /// 动态时间/日期候选：输入「时间/日期/今天/明天/昨天/现在/星期/周几/时间戳」或英文
-    /// `time`/`date`/`today`/`tomorrow`/`yesterday`/`now`/`datetime`/`week`/`timestamp`（不区分大小写）
-    /// 时，在次位（第 2 位起）插入实时格式化好的时间/日期，不抢占第 1 位，也不记入用户词频。
+    /// 注入自定义短语（匹配当前输入串或首位候选词）：
+    /// - 若当前仅有原文兜底（如 `shrug`、`myaddr`），短语排第 1 位，空格直接上屏；
+    /// - 若已有正常中/英文词（如 `mail`、`邮箱`），短语排第 2 位，不抢占常规选词。
+    fn inject_snippets(&mut self) {
+        if self.snippets.is_empty() {
+            return;
+        }
+        let buffer_chars = self.buffer.chars().count();
+        let top = self
+            .pool
+            .first()
+            .filter(|c| c.consumed >= buffer_chars)
+            .map(|c| c.text.as_str());
+        let dt = self.dict.local_datetime(0);
+        let hits = self.snippets.lookup(&self.buffer, top, dt);
+        if hits.is_empty() {
+            return;
+        }
+        let only_raw = self.pool.len() == 1 && self.pool[0].raw;
+        let mut insert_at = if only_raw { 0 } else { 1.min(self.pool.len()) };
+        for text in hits {
+            if !self.pool.iter().any(|old| old.text == text) {
+                self.pool
+                    .insert(insert_at, Candidate::whole(text, &self.buffer).as_raw());
+                insert_at += 1;
+            }
+        }
+    }
+
+    /// 动态时间/日期/开发者模板候选：输入「时间/日期/今天/明天/昨天/现在/星期/周几/时间戳」或英文
+    /// `time`/`date`/`today`/`tomorrow`/`yesterday`/`now`/`datetime`/`week`/`timestamp`/`iso`/`uuid`
+    /// （不区分大小写）时，在次位（第 2 位起）插入实时生成的结果，不抢占第 1 位，也不记入用户词频。
     fn inject_dynamic_datetime(&mut self) {
         let Some(first) = self.pool.first() else {
             return;
@@ -824,19 +863,26 @@ impl Engine {
                 Some(DateTimeKind::Weekday)
             }
             ("时间戳", _) | (_, "timestamp") => Some(DateTimeKind::Timestamp),
+            (_, "iso") => Some(DateTimeKind::Iso),
+            (_, "uuid") => Some(DateTimeKind::Uuid),
             _ => None,
         };
         let Some(kind) = kind else {
             return;
         };
-        let offset = match kind {
-            DateTimeKind::Date(d) => d,
-            _ => 0,
+        let formatted = match kind {
+            DateTimeKind::Uuid => vec![snippets::generate_uuid_v4()],
+            _ => {
+                let offset = match kind {
+                    DateTimeKind::Date(d) => d,
+                    _ => 0,
+                };
+                let Some(dt) = self.dict.local_datetime(offset) else {
+                    return;
+                };
+                format_dynamic_datetime(kind, dt)
+            }
         };
-        let Some(dt) = self.dict.local_datetime(offset) else {
-            return;
-        };
-        let formatted = format_dynamic_datetime(kind, dt);
         let mut insert_at = 1usize;
         for text in formatted {
             if !self.pool.iter().any(|old| old.text == text) {
@@ -1914,6 +1960,8 @@ enum DateTimeKind {
     Date(i32),
     Weekday,
     Timestamp,
+    Iso,
+    Uuid,
 }
 
 fn format_dynamic_datetime(kind: DateTimeKind, dt: dict::LocalDateTime) -> Vec<String> {
@@ -1941,6 +1989,8 @@ fn format_dynamic_datetime(kind: DateTimeKind, dt: dict::LocalDateTime) -> Vec<S
             vec![format!("星期{w}"), format!("周{w}")]
         }
         DateTimeKind::Timestamp => vec![dt.unix_secs.to_string()],
+        DateTimeKind::Iso => vec![dt.iso8601()],
+        DateTimeKind::Uuid => vec![snippets::generate_uuid_v4()],
     }
 }
 
@@ -4203,5 +4253,66 @@ mod tests {
             paged.on_key(key(b']' as u32)),
             Action::UpdatePreedit(_)
         ));
+    }
+
+    #[test]
+    fn 自定义短语与内置动态模板uuid和iso() {
+        let mut engine = engine_with(Settings {
+            snippets: snippets::Snippets::from_pairs([
+                ("shrug", vec!["¯\\_(ツ)_/¯"]),
+                ("mail", vec!["dao@example.com"]),
+                ("你好", vec!["Hello, Pliers!"]),
+                ("todo", vec!["TODO({date}): "]),
+            ]),
+            ..Settings::default()
+        });
+
+        // 1) 无常规词库命中的自定义短语直接排第 1 位，空格即上屏
+        type_letters(&mut engine, "shrug");
+        assert_eq!(engine.preedit().candidates[0], "¯\\_(ツ)_/¯");
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("¯\\_(ツ)_/¯".into())
+        );
+
+        // 2) 命中常规英文词（`mail`）时，短语排次位，不抢占第 1 位
+        type_letters(&mut engine, "mail");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "mail", "{cands:?}");
+        assert_eq!(cands[1], "dao@example.com", "{cands:?}");
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 3) 命中首位中文词（`nihao` → 「你好」）时，中文键短语排次位
+        type_letters(&mut engine, "nihao");
+        let cands = engine.preedit().candidates.clone();
+        assert_eq!(cands[0], "你好", "{cands:?}");
+        assert_eq!(cands[1], "Hello, Pliers!", "{cands:?}");
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 4) 模板占位符 `{date}` 自动展开
+        type_letters(&mut engine, "todo");
+        let todo_hit = engine
+            .preedit()
+            .candidates
+            .iter()
+            .find(|c| c.starts_with("TODO("))
+            .cloned()
+            .expect("应包含展开后的 TODO({date}) 短语");
+        assert_eq!(todo_hit.len(), "TODO(2026-12-26): ".len(), "{todo_hit}");
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 5) 内置 `uuid` 与 `iso` 动态模板在次位输出
+        type_letters(&mut engine, "uuid");
+        let cands = engine.preedit().candidates.clone();
+        assert!(cands[0].eq_ignore_ascii_case("uuid"), "{cands:?}");
+        assert_eq!(cands[1].len(), 36, "次位应为 UUID v4：{cands:?}");
+        engine.on_key(key(KEY_ESCAPE));
+
+        type_letters(&mut engine, "iso");
+        let cands = engine.preedit().candidates.clone();
+        assert!(
+            cands.iter().any(|c| c.contains('T') && c.len() == 25),
+            "应包含 ISO 8601 时间：{cands:?}"
+        );
     }
 }

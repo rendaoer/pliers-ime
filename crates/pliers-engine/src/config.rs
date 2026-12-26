@@ -22,6 +22,7 @@ use crate::custom_scheme::{self, CustomSchemeFile};
 use crate::dict::{Dict, Result};
 use crate::scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
 use crate::skin::{self, ColorOverrides, PopupLayout, ResolvedSkin, SystemColorScheme};
+use crate::snippets::{SnippetValue, Snippets};
 use crate::{Mode, PageKeys, Settings, ToggleKeys};
 
 /// 默认配置文件路径（找不到就用内置默认值）
@@ -33,6 +34,14 @@ pub fn config_path() -> PathBuf {
         .map(PathBuf::from)
         .unwrap_or_else(|| home().join(".config"));
     base.join("pliers").join("config.toml")
+}
+
+/// 默认自定义短语文件路径（`~/.config/pliers/snippets.toml`，紧挨 `config.toml`）
+pub fn default_snippets_path() -> PathBuf {
+    config_path()
+        .parent()
+        .map(|dir| dir.join("snippets.toml"))
+        .unwrap_or_else(|| PathBuf::from("snippets.toml"))
 }
 
 /// 默认词库路径（拼音）。跟 `wubi.db` / `english.db` 一个命名法：
@@ -136,6 +145,10 @@ pub struct Config {
     /// 候选框主题外观
     #[serde(default)]
     pub popup: PopupConfig,
+    /// 内联自定义短语（`[snippets]` 段，如 `mail = "a@b.com"`、`todo = "TODO({date}): "`）；
+    /// 与独立文件 `~/.config/pliers/snippets.toml` 合并生效，内联项优先
+    #[serde(default)]
+    pub snippets: BTreeMap<String, SnippetValue>,
     /// 上一次用过的双拼键位（`pliers set scheme.kind double-pinyin` 切回来时接着用）。
     /// `serde(skip)`：这只是运行期的记忆，配置文件里没这一项
     #[serde(skip)]
@@ -316,6 +329,9 @@ pub struct EngineConfig {
     /// 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未开启 `[`/`]` 翻页时生效）
     #[serde(default = "default_true")]
     pub bracket_pick: bool,
+    /// 自定义短语文件（TOML 格式，留空则默认自动加载 `~/.config/pliers/snippets.toml`）
+    #[serde(default)]
+    pub snippets: String,
 }
 
 impl Default for EngineConfig {
@@ -329,6 +345,7 @@ impl Default for EngineConfig {
             predict: false,
             learn: true,
             bracket_pick: true,
+            snippets: String::new(),
         }
     }
 }
@@ -543,9 +560,19 @@ impl Config {
         skin::resolve_with_system(&self.popup, system)
     }
 
-    /// 需要热监听的所有文件：`config.toml` + 当前自定义皮肤文件 + 当前自定义方案文件（及其纯文本码表）
+    /// 自定义短语文件路径（优先 `[engine] snippets`，留空则默认 `~/.config/pliers/snippets.toml`）
+    pub fn snippets_path(&self) -> PathBuf {
+        let trimmed = self.engine.snippets.trim();
+        if trimmed.is_empty() {
+            default_snippets_path()
+        } else {
+            expand(trimmed)
+        }
+    }
+
+    /// 需要热监听的所有文件：`config.toml` + `snippets.toml` + 当前自定义皮肤文件 + 当前自定义方案文件（及其纯文本码表）
     pub fn watched_paths(&self) -> Vec<PathBuf> {
-        let mut paths = vec![config_path()];
+        let mut paths = vec![config_path(), self.snippets_path()];
         if let Ok(resolved) = self.resolve_skin()
             && let Some(skin_path) = resolved.source_path
         {
@@ -690,6 +717,7 @@ impl Config {
             predict: self.engine.predict,
             learn: self.engine.learn,
             bracket_pick: self.engine.bracket_pick,
+            snippets: Snippets::load(Some(&self.snippets_path()), &self.snippets),
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             start_mode: self.engine.start_mode,
@@ -1065,6 +1093,9 @@ impl Config {
             }
             "engine.bracket_pick" => {
                 self.engine.bracket_pick = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
+            "engine.snippets" => {
+                self.engine.snippets = value.trim().to_string();
             }
             "english.enabled" => {
                 self.english.enabled = parse_bool(value).ok_or_else(|| bad("true / false"))?;

@@ -1342,12 +1342,16 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_complete_nushell",
+ "cosmic-text",
  "crossterm",
  "pliers-engine",
  "pliers-popup",
  "pliers-wayland",
+ "png",
  "ratatui",
  "serde_json",
+ "swash",
+ "tiny-skia",
  "unicode-width 0.2.0",
 ]
 

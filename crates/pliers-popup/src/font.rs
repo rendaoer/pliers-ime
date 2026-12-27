@@ -35,11 +35,11 @@ const FAMILIES: &[&str] = &[
     "LXGW WenKai",
     "Microsoft YaHei",
     "WenQuanYi Micro Hei",
+    "Noto Serif CJK SC",
+    "Source Han Serif SC",
     "Noto Sans CJK TC",
     "Noto Sans CJK HK",
     "Noto Sans CJK JP",
-    "Noto Serif CJK SC",
-    "Source Han Serif SC",
     "Droid Sans Fallback",
 ];
 
@@ -177,14 +177,51 @@ pub struct Font {
     state: Mutex<FontState>,
 }
 
-/// 构建加载了系统及 NixOS fontconfig 目录的字体数据库
+/// 构建加载了系统及 NixOS fontconfig 目录的字体数据库。
+/// 先加载彩色 Emoji 字体文件（如 `NotoColorEmoji.ttf`），确保其在 `fontdb` 中拥有最小 ID，
+/// 避免 `😂` / `😊` / `❤️` 等 Emoji 在回退时被 `DejaVu Sans` 的单色线框字形抢先命中。
 fn load_font_database() -> fontdb::Database {
     let mut db = fontdb::Database::new();
+    let dirs = extra_font_dirs();
+    for emoji_file in find_emoji_font_files(&dirs) {
+        let _ = db.load_font_file(&emoji_file);
+    }
     db.load_system_fonts();
-    for dir in extra_font_dirs() {
-        db.load_fonts_dir(&dir);
+    for dir in &dirs {
+        db.load_fonts_dir(dir);
     }
     db
+}
+
+/// 在系统字体目录中浅层查找文件名包含 `emoji` 的彩色表情字体文件（优先加载）
+fn find_emoji_font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack: Vec<(PathBuf, u8)> = dirs.iter().cloned().map(|d| (d, 0)).collect();
+    let mut seen = HashSet::new();
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 4 || !seen.insert(dir.clone()) {
+            continue;
+        }
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push((path, depth + 1));
+            } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+                let low = name.to_ascii_lowercase();
+                if low.contains("emoji")
+                    && (low.ends_with(".ttf") || low.ends_with(".otf") || low.ends_with(".ttc"))
+                {
+                    out.push(path);
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 /// 扫描系统已安装的可用中文字体家族（按推荐顺序排好、去重，标出默认推荐项）
@@ -984,10 +1021,22 @@ mod tests {
         assert!(font.covers_text("nix NixOS"));
         assert!(!font.covers_text("恩\u{E000}"));
         assert!(!font.covers_text("恩\u{FDD0}"));
-        // 彩绘表情与 ZWJ 组合表情（安装 Noto Color Emoji 时应正常产出光栅）
+        // 彩绘表情与 ZWJ 组合表情（安装 Noto Color Emoji 时应优先产出全彩 RGBA 位图而非单色线框）
         if font.covers_text("👍") {
             let rasters = font.glyphs("👍", 20.0);
             assert!(!rasters.is_empty());
+        }
+        if font.covers_text("😂") {
+            let rasters = font.glyphs("😂", 20.0);
+            assert!(!rasters.is_empty());
+            if !find_emoji_font_files(&extra_font_dirs()).is_empty() {
+                assert!(
+                    rasters
+                        .iter()
+                        .any(|r| matches!(r.pixels, RasterPixels::Rgba(_))),
+                    "装有彩色 Emoji 字体时，😂 应渲染为彩色 RGBA 位图"
+                );
+            }
         }
     }
 

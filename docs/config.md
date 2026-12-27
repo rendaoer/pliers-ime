@@ -8,6 +8,8 @@
 2. **托盘右键菜单**：常用方案、主题、布局、字体与开关均可直接点击切换。
 3. **直接编辑配置文件**：`~/.config/pliers/config.toml`（可运行 `pliers config edit` 用 `$EDITOR` 打开，或 `pliers config init` 生成带注释的完整模板）。
 
+![pliers config 交互式配置管理面板](assets/tui.png)
+
 运行中的输入法通过内核 `inotify` 监听配置文件、皮肤、自定义方案与短语文件，**保存即自动热重载，无需重启**；如果某次改坏了配置，会自动保留旧状态继续运行并在日志中提示原因。
 
 > 如果 `config.toml` 是只读文件（例如 Nix / Hjem 生成的符号链接），在 `pliers config`、托盘菜单或 `pliers config set` 里修改配置时会自动改为修改运行中实例的内存（即时生效，重启恢复）。

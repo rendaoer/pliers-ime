@@ -29,6 +29,8 @@ pliers 将**候选框皮肤**与**自定义输入法**都设计为独立的 TOML
 
 皮肤按「内置主题（7 套）→ 自定义皮肤文件 → `config.toml` 的 `[popup]` 内联覆盖」顺序叠加生效。
 
+![7 套内置主题预览](assets/themes.png)
+
 ```bash
 pliers skin                                      # 打开交互式皮肤浏览与切换面板
 pliers skin create neon --from nord --layout vertical

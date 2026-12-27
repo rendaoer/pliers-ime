@@ -26,6 +26,14 @@ fn main() {
         dump_all_themes(&path);
         return;
     }
+    if args.first().map(String::as_str) == Some("--hero") {
+        let path = args
+            .get(1)
+            .cloned()
+            .unwrap_or_else(|| "docs/assets/popup.png".to_string());
+        dump_hero(&path);
+        return;
+    }
 
     let path = args
         .first()
@@ -93,10 +101,162 @@ fn main() {
     println!("写到 {path}");
 }
 
+/// 首页主预览图（2x HiDPI）：上下分栏展示浅色 / 深色默认主题，覆盖汉字 + 彩色 Emoji、
+/// 内联计算器 + 金融大写、快捷符号、竖排带编码栏与中英文切换提示
+fn dump_hero(path: &str) {
+    let build_band = |theme_name: &str,
+                      top_row: Preedit,
+                      mid_row: Preedit,
+                      bot_extra: Preedit,
+                      vert_row: Preedit,
+                      notice_a: &str,
+                      notice_b: &str| {
+        let skin_h = ResolvedSkin::from_builtin(theme_name).unwrap();
+        let painter_h = Painter::from_skin(skin_h.clone());
+        let img_top = painter_h.render(&top_row, 2);
+        let img_mid = painter_h.render(&mid_row, 2);
+        let img_extra = painter_h.render(&bot_extra, 2);
+        let img_na = painter_h.render_notice(notice_a, 2);
+        let img_nb = painter_h.render_notice(notice_b, 2);
+
+        let mut skin_v = skin_h;
+        skin_v.layout = PopupLayout::Vertical;
+        skin_v.show_preedit = true;
+        let painter_v = Painter::from_skin(skin_v);
+        let img_vert = painter_v.render(&vert_row, 2);
+        (img_top, img_mid, img_na, img_nb, img_extra, img_vert)
+    };
+
+    // 浅色半区：彩绘 Emoji + 内联计算器（带金融大写）+ 中英混输 + 竖排编码栏 + 中/英提示
+    let light_top = {
+        let mut p = composition("zan", &["赞", "👍", "暂", "攒", "咱", "簪", "昝"], 0);
+        p.page = 0;
+        p.pages = 3;
+        p
+    };
+    let light_mid = composition(
+        "=128*36",
+        &["4608", "128*36=4608", "肆仟陆佰零捌元整"],
+        0,
+    );
+    let light_extra = composition("nix", &["nix", "NixOS", "nginx", "nixpkgs"], 0);
+    let light_vert = composition("nihao", &["你好", "拟好", "尼好", "妮好"], 0);
+    let light = build_band(
+        "light",
+        light_top,
+        light_mid,
+        light_extra,
+        light_vert,
+        "中",
+        "英",
+    );
+
+    // 深色半区：整句联想 + 快捷符号面板 + 动态时间 + 竖排彩绘 Emoji + 中/英提示
+    let dark_top = {
+        let mut p = composition(
+            "jtq",
+            &["今天天气真好", "今天", "今日", "今", "金", "进"],
+            0,
+        );
+        p.page = 0;
+        p.pages = 4;
+        p
+    };
+    let dark_mid = {
+        let mut p = composition("/jt", &["→", "←", "↑", "↓", "↔", "↕", "⇒", "⇐"], 0);
+        p.page = 0;
+        p.pages = 2;
+        p
+    };
+    let dark_extra = composition("shijian", &["时间", "12:30:45", "2026-12-27"], 0);
+    let dark_vert = composition("xiaoku", &["笑哭", "😂", "小酷", "小裤"], 1);
+    let dark = build_band(
+        "dark",
+        dark_top,
+        dark_mid,
+        dark_extra,
+        dark_vert,
+        "中",
+        "英",
+    );
+
+    let pad_x = 40u32;
+    let pad_y = 36u32;
+    let row_gap = 22u32;
+    let col_gap = 32u32;
+    let notice_gap = 16u32;
+
+    let band_dims = |b: &(Image, Image, Image, Image, Image, Image)| {
+        let bot_w = b.2.width as u32 + notice_gap + b.3.width as u32 + notice_gap + b.4.width as u32;
+        let left_w = (b.0.width as u32).max(b.1.width as u32).max(bot_w);
+        let left_h =
+            b.0.height as u32 + row_gap + b.1.height as u32 + row_gap + (b.2.height as u32).max(b.4.height as u32);
+        let right_w = b.5.width as u32;
+        let right_h = b.5.height as u32;
+        (
+            pad_x * 2 + left_w + col_gap + right_w,
+            pad_y * 2 + left_h.max(right_h),
+            left_w,
+        )
+    };
+
+    let (lw, lh, l_left_w) = band_dims(&light);
+    let (dw, dh, d_left_w) = band_dims(&dark);
+    let width = lw.max(dw);
+    let total_height = lh + dh;
+    let shared_left_w = l_left_w.max(d_left_w);
+
+    let mut canvas = vec![0u8; (width * total_height * 4) as usize];
+    let bands = [
+        ([0xEB, 0xF0, 0xF7, 0xFF], 0u32, lh, &light),
+        ([0x12, 0x15, 0x1D, 0xFF], lh, dh, &dark),
+    ];
+
+    for (backdrop, y0, bh, b) in bands {
+        for y in y0..(y0 + bh) {
+            for x in 0..width {
+                let j = ((y * width + x) * 4) as usize;
+                canvas[j..j + 4].copy_from_slice(&backdrop);
+            }
+        }
+        // 中间一条极淡分割线
+        if y0 > 0 {
+            for x in 0..width {
+                let j = ((y0 * width + x) * 4) as usize;
+                canvas[j..j + 4].copy_from_slice(&[0x28, 0x2E, 0x3C, 0xFF]);
+            }
+        }
+        let bot_h = (b.2.height as u32).max(b.4.height as u32);
+        let left_h = b.0.height as u32 + row_gap + b.1.height as u32 + row_gap + bot_h;
+        let ly = y0 + (bh - left_h) / 2;
+        composite_1x(&mut canvas, width, pad_x, ly, &b.0);
+        composite_1x(
+            &mut canvas,
+            width,
+            pad_x,
+            ly + b.0.height as u32 + row_gap,
+            &b.1,
+        );
+        let ny = ly + b.0.height as u32 + row_gap + b.1.height as u32 + row_gap;
+        composite_1x(&mut canvas, width, pad_x, ny, &b.2);
+        let nb_x = pad_x + b.2.width as u32 + notice_gap;
+        composite_1x(&mut canvas, width, nb_x, ny, &b.3);
+        let ex_x = nb_x + b.3.width as u32 + notice_gap;
+        composite_1x(&mut canvas, width, ex_x, ny, &b.4);
+
+        let rx = pad_x + shared_left_w + col_gap;
+        let ry = y0 + (bh - b.5.height as u32) / 2;
+        composite_1x(&mut canvas, width, rx, ry, &b.5);
+    }
+
+    write_png(path, width, total_height, &canvas).expect("写 PNG");
+    println!("已输出首页主预览图（{width}x{total_height}）：{path}");
+}
+
 /// 一次性渲染全部 7 套内置主题（横排 2x + 竖排带编码栏 2x），放在柔和中灰底上直观对比
 fn dump_all_themes(path: &str) {
     let sample = {
-        let mut p = composition("nihao", &["你好", "尼好", "妮好", "拟好", "逆好"], 0);
+        let mut p = composition("zan", &["赞", "👍", "暂", "攒", "咱"], 0);
         p.page = 0;
         p.pages = 5;
         p

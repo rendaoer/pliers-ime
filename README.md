@@ -4,7 +4,7 @@
 
 支持全拼、双拼、五笔及自定义方案，自带整句联想、中英混输、彩色 Emoji、内联计算器、符号面板与全屏终端管理面板。
 
-![候选框预览](docs/assets/popup.png)
+![候选框预览：浅色/深色自动切换、彩绘 Emoji、内联计算器、中英混输、快捷符号与竖排布局](docs/assets/popup.png)
 
 ## 30 秒上手
 
@@ -30,6 +30,21 @@ pliers
 * **效率工具内置**：`[` / `]` 以词定字、`=` 内联计算器与中文金额大写、`/` 快捷特殊符号与表情面板、动态时间/日期/UUID/ISO、自定义短语热重载、离线简繁切换、可选中英自动空格。
 * **清晰美观的原生候选框**：直接基于 Wayland `input_popup` + `cosmic-text` + `tiny-skia` 渲染，原生支持可变字体常规字重、彩色 Emoji 与多字体缺字过滤；默认跟随系统浅/深色切换，内置 7 套主题并支持自定义皮肤与字体切换。
 * **统一交互管理面板与系统托盘**：`pliers config` / `dict` / `scheme` / `skin` / `user` 提供统一的全屏终端界面（支持实时搜索与热重载），桌面自动提供 `StatusNotifierItem` 托盘图标与右键菜单；`user.db` 默认 `0600` 权限，密码框与无痕窗口自动暂停学习。
+
+## 界面预览
+
+### 全屏终端管理面板（`pliers config` / `dict` / `skin` / `scheme` / `user`）
+
+![全屏交互式配置管理面板](docs/assets/tui.png)
+
+### 7 套内置候选框主题
+
+<details>
+<summary>展开查看全部 7 套内置主题对比（light / catppuccin-latte / dark / catppuccin-mocha / nord / tokyo-night / gruvbox-dark）</summary>
+
+![7 套内置主题预览](docs/assets/themes.png)
+
+</details>
 
 ## 文档导航
 

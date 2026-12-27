@@ -31,6 +31,92 @@ pub use cli::RunArgs;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// 供 `examples/dump_tui` 离线渲染 `pliers config` 真实 TUI 预览图使用
+#[doc(hidden)]
+pub fn preview_config_tui(width: u16, height: u16) -> ratatui::buffer::Buffer {
+    let mut cfg = pliers_engine::Config::default();
+    let _ = cfg.set("scheme.kind", "double-pinyin");
+    let _ = cfg.set("scheme.layout", "flypy");
+    cfg.dict.path = "~/.local/share/pliers/pinyin.db".into();
+    cfg.dict.user_path = "~/.local/share/pliers/user.db".into();
+    cfg.dict.wubi_path = "~/.local/share/pliers/wubi.db".into();
+    cfg.english.path = "~/.local/share/pliers/english.db".into();
+    let mut fields = client::fields_from_config(&cfg);
+    // 公开预览图统一用 `~/` 展示，避免带出本机用户名
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        let payload = [
+            "kind",
+            "layout",
+            "name",
+            "sentence",
+            "fuzzy",
+            "dict_path",
+            "user_path",
+            "wubi_path",
+            "candidates",
+            "pool",
+            "toggle",
+            "page_keys",
+            "left_right",
+            "start",
+            "indicator",
+            "chinese_punctuation",
+            "predict",
+            "learn",
+            "bracket_pick",
+            "snippets_path",
+            "auto_space",
+            "calculator",
+            "quick_symbol",
+            "traditional",
+            "capital_english",
+            "popup_theme",
+            "popup_layout",
+            "popup_font",
+            "popup_font_size",
+            "popup_show_preedit",
+            "english",
+            "english_limit",
+            "english_path",
+            "english_extra",
+            "english_packs",
+            "dict_packs",
+        ]
+        .into_iter()
+        .map(|k| format!("{k}={}", fields.get(k).replace(&home, "~")))
+        .collect::<Vec<_>>()
+        .join("\t");
+        fields = client::Fields::parse(&payload);
+    }
+    let entries = config_cmd::build_entries(&fields);
+    let summary = client::status_summary(&fields);
+    let selected = settings::SETTINGS
+        .iter()
+        .position(|s| s.key == "popup.theme")
+        .unwrap_or(0);
+    let hotkeys = [tui::Hotkey {
+        key: ' ',
+        label: "快速切换",
+        allow_all: false,
+    }];
+    let spec = tui::ListPageSpec {
+        title: "配置管理",
+        subtitle: "配置文件（自动热重载）",
+        status_line: &summary,
+        list_title: "配置项",
+        detail_panel_title: "详情与选项说明",
+        feedback: None,
+        entries: &entries,
+        hotkeys: &hotkeys,
+        searchable: true,
+        checkbox_style: false,
+        enter_label: Some("编辑"),
+    };
+    tui::render_list_page_buffer(&spec, selected, width, height)
+}
+
 /// 解析命令行参数并分发到对应子命令；若需要启动输入法，则调用 `start_ime` 回调。
 pub fn run<F>(start_ime: F) -> Result<()>
 where

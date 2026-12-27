@@ -855,6 +855,26 @@ fn render_footer(frame: &mut Frame, area: Rect, text: &str) {
     frame.render_widget(para, area);
 }
 
+/// 供离线预览截图（`examples/dump_tui`）使用：将列表页渲染到内存 `ratatui::buffer::Buffer`
+pub(crate) fn render_list_page_buffer(
+    spec: &ListPageSpec<'_>,
+    selected: usize,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    let backend = ratatui::backend::TestBackend::new(width, height);
+    let mut terminal = Terminal::new(backend).expect("TestBackend init");
+    let visible: Vec<usize> = (0..spec.entries.len()).collect();
+    let mut state = ListState::default();
+    if !visible.is_empty() {
+        state.select(Some(selected.min(visible.len() - 1)));
+    }
+    terminal
+        .draw(|frame| render_list_page(frame, spec, &visible, &mut state, "", false))
+        .expect("TestBackend draw");
+    terminal.backend().buffer().clone()
+}
+
 fn render_list_page(
     frame: &mut Frame,
     spec: &ListPageSpec<'_>,

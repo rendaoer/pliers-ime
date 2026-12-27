@@ -3,10 +3,11 @@
 use std::path::Path;
 
 use pliers_engine::Config;
+use serde_json::json;
 
-use crate::args::{FlagSpec, Parsed};
+use crate::cli::DoctorArgs;
 use crate::client::{self, Fields, Reply};
-use crate::{help, pick, ui, wizard};
+use crate::{tui, ui};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -34,24 +35,11 @@ struct CheckItem {
     hint: Option<String>,
 }
 
-pub fn command(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[
-        FlagSpec::switch("json", Some('j')),
-        FlagSpec::switch("no-fix", None),
-    ];
-    let parsed = Parsed::parse(args, SPECS, "doctor")?;
-    if parsed.help {
-        print!("{}", help::subcommand("doctor"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(0, "doctor")?;
-
-    let json = parsed.has("json");
-    let no_fix = parsed.has("no-fix");
+pub fn command(args: &DoctorArgs) -> Result<()> {
     let report = collect();
 
-    if json {
-        print_json(&report);
+    if args.json {
+        print_json(&report)?;
         if report.hard > 0 {
             return Err(format!("自检发现 {} 个问题", report.hard).into());
         }
@@ -60,8 +48,8 @@ pub fn command(args: &[String]) -> Result<()> {
 
     print_human(&report);
     if report.hard > 0 {
-        if !no_fix {
-            wizard::offer_fix()?;
+        if !args.no_fix {
+            offer_fix()?;
         }
         return Err(format!("自检发现 {} 个问题（上面标 ✗ 的）", report.hard).into());
     }
@@ -69,6 +57,26 @@ pub fn command(args: &[String]) -> Result<()> {
         println!("{}", ui::good("能用 —— 标 ! 的只是提醒，不影响打字。"));
     } else {
         println!("{}", ui::good("都好，直接 pliers 就能开始打字。"));
+    }
+    Ok(())
+}
+
+fn offer_fix() -> Result<()> {
+    if !ui::is_interactive() {
+        return Ok(());
+    }
+    let config = Config::load().unwrap_or_default();
+    let is_wubi = matches!(config.scheme, pliers_engine::SchemeConfig::Wubi { .. });
+    if is_wubi || config.active_dict_path().exists() || !config.active_pinyin_packs().is_empty() {
+        return Ok(());
+    }
+    if tui::confirm_once(
+        "缺少中文词库",
+        "当前尚未安装任何拼音词库或分类词包。\n是否现在下载安装默认的万象现代全量词库（cn-wanxiang）？",
+        false,
+        true,
+    )? {
+        crate::dict_cmd::install_pack_for_init(&config, "cn-wanxiang", false, false, None)?;
     }
     Ok(())
 }
@@ -98,7 +106,6 @@ fn collect() -> Report {
         });
     };
 
-    // 实例先问一声：它在跑的话，词库被它独占着，我们就不去开
     let running = match client::ask("status") {
         Ok(Reply::Done(payload)) => Some(Fields::parse(&payload)),
         Ok(Reply::Failed(message)) => {
@@ -163,7 +170,7 @@ fn collect() -> Report {
         }
     }
 
-    // ---- 当前方案用的词库（纯内联/纯文本自定义方案免检查 .db）----
+    // ---- 当前方案用的词库 ----
     let standalone_custom = match config.as_ref().map(|c| &c.scheme) {
         Some(pliers_engine::SchemeConfig::Custom { name }) => {
             match pliers_engine::custom_scheme::load(name) {
@@ -203,45 +210,64 @@ fn collect() -> Report {
         .as_ref()
         .map(|config| config.active_dict_path())
         .unwrap_or_else(pliers_engine::config::default_dict_path);
+    let active_cn_packs = config
+        .as_ref()
+        .map(|cfg| cfg.active_pinyin_packs())
+        .unwrap_or_default();
+
     if !standalone_custom {
-        match std::fs::metadata(&dict_path) {
-            Err(_) => push(
-                Level::Fail,
+        if !is_wubi && !active_cn_packs.is_empty() {
+            let names: Vec<String> = active_cn_packs
+                .iter()
+                .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+                .collect();
+            push(
+                Level::Ok,
                 dict_label,
-                format!("{}（还没有）", dict_path.display()),
-                Some(format!(
-                    "装一份：{}",
-                    ui::command(if is_wubi { dict_install } else { "pliers init" })
-                )),
-            ),
-            Ok(meta) => {
-                let size = ui::human_size(meta.len());
-                if running.is_some() {
-                    push(
-                        Level::Ok,
-                        dict_label,
-                        format!("{}（{size}，实例正在用）", dict_path.display()),
-                        None,
-                    );
-                } else {
-                    let user = config
-                        .as_ref()
-                        .map(|config| config.user_path())
-                        .unwrap_or_else(pliers_engine::config::default_user_path);
-                    match pliers_engine::Dict::open(&dict_path, &user).and_then(|dict| dict.stats())
-                    {
-                        Ok(stats) => push(
+                format!("已启用 {} 个分类词包（{}）", names.len(), names.join("、")),
+                None,
+            );
+        } else {
+            match std::fs::metadata(&dict_path) {
+                Err(_) => push(
+                    Level::Fail,
+                    dict_label,
+                    format!("{}（还没有）", dict_path.display()),
+                    Some(format!(
+                        "装一份：{}",
+                        ui::command(if is_wubi { dict_install } else { "pliers init" })
+                    )),
+                ),
+                Ok(meta) => {
+                    let size = ui::human_size(meta.len());
+                    if running.is_some() {
+                        push(
                             Level::Ok,
                             dict_label,
-                            format!("{}（{size}，{} 条）", dict_path.display(), stats.words),
+                            format!("{}（{size}，实例正在用）", dict_path.display()),
                             None,
-                        ),
-                        Err(e) => push(
-                            Level::Fail,
-                            dict_label,
-                            format!("{}（{size}，但打不开：{e}）", dict_path.display()),
-                            Some(format!("重新装：{}", ui::command(dict_install))),
-                        ),
+                        );
+                    } else {
+                        let user = config
+                            .as_ref()
+                            .map(|config| config.user_path())
+                            .unwrap_or_else(pliers_engine::config::default_user_path);
+                        match pliers_engine::Dict::open(&dict_path, &user)
+                            .and_then(|dict| dict.stats())
+                        {
+                            Ok(stats) => push(
+                                Level::Ok,
+                                dict_label,
+                                format!("{}（{size}，{} 条）", dict_path.display(), stats.words),
+                                None,
+                            ),
+                            Err(e) => push(
+                                Level::Fail,
+                                dict_label,
+                                format!("{}（{size}，但打不开：{e}）", dict_path.display()),
+                                Some(format!("重新装：{}", ui::command(dict_install))),
+                            ),
+                        }
                     }
                 }
             }
@@ -481,7 +507,7 @@ fn print_human(report: &Report) {
         };
         println!(
             "  {mark} {} {}",
-            ui::style(&pick::pad(item.label, 12), "2"),
+            ui::style(ui::pad(item.label, 12), "2"),
             item.detail
         );
         if let Some(hint) = &item.hint {
@@ -501,29 +527,27 @@ fn print_human(report: &Report) {
     println!();
 }
 
-fn print_json(report: &Report) {
-    let checks: Vec<String> = report
+fn print_json(report: &Report) -> Result<()> {
+    let checks: Vec<_> = report
         .items
         .iter()
         .map(|item| {
-            ui::json_object(&[
-                ("label", ui::json_str(item.label)),
-                ("level", ui::json_str(item.level.as_str())),
-                ("detail", ui::json_str(&item.detail)),
-            ])
+            json!({
+                "label": item.label,
+                "level": item.level.as_str(),
+                "detail": item.detail,
+            })
         })
         .collect();
-    let overrides: Vec<String> = report.overrides.iter().map(|s| ui::json_str(s)).collect();
-    println!(
-        "{}",
-        ui::json_object(&[
-            ("ok", (report.hard == 0).to_string()),
-            ("failures", report.hard.to_string()),
-            ("warnings", report.soft.to_string()),
-            ("checks", ui::json_array(&checks)),
-            ("env_overrides", ui::json_array(&overrides)),
-        ])
-    );
+    let out = json!({
+        "ok": report.hard == 0,
+        "failures": report.hard,
+        "warnings": report.soft,
+        "checks": checks,
+        "env_overrides": report.overrides,
+    });
+    println!("{}", serde_json::to_string(&out)?);
+    Ok(())
 }
 
 fn scheme_label(config: &Config) -> &'static str {

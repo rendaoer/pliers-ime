@@ -1,13 +1,15 @@
-//! `pliers scheme`：输入法方案管理（列出 / 一键切换 / 创建自定义方案 / 编辑 / 校验）。
-
-use std::io::Write;
+//! `pliers scheme`：输入法方案管理（全屏交互页 / 列出 / 切换 / 创建 / 编辑 / 校验）。
 
 use pliers_engine::custom_scheme;
 use pliers_engine::{Config, Engine, SchemeConfig};
+use serde_json::json;
 
-use crate::args::{FlagSpec, Parsed};
+use crate::cli::{SchemeArgs, SchemeSub};
 use crate::client::{self, Reply};
-use crate::{config_cmd, help, pick, ui, wizard};
+use crate::tui::{
+    DetailLine, Feedback, Hotkey, ListEntry, ListPageSpec, PageEvent, Session, Tone,
+};
+use crate::{config_cmd, ui};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -21,64 +23,51 @@ const BUILTIN_SCHEMES: &[BuiltinScheme] = &[
     BuiltinScheme {
         id: "full-pinyin",
         label: "全拼",
-        desc: "标准全拼（支持整句与模糊音）",
+        desc: "标准全拼（支持整句拼词与模糊音）",
     },
     BuiltinScheme {
         id: "flypy",
         label: "小鹤双拼",
-        desc: "双拼 · 小鹤键位",
+        desc: "双拼 · 小鹤键位（两键一字，节奏紧凑）",
     },
     BuiltinScheme {
         id: "natural",
         label: "自然码双拼",
-        desc: "双拼 · 自然码键位",
+        desc: "双拼 · 自然码键位（直观易上手）",
     },
     BuiltinScheme {
         id: "mspy",
         label: "微软双拼",
-        desc: "双拼 · 微软键位（含分号）",
+        desc: "双拼 · 微软键位（含分号作 ing）",
     },
     BuiltinScheme {
         id: "wubi",
         label: "五笔 / 码表",
-        desc: "使用 wubi.db 的码表输入法",
+        desc: "使用 wubi.db 的码表输入法（五笔 / 郑码 / 仓颉）",
     },
 ];
 
-pub fn command(args: &[String]) -> Result<()> {
-    let Some(sub) = args.first().map(String::as_str) else {
-        if wizard::interactive() {
-            return interactive_pick();
+pub fn command(args: &SchemeArgs) -> Result<()> {
+    match &args.command {
+        None => {
+            if ui::is_interactive() {
+                interactive_pick()
+            } else {
+                list_cmd(false)
+            }
         }
-        return list_cmd(&[]);
-    };
-    if sub == "-h" || sub == "--help" {
-        print!("{}", help::subcommand("scheme"));
-        return Ok(());
-    }
-    let rest = &args[1..];
-    match sub {
-        "list" | "ls" => list_cmd(rest),
-        "use" | "set" => use_cmd(rest),
-        "create" | "new" => create_cmd(rest),
-        "edit" => edit_cmd(rest),
-        "validate" | "check" => validate_cmd(rest),
-        "dir" | "path" => {
+        Some(SchemeSub::List { json }) => list_cmd(*json),
+        Some(SchemeSub::Use { name, temp }) => match name.as_deref() {
+            Some(n) => apply_scheme(n, *temp),
+            None if ui::is_interactive() => interactive_pick(),
+            None => Err("用法：pliers scheme use <方案名> [--temp]".into()),
+        },
+        Some(SchemeSub::Create { name, kind, force }) => create_cmd(name, kind, *force),
+        Some(SchemeSub::Edit { name }) => edit_cmd(name.as_deref()),
+        Some(SchemeSub::Validate { name }) => validate_cmd(name),
+        Some(SchemeSub::Dir) => {
             println!("{}", custom_scheme::schemes_dir().display());
             Ok(())
-        }
-        other => {
-            let guess = ui::suggest(
-                other,
-                &["list", "use", "create", "edit", "validate", "dir"],
-                2,
-            )
-            .map(|s| format!("，你是不是想输 `pliers scheme {s}`"))
-            .unwrap_or_default();
-            Err(format!(
-                "不认识的 scheme 子命令 {other:?}{guess}（可用：list / use / create / edit / validate / dir）"
-            )
-            .into())
         }
     }
 }
@@ -118,13 +107,16 @@ fn target_hint() -> &'static str {
 }
 
 fn interactive_pick() -> Result<()> {
-    let _raw = pick::RawMode::enable()?;
-    let mut focus = 0usize;
+    let mut session = Session::enter()?;
+    let mut cursor = 0usize;
     let mut first_render = true;
-    let mut feedback: Option<String> = None;
+    let mut feedback: Option<Feedback> = None;
 
-    print!("\x1b[2J\x1b[H");
-    let _ = std::io::stdout().flush();
+    let hotkeys = [Hotkey {
+        key: ' ',
+        label: "立即切换",
+        allow_all: false,
+    }];
 
     loop {
         let config = config_cmd::read_config().unwrap_or_default();
@@ -132,107 +124,124 @@ fn interactive_pick() -> Result<()> {
         let custom = custom_scheme::list_custom_schemes();
 
         let mut ids: Vec<String> = Vec::new();
-        let mut items: Vec<pick::Item> = Vec::new();
+        let mut entries: Vec<ListEntry> = Vec::new();
+
         for b in BUILTIN_SCHEMES {
             ids.push(b.id.to_string());
-            items.push(
-                pick::Item::new(b.label)
-                    .detail("内置", b.desc)
-                    .search_hint(b.id)
-                    .marked(b.id == current),
-            );
+            let active = b.id == current;
+            entries.push(ListEntry {
+                label: b.label.to_string(),
+                badge: "内置".to_string(),
+                badge_tone: if active { Tone::Good } else { Tone::Accent },
+                summary: b.desc.to_string(),
+                search_text: b.id.to_string(),
+                active,
+                detail_title: format!("{}（{}）", b.label, b.id),
+                detail_lines: vec![
+                    DetailLine::kv("方案标识", b.id, Tone::Accent),
+                    DetailLine::kv("来源", "内置方案", Tone::Normal),
+                    DetailLine::kv(
+                        "状态",
+                        if active { "当前生效" } else { "未启用" },
+                        if active { Tone::Good } else { Tone::Muted },
+                    ),
+                    DetailLine::Blank,
+                    DetailLine::section("方案说明"),
+                    DetailLine::text(b.desc),
+                    DetailLine::Blank,
+                    DetailLine::text("按 Enter 或 Space 立即切换并热重载运行中的输入法。"),
+                ],
+            });
         }
         for c in &custom {
             ids.push(c.name.clone());
-            items.push(
-                pick::Item::new(&c.label)
-                    .detail(format!("自定义 · {}", c.kind), &c.description)
-                    .search_hint(&c.name)
-                    .marked(c.name == current),
-            );
+            let active = c.name == current;
+            entries.push(ListEntry {
+                label: c.label.clone(),
+                badge: format!("自定义 · {}", c.kind),
+                badge_tone: if active { Tone::Good } else { Tone::Warn },
+                summary: c.description.clone(),
+                search_text: c.name.clone(),
+                active,
+                detail_title: format!("{}（{}）", c.label, c.name),
+                detail_lines: vec![
+                    DetailLine::kv("方案名", &c.name, Tone::Accent),
+                    DetailLine::kv("类型", &c.kind, Tone::Warn),
+                    DetailLine::kv("文件", c.path.display().to_string(), Tone::Muted),
+                    DetailLine::Blank,
+                    DetailLine::section("方案说明"),
+                    DetailLine::text(&c.description),
+                ],
+            });
         }
+
         if first_render {
             if let Some(pos) = ids.iter().position(|id| id == &current) {
-                focus = pos;
+                cursor = pos;
             }
             first_render = false;
         }
 
-        let mut header = String::from("\x1b[?2026h\x1b[H");
-        header.push_str(&format!(
-            "{}  {}\x1b[K\r\n",
-            ui::heading("输入方案管理"),
-            ui::dim(target_hint())
-        ));
-        header.push_str(&format!(
-            "  {} {}\x1b[K\r\n",
-            ui::dim("当前生效："),
-            ui::bold(&current)
-        ));
-        if let Some(note) = &feedback {
-            header.push_str(&format!("  {note}\x1b[K\r\n"));
-        }
-        header.push_str("\x1b[2K\r\n");
-        let mut out = std::io::stdout();
-        let _ = out.write_all(header.as_bytes());
-
-        let mut picker = pick::Picker::new("选择输入方案", items)
-            .searchable(true)
-            .with_hotkey(' ', "立即切换")
-            .keep_on_exit(true);
-        picker.focus(focus.min(ids.len().saturating_sub(1)));
-        let idx = match picker.run_ex()? {
-            pick::PickEvent::Chosen(i) | pick::PickEvent::Hotkey(i) => i,
-            pick::PickEvent::Cancel => break,
+        let status = format!(
+            "当前生效：{current}  ·  自定义方案目录：{}",
+            custom_scheme::schemes_dir().display()
+        );
+        let spec = ListPageSpec {
+            title: "输入方案管理",
+            subtitle: target_hint(),
+            status_line: &status,
+            list_title: "内置与自定义方案",
+            detail_panel_title: "方案详情",
+            feedback: feedback.as_ref(),
+            entries: &entries,
+            hotkeys: &hotkeys,
+            searchable: true,
+            checkbox_style: false,
+            enter_label: Some("切换"),
         };
-        focus = idx;
+
+        let idx = match session.run_list_page(&spec, &mut cursor)? {
+            PageEvent::Select(i) | PageEvent::Hotkey { index: i, .. } => i,
+            PageEvent::Quit => break,
+        };
+        cursor = idx;
         feedback = Some(match apply_scheme_message(&ids[idx], false) {
-            Ok(msg) => msg,
-            Err(e) => format!("{} {e}", ui::bad("✗")),
+            Ok(msg) => Feedback::ok(msg),
+            Err(e) => Feedback::err(e.to_string()),
         });
     }
-    print!("\x1b[?2026l\x1b[?25h");
-    println!("好，就这样。");
     Ok(())
 }
 
-fn list_cmd(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::switch("json", Some('j'))];
-    let parsed = Parsed::parse(args, SPECS, "scheme list")?;
-    if parsed.help {
-        print!("{}", help::subcommand("scheme"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(0, "scheme list")?;
-
+fn list_cmd(as_json: bool) -> Result<()> {
     let config = config_cmd::read_config().unwrap_or_default();
     let current = current_scheme_id(&config);
     let custom = custom_scheme::list_custom_schemes();
 
-    if parsed.has("json") {
+    if as_json {
         let mut arr = Vec::new();
         for b in BUILTIN_SCHEMES {
-            arr.push(ui::json_object(&[
-                ("name", ui::json_str(b.id)),
-                ("label", ui::json_str(b.label)),
-                ("builtin", "true".to_string()),
-                ("active", (b.id == current).to_string()),
-                ("description", ui::json_str(b.desc)),
-                ("path", "null".to_string()),
-            ]));
+            arr.push(json!({
+                "name": b.id,
+                "label": b.label,
+                "builtin": true,
+                "active": b.id == current,
+                "description": b.desc,
+                "path": null,
+            }));
         }
         for c in &custom {
-            arr.push(ui::json_object(&[
-                ("name", ui::json_str(&c.name)),
-                ("label", ui::json_str(&c.label)),
-                ("builtin", "false".to_string()),
-                ("kind", ui::json_str(&c.kind)),
-                ("active", (c.name == current).to_string()),
-                ("description", ui::json_str(&c.description)),
-                ("path", ui::json_str(&c.path.display().to_string())),
-            ]));
+            arr.push(json!({
+                "name": c.name,
+                "label": c.label,
+                "builtin": false,
+                "kind": c.kind,
+                "active": c.name == current,
+                "description": c.description,
+                "path": c.path.display().to_string(),
+            }));
         }
-        println!("{}", ui::json_array(&arr));
+        println!("{}", serde_json::to_string(&arr)?);
         return Ok(());
     }
 
@@ -245,8 +254,8 @@ fn list_cmd(args: &[String]) -> Result<()> {
         };
         println!(
             "  {active} {}  {}  {}",
-            ui::bold(pick::pad(b.id, 18)),
-            pick::pad(b.label, 12),
+            ui::bold(ui::pad(b.id, 18)),
+            ui::pad(b.label, 12),
             ui::dim(b.desc)
         );
     }
@@ -270,9 +279,9 @@ fn list_cmd(args: &[String]) -> Result<()> {
             };
             println!(
                 "  {active} {}  {}  {}  {}",
-                ui::command(pick::pad(&c.name, 18)),
-                pick::pad(&c.label, 14),
-                ui::dim(pick::pad(&c.kind, 14)),
+                ui::command(ui::pad(&c.name, 18)),
+                ui::pad(&c.label, 14),
+                ui::dim(ui::pad(&c.kind, 14)),
                 ui::dim(&c.description)
             );
         }
@@ -280,31 +289,13 @@ fn list_cmd(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn use_cmd(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::switch("temp", Some('t'))];
-    let parsed = Parsed::parse(args, SPECS, "scheme use")?;
-    if parsed.help {
-        print!("{}", help::subcommand("scheme"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "scheme use")?;
-    let Some(name) = parsed.at(0) else {
-        if wizard::interactive() {
-            return interactive_pick();
-        }
-        return Err("用法：pliers scheme use <方案名> [--temp]".into());
-    };
-    apply_scheme(name, parsed.has("temp"))
-}
-
 fn apply_scheme(name: &str, temp: bool) -> Result<()> {
     let msg = apply_scheme_message(name, temp)?;
-    println!("{msg}");
+    println!("{} {msg}", ui::good("✓"));
     Ok(())
 }
 
 fn apply_scheme_message(name: &str, temp: bool) -> Result<String> {
-    // 1. 内置快捷名
     let updates: Vec<(&str, String)> = match name {
         "full-pinyin" | "pinyin" => vec![("scheme.kind", "full-pinyin".into())],
         "natural" | "flypy" | "mspy" => vec![
@@ -313,7 +304,6 @@ fn apply_scheme_message(name: &str, temp: bool) -> Result<String> {
         ],
         "wubi" => vec![("scheme.kind", "wubi".into())],
         other => {
-            // 2. 自定义方案：先加载校验一遍，确保不把错误方案写进主配置
             let _ = custom_scheme::load(other)?;
             vec![
                 ("scheme.kind", "custom".into()),
@@ -344,17 +334,9 @@ fn apply_scheme_message(name: &str, temp: bool) -> Result<String> {
             }
         }
         return Ok(if read_only && !temp {
-            format!(
-                "{} 已切换运行中实例方案为 {}（只读配置未落盘）",
-                ui::good("✓"),
-                ui::bold(name)
-            )
+            format!("已切换运行中实例方案为 {name}（只读配置未落盘）")
         } else {
-            format!(
-                "{} 已临时切换输入方案为 {}",
-                ui::good("✓"),
-                ui::bold(name)
-            )
+            format!("已临时切换输入方案为 {name}")
         });
     }
 
@@ -366,33 +348,13 @@ fn apply_scheme_message(name: &str, temp: bool) -> Result<String> {
         Ok(Reply::Failed(msg)) => format!("（已写入，但实例重载报错：{msg}）"),
         Err(_) => "（当前没有运行中的实例，下次启动生效）".to_string(),
     };
-    Ok(format!(
-        "{} 已切换输入方案为 {}{suffix}",
-        ui::good("✓"),
-        ui::bold(name)
-    ))
+    Ok(format!("已切换输入方案为 {name}{suffix}"))
 }
 
-fn create_cmd(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[
-        FlagSpec::value("kind", Some('k')),
-        FlagSpec::switch("force", Some('f')),
-    ];
-    let parsed = Parsed::parse(args, SPECS, "scheme create")?;
-    if parsed.help {
-        print!("{}", help::subcommand("scheme"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "scheme create")?;
-    let Some(name) = parsed.at(0) else {
-        return Err(
-            "用法：pliers scheme create <名字> [--kind table|double-pinyin|full-pinyin]".into(),
-        );
-    };
-    let kind = parsed.value("kind").unwrap_or("table");
+fn create_cmd(name: &str, kind: &str, force: bool) -> Result<()> {
     let content = custom_scheme::scheme_template(name, kind)?;
     let path = custom_scheme::scheme_file_path(name);
-    if path.exists() && !parsed.has("force") {
+    if path.exists() && !force {
         return Err(format!("{} 已经存在（要覆盖请加 --force）", path.display()).into());
     }
     if let Some(dir) = path.parent() {
@@ -414,14 +376,8 @@ fn create_cmd(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn edit_cmd(args: &[String]) -> Result<()> {
-    let parsed = Parsed::parse(args, &[], "scheme edit")?;
-    if parsed.help {
-        print!("{}", help::subcommand("scheme"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "scheme edit")?;
-    let name = match parsed.at(0) {
+fn edit_cmd(name: Option<&str>) -> Result<()> {
+    let name = match name {
         Some(n) => n.to_string(),
         None => match config_cmd::read_config()?.scheme {
             SchemeConfig::Custom { name } if !name.is_empty() => name,
@@ -456,16 +412,7 @@ fn edit_cmd(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-fn validate_cmd(args: &[String]) -> Result<()> {
-    let parsed = Parsed::parse(args, &[], "scheme validate")?;
-    if parsed.help {
-        print!("{}", help::subcommand("scheme"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "scheme validate")?;
-    let Some(name) = parsed.at(0) else {
-        return Err("用法：pliers scheme validate <方案名|路径>".into());
-    };
+fn validate_cmd(name: &str) -> Result<()> {
     let (file, path) = custom_scheme::load(name)?;
     let mut cfg = config_cmd::read_config().unwrap_or_default();
     cfg.scheme = SchemeConfig::Custom {

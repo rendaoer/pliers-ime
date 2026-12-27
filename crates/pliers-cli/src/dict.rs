@@ -4,10 +4,10 @@ use std::path::{Path, PathBuf};
 
 use pliers_engine::{Config, Dict};
 
-use crate::args::{FlagSpec, Parsed};
-use crate::{config_cmd, english, help, status, ui, wizard};
+use crate::cli::DictKindArg;
+use crate::tui::{self, ChoiceItem};
+use crate::{config_cmd, english, ui};
 
-/// 语料：rime-frost 的词表。`corrections`（纠错表）不要，它不是候选词库
 const CORPUS_MIRRORS: &[&str] = &[
     "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts",
     "https://cdn.jsdelivr.net/gh/gaboolic/rime-frost@master/cn_dicts",
@@ -25,14 +25,13 @@ fn fetch_corpus(name: &str, dest: &Path) -> Result<(), String> {
     Err(format!("下载失败：{last}"))
 }
 
-/// 非交互初始化（`pliers init --yes` / `pliers --init` / 向导确认下载后共用）
+/// 非交互初始化（`pliers init --yes`）
 pub fn init_with(
     force: bool,
     build_it: bool,
     url: Option<&str>,
     mirror: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // ---- 配置 ----
     let config = pliers_engine::config::config_path();
     if config.exists() && !force {
         println!("配置：{}（已有，没动它）", config.display());
@@ -40,10 +39,8 @@ pub fn init_with(
         config_cmd::write_template(force)?;
     }
 
-    // ---- 英文词表（主词表 + 全部 4 个英文分类词包）----
     english::install_if_missing(force)?;
 
-    // 若显式指定 `--build` 或 `--url`，保留传统单文件 pinyin.db 构建/下载流程
     if build_it {
         return build(false);
     }
@@ -61,7 +58,6 @@ pub fn init_with(
         return Ok(());
     }
 
-    // ---- 默认大而全分类词包组合：万象现代词库 + 中文维基百科 + 全部 4 个英文分类词包 ----
     let cfg = Config::load().unwrap_or_default();
     let default_cn: Vec<&str> = pliers_engine::packs::CATALOG
         .iter()
@@ -112,51 +108,79 @@ pub fn init_with(
     Ok(())
 }
 
-/// `pliers dict build <pinyin|wubi|english> [文件] [选项]`
-pub fn build_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    const SPECS: &[FlagSpec] = &[
-        FlagSpec::switch("refresh", Some('r')),
-        FlagSpec::value("scheme", Some('s')),
-    ];
-    let parsed = Parsed::parse(args, SPECS, "dict build")?;
-    if parsed.help {
-        print!("{}", help::subcommand("dict"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(2, "dict build")?;
-
-    let mut kind = parsed.kind().to_string();
-    let mut file = parsed.at(1).map(str::to_string);
-
-    // 终端下没写种类：交互问一下
-    if kind.is_empty() && wizard::interactive() {
-        let options = [
-            ("pinyin", "下 rime-frost 语料构建（要 pliers-dict）"),
-            ("english", "用词表构建（不给词表就用内置兜底）"),
-            ("wubi", "用自己的码表构建五笔/郑码/仓颉"),
-        ];
-        let index = wizard::choose("构建哪一种？", &options, 0)?.ok_or_else(wizard::cancelled)?;
-        kind = options[index].0.to_string();
-        if kind == "wubi" && file.is_none() {
-            let input = wizard::text("码表文件路径", "")?.ok_or_else(wizard::cancelled)?;
-            let trimmed = input.trim();
-            if trimmed.is_empty() {
-                return Err("没填码表路径".into());
+/// `pliers dict build [pinyin|wubi|english] [文件] [--refresh] [--scheme ...]`
+pub fn build_command(
+    kind: Option<DictKindArg>,
+    mut file: Option<String>,
+    refresh: bool,
+    scheme: Option<&str>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let resolved_kind = match kind {
+        Some(k) => k,
+        None if ui::is_interactive() => {
+            let choices = vec![
+                ChoiceItem {
+                    label: "pinyin".into(),
+                    desc: "下载 rime-frost 语料并用 pliers-dict 构建单文件拼音整库".into(),
+                    active: false,
+                },
+                ChoiceItem {
+                    label: "english".into(),
+                    desc: "用本地词表构建英文词库（省略文件时使用内置词表重建）".into(),
+                    active: false,
+                },
+                ChoiceItem {
+                    label: "wubi".into(),
+                    desc: "用自己的码表文本构建五笔 / 郑码 / 仓颉码表库（wubi.db）".into(),
+                    active: false,
+                },
+            ];
+            let Some(idx) = tui::choose_once(
+                "本地构建词库",
+                "pliers dict build",
+                "选择要在本地构建的 SQLite 词库类型",
+                &choices,
+                0,
+            )?
+            else {
+                return Err(ui::cancelled());
+            };
+            let picked = match idx {
+                0 => DictKindArg::Pinyin,
+                1 => DictKindArg::English,
+                _ => DictKindArg::Wubi,
+            };
+            if matches!(picked, DictKindArg::Wubi) && file.is_none() {
+                let Some(input) = tui::input_once(
+                    "码表文件路径",
+                    "pliers dict build wubi",
+                    "输入每行格式为 `词<TAB>码[<TAB>权重]` 的码表 .txt 文件路径",
+                    "",
+                )?
+                else {
+                    return Err(ui::cancelled());
+                };
+                let trimmed = input.trim();
+                if trimmed.is_empty() {
+                    return Err("没填码表路径".into());
+                }
+                file = Some(trimmed.to_string());
             }
-            file = Some(trimmed.to_string());
+            picked
         }
-    }
-
-    match kind.as_str() {
-        "pinyin" => build(parsed.has("refresh")),
-        "wubi" => build_wubi(file.as_deref(), parsed.value("scheme")),
-        "english" => english::build(file.as_deref()),
-        "" => Err("要构建哪一种？\n\
+        None => {
+            return Err("要构建哪一种？\n\
                    \x20     pliers dict build pinyin           拼音词库（下 rime-frost 语料，要 pliers-dict）\n\
                    \x20     pliers dict build wubi <码表.txt>  码表库（五笔/郑码/仓颉，要 pliers-dict）\n\
                    \x20     pliers dict build english [词表]   英文词表（不给词表就用二进制里那份兜底）"
-            .into()),
-        other => Err(status::unknown_kind("dict build", other)),
+                .into());
+        }
+    };
+
+    match resolved_kind {
+        DictKindArg::Pinyin => build(refresh),
+        DictKindArg::Wubi => build_wubi(file.as_deref(), scheme),
+        DictKindArg::English => english::build(file.as_deref()),
     }
 }
 
@@ -213,7 +237,7 @@ pub fn build(refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `pliers dict build wubi <码表.txt>`：用自己的码表构建**码表库**（`wubi.db`）
+/// `pliers dict build wubi <码表.txt>`：用自己的码表构建码表库（`wubi.db`）
 pub fn build_wubi(
     table: Option<&str>,
     scheme: Option<&str>,
@@ -256,7 +280,7 @@ pub fn build_wubi(
     Ok(())
 }
 
-/// `pliers status pinyin`：拼音词库这一块现在是什么样
+/// `pliers status pinyin`：拼音词库状态
 pub fn report() -> Result<(), Box<dyn std::error::Error>> {
     let dest = path();
     let user = user_path();
@@ -302,7 +326,7 @@ fn leftover_legacy(path: &Path) -> Option<(PathBuf, String)> {
     Some((legacy.clone(), ui::size(&legacy)?))
 }
 
-/// `pliers status wubi`：码表库（五笔/郑码/仓颉）这一块
+/// `pliers status wubi`：码表库状态
 pub fn wubi_report() -> Result<(), Box<dyn std::error::Error>> {
     let dest = wubi_path();
     let how_big = ui::size(&dest).unwrap_or_else(|| "还没有".to_string());

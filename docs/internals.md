@@ -4,19 +4,21 @@
 
 ## 代码结构
 
-一个 cargo workspace，按"谁管什么"切成四块：
+一个 cargo workspace，按"谁管什么"切成六块：
 
 | crate | 管什么 | 依赖 |
 | --- | --- | --- |
-| `crates/pliers-engine` | 按键状态机 + 输入方案（全拼/双拼/码表）+ 词库 + 配置 | turso / toml / serde |
+| `crates/pliers-engine` | 按键状态机 + 输入方案（全拼/双拼/码表）+ 词库 + 配置 | rusqlite / toml / serde |
 | `crates/pliers-popup` | 候选框长什么样：找字体、排版、画像素、共享内存文件 | ab_glyph / fontdb |
 | `crates/pliers-wayland` | 跟合成器说协议：注册、抓键盘、转发按键、贴候选框、托盘图标 | wayland-client / xkbcommon / ksni |
-| `crates/pliers-ime` | `main()`：读配置、把上面几个拼起来（包名是 `pliers-ime`，命令是 `pliers`） | pliers-engine + pliers-wayland |
-| `crates/pliers-dict` | 导入工具：rime 词库（`.dict.yaml`）→ SQLite 词库 | turso |
+| `crates/pliers-cli` | 命令行解析、Shell 补全与全屏终端交互管理面板（`dict`/`config`/`scheme`/`skin`/`user`/`init`） | clap / ratatui / crossterm / serde_json |
+| `crates/pliers-ime` | 极薄 `main()` 入口：挂接 `pliers-cli` 与 `pliers-wayland`（命令是 `pliers`） | pliers-cli + pliers-engine + pliers-wayland |
+| `crates/pliers-dict` | 导入工具：rime 词库（`.dict.yaml`）→ SQLite 词库 | rusqlite |
 
 ```
 pliers-engine  ←──┬──  pliers-popup  ──┐
-               └────────────────┴──  pliers-wayland  ←──  pliers (bin)
+                  ├────────────────────┼──  pliers-wayland  ←──┐
+                  └──  pliers-cli  ────┴───────────────────────┴──  pliers (bin)
      ▲
      └──  pliers-dict (bin)：往词库里灌数据
 ```

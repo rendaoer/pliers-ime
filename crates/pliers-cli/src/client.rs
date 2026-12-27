@@ -4,8 +4,8 @@
 
 use pliers_engine::{Config, Mode};
 
-use crate::args::{FlagSpec, Parsed};
-use crate::{help, ui};
+use crate::cli::{ModeArgs, ModeTarget};
+use crate::ui;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -86,29 +86,26 @@ pub fn remote(command: &str, hint: &str) -> Result<()> {
 }
 
 /// `pliers mode [chinese|english|toggle] [--quiet]`
-pub fn mode_command(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::switch("quiet", Some('q'))];
-    let parsed = Parsed::parse(args, SPECS, "mode")?;
-    if parsed.help {
-        print!("{}", help::subcommand("mode"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "mode")?;
-    if let Some(target) = parsed.at(0) {
-        let req = if target == "toggle" {
-            if parsed.has("quiet") {
-                "toggle quiet".to_string()
-            } else {
-                "toggle".to_string()
+pub fn mode_command(args: &ModeArgs) -> Result<()> {
+    if let Some(target) = args.target {
+        let req = match target {
+            ModeTarget::Toggle => {
+                if args.quiet {
+                    "toggle quiet".to_string()
+                } else {
+                    "toggle".to_string()
+                }
             }
-        } else if parsed.has("quiet") {
-            format!("mode {target} quiet")
-        } else {
-            format!("mode {target}")
+            ModeTarget::Chinese | ModeTarget::English => {
+                if args.quiet {
+                    format!("mode {} quiet", target.as_str())
+                } else {
+                    format!("mode {}", target.as_str())
+                }
+            }
         };
         return remote(&req, "没在跑就没法切 —— 先启动 pliers");
     }
-    // 故意走 `status` 而不是新控制命令：老版本实例也问得出来
     match ask("status") {
         Ok(Reply::Done(payload)) => {
             let fields = Fields::parse(&payload);
@@ -128,13 +125,7 @@ pub fn mode_command(args: &[String]) -> Result<()> {
 }
 
 /// `pliers reload`
-pub fn reload_command(args: &[String]) -> Result<()> {
-    let parsed = Parsed::parse(args, &[], "reload")?;
-    if parsed.help {
-        print!("{}", help::subcommand("reload"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(0, "reload")?;
+pub fn reload_command() -> Result<()> {
     remote(
         "reload",
         "没在跑就不用 reload —— 它启动时自然读配置（想改配置用 pliers config set）",
@@ -240,10 +231,15 @@ pub fn status_summary(fields: &Fields) -> String {
         }
         _ => "全拼".to_string(),
     };
+    let mode = fields.get("mode");
+    let mode_part = if mode.is_empty() {
+        String::new()
+    } else {
+        format!(" · {mode}模式")
+    };
     format!(
-        "{scheme} · 一页 {} 个候选 · {}模式",
+        "{scheme} · 一页 {} 个候选{mode_part}",
         fields.get("candidates"),
-        fields.get("mode")
     )
 }
 
@@ -307,7 +303,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
     let dict = config.active_dict_path();
     let dict_str = match std::fs::metadata(&dict) {
         Ok(meta) => format!("{}（{}）", dict.display(), ui::human_size(meta.len())),
-        Err(_) => format!("{}（打不开？）", dict.display()),
+        Err(_) => format!("{}（未安装整库）", dict.display()),
     };
     let fields = [
         format!("kind={kind}"),
@@ -318,6 +314,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("dict={dict_str}"),
         format!("dict_path={}", config.dict_path().display()),
         format!("wubi_path={}", config.wubi_path().display()),
+        format!("dict_packs={}", config.dict.packs.join(",")),
         format!(
             "user={}",
             match std::fs::metadata(config.user_path()) {
@@ -334,6 +331,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("pool={}", config.dict.pool_size),
         format!("toggle={}", config.engine.toggle_keys.join(",")),
         format!("page_keys={}", config.engine.page_keys.join(",")),
+        format!("left_right={}", config.engine.left_right.as_str()),
         format!(
             "start={}",
             match config.engine.start_mode {
@@ -345,6 +343,13 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("chinese_punctuation={}", config.engine.chinese_punctuation),
         format!("predict={}", config.engine.predict),
         format!("learn={}", config.engine.learn),
+        format!("bracket_pick={}", config.engine.bracket_pick),
+        format!("snippets_path={}", config.engine.snippets),
+        format!("auto_space={}", config.engine.auto_space),
+        format!("calculator={}", config.engine.calculator),
+        format!("quick_symbol={}", config.engine.quick_symbol),
+        format!("traditional={}", config.engine.traditional),
+        format!("capital_english={}", config.engine.capital_english),
         format!("popup_theme={}", config.popup.theme),
         format!("popup_layout={}", resolved_skin.layout.as_str()),
         format!("popup_font={}", resolved_skin.font.as_deref().unwrap_or("")),
@@ -355,6 +360,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("english_limit={}", config.english.limit),
         format!("english_path={}", config.english.path),
         format!("english_extra={}", config.english.extra),
+        format!("english_packs={}", config.english.packs.join(",")),
         format!("english_source={}", config.english_path().display()),
         format!("config={}", pliers_engine::config::config_path().display()),
     ];
@@ -364,7 +370,6 @@ pub fn fields_from_config(config: &Config) -> Fields {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::pick;
 
     const PAYLOAD: &str = concat!(
         "kind=double-pinyin\tlayout=flypy\tname=\tsentence=true\t",
@@ -418,7 +423,7 @@ mod tests {
             "socket",
         ];
         for (line, label) in status_lines(&fields).iter().zip(labels) {
-            let prefix = format!("{} ", ui::style(&pick::pad(label, 12), "2"));
+            let prefix = format!("{} ", ui::style(ui::pad(label, 12), "2"));
             assert!(line.starts_with(&prefix), "该以「{prefix}」开头：{line:?}");
             assert!(line.len() > prefix.len(), "每行都该有值：{line:?}");
         }

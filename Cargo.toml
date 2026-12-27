@@ -43,3 +43,4 @@ xkbcommon = "0.7"
 pliers-engine = { version = "0.8.1", path = "crates/pliers-engine" }
 pliers-popup = { version = "0.8.1", path = "crates/pliers-popup" }
 pliers-wayland = { version = "0.8.1", path = "crates/pliers-wayland" }
+pliers-cli = { version = "0.8.1", path = "crates/pliers-cli" }

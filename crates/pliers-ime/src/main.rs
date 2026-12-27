@@ -1,35 +1,6 @@
-//! `pliers` 命令行入口：只做进程初始化、全局参数处理、子命令派发与启动输入法。
-//!
-//! 具体实现按职责拆分在各子模块中：
-//! * `args` / `ui` / `pick` / `wizard` —— 参数解析、终端排版与交互组件
-//! * `settings` / `config_cmd`        —— 配置元数据、读写与交互式配置面板
-//! * `client` / `status` / `doctor`   —— 控制 socket 遥控、状态查看与环境自检
-//! * `init` / `fetch` / `dict` / `english` —— 初始化与词库下载/构建
-//! * `lookup` / `completions` / `help`     —— 命令行试打、Shell 补全与分级帮助
+//! `pliers` 二进制入口：仅负责进程初始化、调用 `pliers-cli` 解析派发，并挂接 Wayland 输入法后端。
 
-mod args;
-mod client;
-mod completions;
-mod config_cmd;
-mod dict;
-mod dict_cmd;
-mod doctor;
-mod english;
-mod fetch;
-mod guide;
-mod help;
-mod init;
-mod lookup;
-mod pick;
-mod scheme_cmd;
-mod settings;
-mod skin_cmd;
-mod status;
-mod ui;
-mod user_cmd;
-mod wizard;
-
-use args::{FlagSpec, Parsed};
+use pliers_cli::RunArgs;
 use pliers_engine::{Config, Engine};
 use pliers_wayland::Options;
 
@@ -39,103 +10,22 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
     }
-    if let Err(error) = run() {
+    if let Err(error) = pliers_cli::run(start_ime) {
         eprintln!("pliers: {error}");
         std::process::exit(1);
     }
 }
 
-fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let raw_args: Vec<String> = std::env::args().skip(1).collect();
-    let (args, global) = args::extract_global(raw_args)?;
-
-    // 此时尚未创建任何后台线程，将全局 `--config`/`--socket` 同步到环境变量，
-    // 使 `pliers-engine` / `pliers-wayland` 内部所有路径查询与重载保持一致。
-    if let Some(path) = global.config {
-        // SAFETY: 单线程 main 入口早期阶段，无并发读取环境变量的线程
-        unsafe { std::env::set_var("PLIERS_CONFIG", path) };
-    }
-    if let Some(path) = global.socket {
-        // SAFETY: 同上
-        unsafe { std::env::set_var("PLIERS_SOCKET", path) };
-    }
-
-    match args.first().map(String::as_str) {
-        None => start_ime(&[]),
-        Some("run") => start_ime(&args[1..]),
-        Some(first)
-            if first == "--debug"
-                || first == "-d"
-                || first == "--no-tray"
-                || first == "--scale"
-                || first.starts_with("--scale=")
-                || first == "--font"
-                || first.starts_with("--font=") =>
-        {
-            start_ime(&args)
-        }
-        Some("--help" | "-h" | "help") => {
-            if let Some(sub) = args.get(1) {
-                print!("{}", help::subcommand(sub));
-            } else {
-                print!("{}", help::top());
-            }
-            Ok(())
-        }
-        Some("--version" | "-V" | "version") => {
-            println!("pliers {}", env!("CARGO_PKG_VERSION"));
-            Ok(())
-        }
-        Some("init") => init::command(&args[1..]),
-        Some("status") => status::status_command(&args[1..]),
-        Some("path") => status::path_command(&args[1..]),
-        Some("doctor") => doctor::command(&args[1..]),
-        Some("config") => config_cmd::config_command(&args[1..]),
-        Some("scheme") => scheme_cmd::command(&args[1..]),
-        Some("skin") => skin_cmd::command(&args[1..]),
-        Some("mode") => client::mode_command(&args[1..]),
-        Some("reload") => client::reload_command(&args[1..]),
-        Some("lookup") => lookup::command(&args[1..]),
-        Some("guide") => guide::command(&args[1..]),
-        Some("user") => user_cmd::command(&args[1..]),
-        Some("dict") => dict_cmd::command(&args[1..]),
-        Some("completions") => completions::command(&args[1..]),
-        Some(other) => {
-            let trimmed = other.trim_start_matches('-');
-            let guess = ui::suggest(trimmed, help::VERBS, 2)
-                .map(|v| format!("，你是不是想输 `pliers {v}`"))
-                .unwrap_or_default();
-            Err(
-                format!("不认识的命令或参数 {other:?}{guess}（运行 `pliers --help` 查看用法）")
-                    .into(),
-            )
-        }
-    }
-}
-
 /// 启动 Wayland 输入法（`pliers` 或 `pliers run`）
-fn start_ime(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    const SPECS: &[FlagSpec] = &[
-        FlagSpec::switch("debug", Some('d')),
-        FlagSpec::switch("no-tray", None),
-        FlagSpec::value("scale", None),
-        FlagSpec::value("font", None),
-    ];
-    let parsed = Parsed::parse(args, SPECS, "run")?;
-    if parsed.help {
-        print!("{}", help::subcommand("run"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(0, "run")?;
-
-    if let Some(scale) = parsed.value("scale") {
-        let _: i32 = scale
-            .parse()
-            .map_err(|_| format!("--scale 需要一个正整数，给的是 {scale:?}"))?;
+fn start_ime(args: RunArgs) -> pliers_cli::Result<()> {
+    if let Some(scale) = args.scale {
+        if scale <= 0 {
+            return Err(format!("--scale 需要一个正整数，给的是 {scale}").into());
+        }
         // SAFETY: 此时仍在单线程启动阶段
-        unsafe { std::env::set_var("PLIERS_SCALE", scale) };
+        unsafe { std::env::set_var("PLIERS_SCALE", scale.to_string()) };
     }
-    if let Some(font) = parsed.value("font") {
+    if let Some(font) = args.font {
         // SAFETY: 同上
         unsafe { std::env::set_var("PLIERS_FONT", font) };
     }
@@ -144,8 +34,8 @@ fn start_ime(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let engine = Engine::from_config(&config)?;
 
     let options = Options {
-        debug: parsed.has("debug") || std::env::var_os("PLIERS_DEBUG").is_some(),
-        tray: !parsed.has("no-tray") && std::env::var_os("PLIERS_NO_TRAY").is_none(),
+        debug: args.debug || std::env::var_os("PLIERS_DEBUG").is_some(),
+        tray: !args.no_tray && std::env::var_os("PLIERS_NO_TRAY").is_none(),
     };
 
     if options.debug {

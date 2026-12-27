@@ -1,32 +1,18 @@
 //! `pliers guide [主题]`：高级功能速查页面。
-//!
-//! 把平时最容易忘记的按键技巧、翻页/选词组合、`=` 计算器、`/` 符号与 Emoji 分组表、
-//! 动态时间/UUID/ISO、自定义短语模板、简繁切换和常用配置命令浓缩成一屏可读的终端手册。
 
 use pliers_engine::symbols;
 
-use crate::args::Parsed;
-use crate::{help, pick, ui};
+use crate::cli::GuideArgs;
+use crate::ui;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// 支持的主题列表（用于帮助文本与补全）
-pub const TOPICS: &[&str] = &["all", "keys", "symbols", "tools", "modes"];
-
-pub fn command(args: &[String]) -> Result<()> {
-    let parsed = Parsed::parse(args, &[], "guide")?;
-    if parsed.help {
-        print!("{}", help::subcommand("guide"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "guide")?;
-    let topic = parsed.at(0).unwrap_or("all");
-    let text = render(topic)?;
+pub fn command(args: &GuideArgs) -> Result<()> {
+    let text = render(&args.topic)?;
     print!("{text}");
     Ok(())
 }
 
-/// 渲染指定主题的高级功能速查文本
 pub fn render(topic: &str) -> Result<String> {
     let normalized = topic.trim().to_ascii_lowercase();
     let mut out = String::new();
@@ -68,7 +54,7 @@ pub fn render(topic: &str) -> Result<String> {
 }
 
 fn kv(left: &str, right: &str) -> String {
-    format!("  {}  {right}\n", ui::command(pick::pad(left, 26)))
+    format!("  {}  {right}\n", ui::command(ui::pad(left, 26)))
 }
 
 fn section_keys() -> String {
@@ -272,11 +258,11 @@ fn section_modes() -> String {
         ),
         (
             "隐私模式 & 清理",
-            "pliers config set engine.learn false；或 pliers user stats / prune / clear",
+            "pliers config set engine.learn false；或 pliers user",
         ),
         (
-            "交互词库与配置",
-            "pliers dict（交互勾选下载/启停词包）· pliers config（全配置面板）",
+            "全屏交互面板",
+            "pliers dict · pliers config · pliers scheme · pliers skin · pliers user",
         ),
     ] {
         out.push_str(&kv(k, v));

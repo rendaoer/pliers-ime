@@ -8,13 +8,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use pliers_engine::{Action, Config, Engine, Key, KeyInput};
+use serde_json::json;
 
-use crate::args::{FlagSpec, Parsed};
-use crate::{help, pick, ui};
+use crate::cli::LookupArgs;
+use crate::ui;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// 试打专用的临时 `user.db` 副本：继承真实个人词频/bigram，但退出时自动清理，绝不写脏线上用户库。
 struct TempUserDb {
     path: PathBuf,
 }
@@ -48,13 +48,6 @@ impl Drop for TempUserDb {
     }
 }
 
-const SPECS: &[FlagSpec] = &[
-    FlagSpec::value("scheme", Some('s')),
-    FlagSpec::value("layout", Some('l')),
-    FlagSpec::value("limit", Some('n')),
-    FlagSpec::switch("json", Some('j')),
-];
-
 struct StepRecord {
     typed: String,
     elapsed_us: u128,
@@ -63,20 +56,10 @@ struct StepRecord {
     note: Option<String>,
 }
 
-pub fn command(args: &[String]) -> Result<()> {
-    let parsed = Parsed::parse(args, SPECS, "lookup")?;
-    if parsed.help {
-        print!("{}", help::subcommand("lookup"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "lookup")?;
-
-    let Some(input) = parsed.at(0) else {
-        return Err("请提供要试打的输入串，例如：`pliers lookup nihao`".into());
-    };
-
+pub fn command(args: &LookupArgs) -> Result<()> {
+    let input = args.input.as_str();
     let mut config = Config::load()?;
-    if let Some(scheme) = parsed.value("scheme") {
+    if let Some(scheme) = args.scheme.as_deref() {
         match scheme {
             "full-pinyin" | "double-pinyin" | "wubi" => config.set("scheme.kind", scheme)?,
             "natural" | "flypy" | "mspy" => {
@@ -84,16 +67,14 @@ pub fn command(args: &[String]) -> Result<()> {
                 config.set("scheme.layout", scheme)?;
             }
             custom => {
-                // 当作自定义方案名或路径
                 config.scheme = pliers_engine::SchemeConfig::Custom {
                     name: custom.to_string(),
                 };
             }
         }
     }
-    if let Some(layout) = parsed.value("layout") {
-        // 指定了双拼键位时自动切到 double-pinyin，省得多敲一个 `-s double-pinyin`
-        if parsed.value("scheme").is_none()
+    if let Some(layout) = args.layout.as_deref() {
+        if args.scheme.is_none()
             && !matches!(
                 config.scheme,
                 pliers_engine::SchemeConfig::DoublePinyin { .. }
@@ -103,15 +84,14 @@ pub fn command(args: &[String]) -> Result<()> {
         }
         config.set("scheme.layout", layout)?;
     }
-    if let Some(limit) = parsed.value("limit") {
-        config.set("dict.max_candidates", limit)?;
+    if let Some(limit) = args.limit {
+        config.set("dict.max_candidates", &limit.to_string())?;
     }
 
     let temp_user = TempUserDb::clone_from(&config.user_path())?;
     let started = Instant::now();
     let mut engine = Engine::from_config_with_user_path(&config, temp_user.path())?;
     let open_elapsed = started.elapsed();
-    let json = parsed.has("json");
 
     let mut typed = String::new();
     let mut worst = Duration::ZERO;
@@ -149,37 +129,28 @@ pub fn command(args: &[String]) -> Result<()> {
         _ => None,
     };
 
-    if json {
-        let steps_json: Vec<String> = steps
+    if args.json {
+        let steps_json: Vec<_> = steps
             .iter()
             .map(|s| {
-                let cands: Vec<String> = s.candidates.iter().map(|c| ui::json_str(c)).collect();
-                ui::json_object(&[
-                    ("typed", ui::json_str(&s.typed)),
-                    ("elapsed_us", s.elapsed_us.to_string()),
-                    ("selected", s.selected.to_string()),
-                    ("candidates", ui::json_array(&cands)),
-                ])
+                json!({
+                    "typed": s.typed,
+                    "elapsed_us": s.elapsed_us as u64,
+                    "selected": s.selected,
+                    "candidates": s.candidates,
+                })
             })
             .collect();
-        println!(
-            "{}",
-            ui::json_object(&[
-                ("input", ui::json_str(input)),
-                ("scheme", ui::json_str(engine.scheme_name())),
-                (
-                    "dict",
-                    ui::json_str(&config.active_dict_path().display().to_string()),
-                ),
-                ("open_us", open_elapsed.as_micros().to_string()),
-                ("worst_us", worst.as_micros().to_string()),
-                (
-                    "committed",
-                    committed.map_or("null".to_string(), ui::json_str),
-                ),
-                ("steps", ui::json_array(&steps_json)),
-            ])
-        );
+        let out = json!({
+            "input": input,
+            "scheme": engine.scheme_name(),
+            "dict": config.active_dict_path().display().to_string(),
+            "open_us": open_elapsed.as_micros() as u64,
+            "worst_us": worst.as_micros() as u64,
+            "committed": committed,
+            "steps": steps_json,
+        });
+        println!("{}", serde_json::to_string(&out)?);
         return Ok(());
     }
 
@@ -206,11 +177,7 @@ pub fn command(args: &[String]) -> Result<()> {
     for s in &steps {
         let spent = format_us(s.elapsed_us);
         if let Some(note) = &s.note {
-            println!(
-                "  {}  {:>8}  → {note}",
-                pick::pad(&s.typed, col_width),
-                spent
-            );
+            println!("  {}  {:>8}  → {note}", ui::pad(&s.typed, col_width), spent);
             continue;
         }
         let rendered: Vec<String> = s
@@ -227,7 +194,7 @@ pub fn command(args: &[String]) -> Result<()> {
             .collect();
         println!(
             "  {}  {}  {}",
-            pick::pad(&s.typed, col_width),
+            ui::pad(&s.typed, col_width),
             ui::dim(format!("{spent:>8}")),
             rendered.join(" ")
         );

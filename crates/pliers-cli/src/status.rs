@@ -3,30 +3,22 @@
 use std::path::PathBuf;
 
 use pliers_engine::Config;
+use serde_json::{Map, Value, json};
 
-use crate::args::{FlagSpec, Parsed};
+use crate::cli::{DictKindArg, PathArgs, StatusArgs};
 use crate::client::{self, Fields, Reply};
-use crate::{dict, english, help, ui};
+use crate::{dict, english, ui};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 /// `pliers status [pinyin|wubi|english] [--json]`
-pub fn status_command(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::switch("json", Some('j'))];
-    let parsed = Parsed::parse(args, SPECS, "status")?;
-    if parsed.help {
-        print!("{}", help::subcommand("status"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "status")?;
-    let json = parsed.has("json");
-
-    if json {
-        return status_json(parsed.kind());
+pub fn status_command(args: &StatusArgs) -> Result<()> {
+    if args.json {
+        return status_json(args.kind);
     }
 
-    match parsed.kind() {
-        "" => {
+    match args.kind {
+        None => {
             let running = instance_section();
             if running.is_some() {
                 println!();
@@ -45,15 +37,13 @@ pub fn status_command(args: &[String]) -> Result<()> {
             println!();
             english::report()?;
         }
-        "pinyin" => dict::report()?,
-        "wubi" => dict::wubi_report()?,
-        "english" => english::report()?,
-        other => return Err(unknown_kind("status", other)),
+        Some(DictKindArg::Pinyin) => dict::report()?,
+        Some(DictKindArg::Wubi) => dict::wubi_report()?,
+        Some(DictKindArg::English) => english::report()?,
     }
     Ok(())
 }
 
-/// 聚合的 `pliers status` 里要不要带码表库那一块：文件在、或者当前方案就是码表
 fn wubi_matters() -> bool {
     dict::wubi_path().exists()
         || matches!(
@@ -62,7 +52,6 @@ fn wubi_matters() -> bool {
         )
 }
 
-/// 正在跑的那个实例看到的现状。没在跑不是错误
 fn instance_section() -> Option<Fields> {
     match client::ask("status") {
         Ok(Reply::Done(payload)) => {
@@ -94,100 +83,86 @@ fn instance_section() -> Option<Fields> {
     }
 }
 
-fn status_json(kind: &str) -> Result<()> {
+fn status_json(kind: Option<DictKindArg>) -> Result<()> {
     let config = Config::load().unwrap_or_default();
-    let file_info = |path: &std::path::Path| -> String {
+    let file_info = |path: &std::path::Path| -> Value {
         let meta = std::fs::metadata(path).ok();
-        ui::json_object(&[
-            ("path", ui::json_str(&path.display().to_string())),
-            ("exists", meta.is_some().to_string()),
-            (
-                "bytes",
-                meta.map_or("null".to_string(), |m| m.len().to_string()),
-            ),
-        ])
+        json!({
+            "path": path.display().to_string(),
+            "exists": meta.is_some(),
+            "bytes": meta.map(|m| m.len()),
+        })
     };
 
     let output = match kind {
-        "" => {
-            let (running, instance_obj) = match client::ask("status") {
+        None => {
+            let (running, instance) = match client::ask("status") {
                 Ok(Reply::Done(payload)) => {
                     let fields = Fields::parse(&payload);
-                    let pairs: Vec<(&str, String)> = fields
-                        .pairs()
-                        .iter()
-                        .map(|(k, v)| (k.as_str(), ui::json_str(v)))
-                        .collect();
-                    (true, ui::json_object(&pairs))
+                    let mut map = Map::new();
+                    for (k, v) in fields.pairs() {
+                        map.insert(k.clone(), Value::String(v.clone()));
+                    }
+                    (true, Value::Object(map))
                 }
-                _ => (false, "null".to_string()),
+                _ => (false, Value::Null),
             };
-            ui::json_object(&[
-                ("running", running.to_string()),
-                ("instance", instance_obj),
-                ("pinyin", file_info(&config.dict_path())),
-                ("wubi", file_info(&config.wubi_path())),
-                ("user", file_info(&config.user_path())),
-                ("english", file_info(&config.english_path())),
-                ("config", file_info(&pliers_engine::config::config_path())),
-            ])
+            json!({
+                "running": running,
+                "instance": instance,
+                "pinyin": file_info(&config.dict_path()),
+                "wubi": file_info(&config.wubi_path()),
+                "user": file_info(&config.user_path()),
+                "english": file_info(&config.english_path()),
+                "config": file_info(&pliers_engine::config::config_path()),
+            })
         }
-        "pinyin" => file_info(&config.dict_path()),
-        "wubi" => file_info(&config.wubi_path()),
-        "english" => file_info(&config.english_path()),
-        other => return Err(unknown_kind("status", other)),
+        Some(DictKindArg::Pinyin) => file_info(&config.dict_path()),
+        Some(DictKindArg::Wubi) => file_info(&config.wubi_path()),
+        Some(DictKindArg::English) => file_info(&config.english_path()),
     };
-    println!("{output}");
+    println!("{}", serde_json::to_string(&output)?);
     Ok(())
 }
 
-/// `pliers path [名字] [--json]`：文件都在哪。不给名字 = 全列出来，给了 = 只打一行（脚本友好）
-pub fn path_command(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::switch("json", Some('j'))];
-    let parsed = Parsed::parse(args, SPECS, "path")?;
-    if parsed.help {
-        print!("{}", help::subcommand("path"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "path")?;
-
+/// `pliers path [名字] [--json]`
+pub fn path_command(args: &PathArgs) -> Result<()> {
     let all = all_paths();
-    let what = match parsed.kind() {
-        "dict" => "pinyin",
+    let what = match args.name.as_deref() {
+        Some("dict") => Some("pinyin"),
         other => other,
     };
 
-    if parsed.has("json") {
-        if what.is_empty() {
-            let fields: Vec<(&str, String)> = all
-                .iter()
-                .map(|(name, _, path)| (*name, ui::json_str(&path.display().to_string())))
-                .collect();
-            println!("{}", ui::json_object(&fields));
-            return Ok(());
+    if args.json {
+        if let Some(target) = what {
+            if let Some((name, _, path)) = all.iter().find(|(n, ..)| *n == target) {
+                let mut map = Map::new();
+                map.insert((*name).to_string(), Value::String(path.display().to_string()));
+                println!("{}", serde_json::to_string(&Value::Object(map))?);
+                return Ok(());
+            }
+            return Err(unknown_path_err(target));
         }
-        if let Some((name, _, path)) = all.iter().find(|(n, ..)| *n == what) {
-            println!(
-                "{}",
-                ui::json_object(&[(*name, ui::json_str(&path.display().to_string()))])
-            );
-            return Ok(());
+        let mut map = Map::new();
+        for (name, _, path) in &all {
+            map.insert((*name).to_string(), Value::String(path.display().to_string()));
         }
-        return Err(unknown_path_err(what));
+        println!("{}", serde_json::to_string(&Value::Object(map))?);
+        return Ok(());
     }
 
-    if what.is_empty() {
+    let Some(target) = what else {
         for (_, label, path) in &all {
             println!("{}", ui::row(label, path.display()));
         }
         return Ok(());
-    }
-    match all.iter().find(|(name, ..)| *name == what) {
+    };
+    match all.iter().find(|(name, ..)| *name == target) {
         Some((_, _, path)) => {
             println!("{}", path.display());
             Ok(())
         }
-        None => Err(unknown_path_err(what)),
+        None => Err(unknown_path_err(target)),
     }
 }
 
@@ -232,20 +207,6 @@ fn unknown_path_err(what: &str) -> Box<dyn std::error::Error> {
          \x20     english  英文词表（english.db）\n\
          \x20     corpus   语料缓存（pliers dict build pinyin 下的那六个文件）\n\
          \x20     socket   遥控正在跑的实例用的 socket"
-    )
-    .into()
-}
-
-/// 种类认不出来时报什么（几个动词共用一份报错样式）
-pub fn unknown_kind(verb: &str, what: &str) -> Box<dyn std::error::Error> {
-    let guess = ui::suggest(what, &["pinyin", "wubi", "english"], 2)
-        .map(|s| format!("，你是不是想输 `{s}`"))
-        .unwrap_or_default();
-    format!(
-        "不认识的种类 {what:?}{guess}（{verb} 收这些）：\n\
-         \x20     pinyin   拼音词库（pinyin.db，27 MB，能下载也能自己构建）\n\
-         \x20     wubi     码表库（wubi.db，五笔/郑码/仓颉，用自己的码表构建）\n\
-         \x20     english  英文词表（english.db，约 500 KB）"
     )
     .into()
 }

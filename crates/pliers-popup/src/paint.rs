@@ -1,50 +1,44 @@
-//! 画布：一块 ARGB8888 的像素缓冲，加两个图元 —— 圆角矩形和一行字。
+//! 基于 `tiny-skia` 的候选框 2D 抗锯齿画布。
 //!
-//! 候选框总共就这两样东西，所以不值得上一个 2D 绘图库。
-//!
-//! **字节序和预乘**（`wl_shm` 的 ARGB8888 就是这个规矩，写错了颜色会发亮）：
-//! 每个像素在内存里是 `B G R A`；而且 alpha 是**预乘**的 ——
-//! 50% 透明的白色要存成 `(128,128,128,128)`，不是 `(255,255,255,128)`。
+//! 内部使用 `tiny_skia::Pixmap`（预乘 RGBA）进行圆角矩形、互补描边环与字形混合；
+//! 输出给 Wayland `wl_shm` ARGB8888 时通过 [`Canvas::into_bgra`] 原地将 RGBA 换序为 BGRA。
+
+use tiny_skia::{Color, FillRule, Paint, Path, PathBuilder, Pixmap, Rect, Transform};
 
 use crate::font::{Raster, RasterPixels};
 
-/// 一块画布，`pixels` 可以直接丢给 `wl_shm`
+/// 四分之一圆弧的三次贝塞尔控制点系数：`4 * (sqrt(2) - 1) / 3`
+const KAPPA: f32 = 0.552_284_8;
+
+/// 一块基于 `tiny-skia` 的 2D 画布
 pub struct Canvas {
     pub width: i32,
     pub height: i32,
-    pub pixels: Vec<u8>,
+    pixmap: Pixmap,
 }
 
 impl Canvas {
     pub fn new(width: i32, height: i32) -> Self {
+        let w = width.max(1) as u32;
+        let h = height.max(1) as u32;
+        let pixmap = Pixmap::new(w, h).expect("候选框尺寸应合法");
         Self {
             width,
             height,
-            pixels: vec![0; (width * height * 4) as usize],
+            pixmap,
         }
     }
 
-    /// 把一个颜色（直通 alpha）按覆盖率混到某个像素上：source-over，预乘
-    fn blend(&mut self, x: i32, y: i32, color: [u8; 4], coverage: f32) {
-        if x < 0 || y < 0 || x >= self.width || y >= self.height {
-            return;
+    /// 将内部预乘 RGBA 像素原地转换为 Wayland `wl_shm` ARGB8888（小端字节序 BGRA）
+    pub fn into_bgra(self) -> Vec<u8> {
+        let mut bytes = self.pixmap.take();
+        for px in bytes.as_chunks_mut::<4>().0 {
+            px.swap(0, 2);
         }
-        let src = color[3] as f32 / 255.0 * coverage.clamp(0.0, 1.0);
-        if src <= 0.0 {
-            return;
-        }
-        let keep = 1.0 - src;
-        let i = ((y * self.width + x) * 4) as usize;
-        let dst = &mut self.pixels[i..i + 4];
-        for channel in 0..3 {
-            // 存的是 B G R，给的是 R G B，所以倒着取
-            dst[channel] =
-                (color[2 - channel] as f32 * src + dst[channel] as f32 * keep).round() as u8;
-        }
-        dst[3] = (255.0 * src + dst[3] as f32 * keep).round() as u8;
+        bytes
     }
 
-    /// 圆角矩形。边缘用"到圆角矩形的距离"当覆盖率，天然带抗锯齿
+    /// 用 `tiny-skia` 绘制抗锯齿圆角矩形
     pub fn round_rect(
         &mut self,
         x: f32,
@@ -54,25 +48,23 @@ impl Canvas {
         radius: f32,
         color: [u8; 4],
     ) {
-        let radius = radius.min(width / 2.0).min(height / 2.0).max(0.0);
-        for py in (y.floor() as i32)..(y + height).ceil() as i32 {
-            for px in (x.floor() as i32)..(x + width).ceil() as i32 {
-                let coverage = coverage_of(
-                    px as f32 + 0.5,
-                    py as f32 + 0.5,
-                    x,
-                    y,
-                    width,
-                    height,
-                    radius,
-                );
-                self.blend(px, py, color, coverage);
-            }
+        if width <= 0.0 || height <= 0.0 || color[3] == 0 {
+            return;
         }
+        let Some(path) = build_round_rect(x, y, width, height, radius) else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: true,
+            ..Paint::default()
+        };
+        paint.set_color(to_skia_color(color));
+        self.pixmap
+            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
     }
 
-    /// 带精确描边环的圆角矩形：外缘描边与内部背景用 SDF 互补划分，
-    /// 避免半透明背景叠画在满铺描边底色上导致发灰发浑。
+    /// 绘制带精确互补描边环的圆角矩形：
+    /// 内部底色与外部描边环用 `EvenOdd` 严格分离，避免半透明底色叠画发灰。
     #[allow(clippy::too_many_arguments)]
     pub fn round_rect_framed(
         &mut self,
@@ -85,10 +77,14 @@ impl Canvas {
         bg: [u8; 4],
         border: [u8; 4],
     ) {
+        if width <= 0.0 || height <= 0.0 {
+            return;
+        }
         if edge <= 0.0 || border[3] == 0 {
             self.round_rect(x, y, width, height, radius, bg);
             return;
         }
+
         let outer_r = radius.min(width / 2.0).min(height / 2.0).max(0.0);
         let inner_w = (width - 2.0 * edge).max(0.0);
         let inner_h = (height - 2.0 * edge).max(0.0);
@@ -97,27 +93,30 @@ impl Canvas {
             .min(inner_h / 2.0)
             .max(0.0);
 
-        for py in (y.floor() as i32)..(y + height).ceil() as i32 {
-            for px in (x.floor() as i32)..(x + width).ceil() as i32 {
-                let cx = px as f32 + 0.5;
-                let cy = py as f32 + 0.5;
-                let outer_cov = coverage_of(cx, cy, x, y, width, height, outer_r);
-                if outer_cov <= 0.0 {
-                    continue;
-                }
-                let inner_cov = if inner_w > 0.0 && inner_h > 0.0 {
-                    coverage_of(cx, cy, x + edge, y + edge, inner_w, inner_h, inner_r)
-                } else {
-                    0.0
-                };
-                let ring_cov = (outer_cov - inner_cov).max(0.0);
-                if inner_cov > 0.0 {
-                    self.blend(px, py, bg, inner_cov);
-                }
-                if ring_cov > 0.0 {
-                    self.blend(px, py, border, ring_cov);
-                }
-            }
+        // 1. 填充内部底色
+        if inner_w > 0.0 && inner_h > 0.0 && bg[3] > 0 {
+            self.round_rect(x + edge, y + edge, inner_w, inner_h, inner_r, bg);
+        }
+
+        // 2. 用 EvenOdd 构造外圆角减去内圆角的精确环带并填充描边色
+        let mut pb = PathBuilder::new();
+        push_round_rect(&mut pb, x, y, width, height, outer_r);
+        if inner_w > 0.0 && inner_h > 0.0 {
+            push_round_rect(&mut pb, x + edge, y + edge, inner_w, inner_h, inner_r);
+        }
+        if let Some(ring_path) = pb.finish() {
+            let mut paint = Paint {
+                anti_alias: true,
+                ..Paint::default()
+            };
+            paint.set_color(to_skia_color(border));
+            self.pixmap.fill_path(
+                &ring_path,
+                &paint,
+                FillRule::EvenOdd,
+                Transform::identity(),
+                None,
+            );
         }
     }
 
@@ -126,31 +125,59 @@ impl Canvas {
         if width <= 0.0 || thickness <= 0.0 || color[3] == 0 {
             return;
         }
-        self.round_rect(x, y, width, thickness, 0.0, color);
+        let Some(rect) = Rect::from_xywh(x, y, width, thickness) else {
+            return;
+        };
+        let mut paint = Paint {
+            anti_alias: false,
+            ..Paint::default()
+        };
+        paint.set_color(to_skia_color(color));
+        self.pixmap
+            .fill_rect(rect, &paint, Transform::identity(), None);
     }
 
-    /// 贴一行已经光栅化好的字：`rax` 是整行的起点，`baseline` 是基线
+    /// 贴一行已经光栅化好的字（`Alpha` 抗锯齿轮廓或 `Rgba` 彩色 Emoji）：source-over 预乘混合
     pub fn glyphs(&mut self, rasters: &[Raster], rax: f32, baseline: f32, color: [u8; 4]) {
         let global_alpha = color[3] as f32 / 255.0;
+        let width = self.width;
+        let height = self.height;
+        let data = self.pixmap.data_mut();
+
         for raster in rasters {
             let gx = (rax + raster.x).round() as i32 + raster.left;
             let gy = baseline.round() as i32 + raster.top;
             match &raster.pixels {
                 RasterPixels::Alpha(cov) => {
                     for row in 0..raster.height as i32 {
+                        let py = gy + row;
+                        if py < 0 || py >= height {
+                            continue;
+                        }
                         for col in 0..raster.width as i32 {
-                            let coverage =
-                                cov[(row * raster.width as i32 + col) as usize] as f32 / 255.0;
-                            self.blend(gx + col, gy + row, color, coverage);
+                            let px = gx + col;
+                            if px < 0 || px >= width {
+                                continue;
+                            }
+                            let c = cov[(row * raster.width as i32 + col) as usize] as f32 / 255.0;
+                            blend_rgba_premul(data, width, px, py, color, c);
                         }
                     }
                 }
                 RasterPixels::Rgba(rgba) => {
                     for row in 0..raster.height as i32 {
+                        let py = gy + row;
+                        if py < 0 || py >= height {
+                            continue;
+                        }
                         for col in 0..raster.width as i32 {
+                            let px = gx + col;
+                            if px < 0 || px >= width {
+                                continue;
+                            }
                             let i = ((row * raster.width as i32 + col) * 4) as usize;
-                            let px = [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
-                            self.blend(gx + col, gy + row, px, global_alpha);
+                            let src = [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]];
+                            blend_rgba_premul(data, width, px, py, src, global_alpha);
                         }
                     }
                 }
@@ -159,16 +186,60 @@ impl Canvas {
     }
 }
 
-/// 点到圆角矩形的有符号距离 → 覆盖率（0 = 完全在外，1 = 完全在内）。
-/// 经典写法：先按"圆心矩形"算距离，再减去圆角半径
-fn coverage_of(px: f32, py: f32, x: f32, y: f32, width: f32, height: f32, radius: f32) -> f32 {
-    let dx = (px - (x + width / 2.0)).abs() - (width / 2.0 - radius);
-    let dy = (py - (y + height / 2.0)).abs() - (height / 2.0 - radius);
-    let outside = dx.max(0.0).hypot(dy.max(0.0));
-    let inside = dx.max(dy).min(0.0);
-    let distance = outside + inside - radius;
-    // 距离 0 附近 1 个像素宽的过渡带就是抗锯齿
-    (0.5 - distance).clamp(0.0, 1.0)
+fn to_skia_color(c: [u8; 4]) -> Color {
+    Color::from_rgba8(c[0], c[1], c[2], c[3])
+}
+
+/// 将直通 RGBA 颜色按覆盖率 source-over 预乘混合到 `Pixmap`（内部顺序 R G B A）
+fn blend_rgba_premul(
+    data: &mut [u8],
+    width: i32,
+    x: i32,
+    y: i32,
+    color: [u8; 4],
+    coverage: f32,
+) {
+    let src_a = color[3] as f32 / 255.0 * coverage.clamp(0.0, 1.0);
+    if src_a <= 0.0 {
+        return;
+    }
+    let keep = 1.0 - src_a;
+    let i = ((y * width + x) * 4) as usize;
+    let dst = &mut data[i..i + 4];
+    dst[0] = (color[0] as f32 * src_a + dst[0] as f32 * keep).round() as u8;
+    dst[1] = (color[1] as f32 * src_a + dst[1] as f32 * keep).round() as u8;
+    dst[2] = (color[2] as f32 * src_a + dst[2] as f32 * keep).round() as u8;
+    dst[3] = (255.0 * src_a + dst[3] as f32 * keep).round() as u8;
+}
+
+fn build_round_rect(x: f32, y: f32, width: f32, height: f32, radius: f32) -> Option<Path> {
+    let mut pb = PathBuilder::new();
+    push_round_rect(&mut pb, x, y, width, height, radius);
+    pb.finish()
+}
+
+fn push_round_rect(pb: &mut PathBuilder, x: f32, y: f32, width: f32, height: f32, radius: f32) {
+    let r = radius.min(width / 2.0).min(height / 2.0).max(0.0);
+    if r <= 0.0 {
+        if let Some(rect) = Rect::from_xywh(x, y, width, height) {
+            pb.push_rect(rect);
+        }
+        return;
+    }
+    let k = r * KAPPA;
+    let x1 = x + width;
+    let y1 = y + height;
+
+    pb.move_to(x + r, y);
+    pb.line_to(x1 - r, y);
+    pb.cubic_to(x1 - r + k, y, x1, y + r - k, x1, y + r);
+    pb.line_to(x1, y1 - r);
+    pb.cubic_to(x1, y1 - r + k, x1 - r + k, y1, x1 - r, y1);
+    pb.line_to(x + r, y1);
+    pb.cubic_to(x + r - k, y1, x, y1 - r + k, x, y1 - r);
+    pb.line_to(x, y + r);
+    pb.cubic_to(x, y + r - k, x + r - k, y, x + r, y);
+    pb.close();
 }
 
 #[cfg(test)]
@@ -177,37 +248,34 @@ mod tests {
 
     const RED: [u8; 4] = [0xFF, 0x00, 0x00, 0xFF];
 
-    fn at(canvas: &Canvas, x: i32, y: i32) -> [u8; 4] {
-        let i = ((y * canvas.width + x) * 4) as usize;
-        [
-            canvas.pixels[i],
-            canvas.pixels[i + 1],
-            canvas.pixels[i + 2],
-            canvas.pixels[i + 3],
-        ]
+    fn at_bgra(pixels: &[u8], width: i32, x: i32, y: i32) -> [u8; 4] {
+        let i = ((y * width + x) * 4) as usize;
+        [pixels[i], pixels[i + 1], pixels[i + 2], pixels[i + 3]]
     }
 
     #[test]
     fn 新建的画布是全透明的() {
         let canvas = Canvas::new(8, 4);
-        assert_eq!(canvas.pixels.len(), 8 * 4 * 4);
-        assert!(canvas.pixels.iter().all(|&b| b == 0));
+        let pixels = canvas.into_bgra();
+        assert_eq!(pixels.len(), 8 * 4 * 4);
+        assert!(pixels.iter().all(|&b| b == 0));
     }
 
     #[test]
     fn 实心矩形存的是预乘过的_bgra() {
         let mut canvas = Canvas::new(10, 10);
         canvas.round_rect(0.0, 0.0, 10.0, 10.0, 0.0, RED);
-        assert_eq!(at(&canvas, 5, 5), [0x00, 0x00, 0xFF, 0xFF]); // B G R A
+        let pixels = canvas.into_bgra();
+        assert_eq!(at_bgra(&pixels, 10, 5, 5), [0x00, 0x00, 0xFF, 0xFF]);
     }
 
     #[test]
     fn 半透明会被预乘() {
         let mut canvas = Canvas::new(4, 4);
         canvas.round_rect(0.0, 0.0, 4.0, 4.0, 0.0, [0xFF, 0xFF, 0xFF, 0x80]);
-        let [b, g, r, a] = at(&canvas, 2, 2);
+        let pixels = canvas.into_bgra();
+        let [b, g, r, a] = at_bgra(&pixels, 4, 2, 2);
         assert_eq!(a, 128);
-        // 预乘：通道值应该跟 alpha 差不多，而不是 255
         assert!(
             r.abs_diff(a) <= 1 && g == r && b == r,
             "预乘错了：{r} {g} {b} {a}"
@@ -218,19 +286,18 @@ mod tests {
     fn 圆角把四个角削掉了() {
         let mut canvas = Canvas::new(20, 20);
         canvas.round_rect(0.0, 0.0, 20.0, 20.0, 8.0, RED);
-        assert_eq!(at(&canvas, 10, 10)[3], 255); // 中心实心
-        assert_eq!(at(&canvas, 0, 0)[3], 0); // 角上全透明
-        assert_eq!(at(&canvas, 19, 0)[3], 0);
-        // 边的中点还在
-        assert_eq!(at(&canvas, 10, 0)[3], 255);
+        let pixels = canvas.into_bgra();
+        assert_eq!(at_bgra(&pixels, 20, 10, 10)[3], 255);
+        assert_eq!(at_bgra(&pixels, 20, 0, 0)[3], 0);
+        assert_eq!(at_bgra(&pixels, 20, 19, 0)[3], 0);
+        assert_eq!(at_bgra(&pixels, 20, 10, 0)[3], 255);
     }
 
     #[test]
     fn 重叠的地方不会越界写() {
         let mut canvas = Canvas::new(6, 6);
-        // 故意画到画布外面去
         canvas.round_rect(-4.0, -4.0, 20.0, 20.0, 2.0, RED);
         canvas.glyphs(&[], -100.0, -100.0, RED);
-        assert_eq!(canvas.pixels.len(), 6 * 6 * 4);
+        assert_eq!(canvas.into_bgra().len(), 6 * 6 * 4);
     }
 }

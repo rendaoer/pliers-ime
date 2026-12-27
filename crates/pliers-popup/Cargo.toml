@@ -1,18 +1,17 @@
 [package]
 name = "pliers-popup"
-description = "候选框：找字体、排版、画像素、共享内存（不碰 Wayland）"
+description = "候选框：基于 cosmic-text 与 tiny-skia 的字体整形、彩色 Emoji 与抗锯齿渲染（不碰 Wayland）"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
 [dependencies]
-# 画字用：ab_glyph 只做"字符 → 轮廓 → 灰度图"，不带排版和字体发现
-ab_glyph = "0.2"
-# 找系统字体（它认识 .ttc 里的每一个字面，也认识 ~/.local/share/fonts）
-# 关掉 fontconfig 特性：不想为了列个字体目录去链接 libfontconfig
-fontdb = { version = "0.24", default-features = false, features = ["std", "fs", "memmap"] }
-# 解析彩色位图表情字体（Noto Color Emoji CBDT/CBLC & Apple Color Emoji sbix 内嵌 PNG）
-ttf-parser = "0.25"
-png = "0.18"
+# 字体发现 + HarfBuzz 文本整形 + 多字体自动回退 + swash 轮廓/彩色 Emoji 光栅化
+cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
+# 2D 矢量抗锯齿软件渲染（圆角矩形、描边环、胶囊高亮）
+tiny-skia = "0.11"
 pliers-engine.workspace = true
+
+[dev-dependencies]
+png = "0.17"

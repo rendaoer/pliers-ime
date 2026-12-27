@@ -362,7 +362,7 @@ impl Painter {
         Image {
             width: size,
             height: size,
-            pixels: canvas.pixels,
+            pixels: canvas.into_bgra(),
         }
     }
 
@@ -533,7 +533,7 @@ impl Painter {
         Image {
             width: canvas.width,
             height: canvas.height,
-            pixels: canvas.pixels,
+            pixels: canvas.into_bgra(),
         }
     }
 
@@ -701,7 +701,7 @@ impl Painter {
         Image {
             width: canvas.width,
             height: canvas.height,
-            pixels: canvas.pixels,
+            pixels: canvas.into_bgra(),
         }
     }
 
@@ -727,15 +727,10 @@ impl Painter {
         }
     }
 
-    /// 光栅化一小段字，返回 `(每个字的灰度图, 这段字多宽)`
+    /// 光栅化一小段字，返回 `(每个字的灰度/彩色图, 这段字多宽)`
     fn rasterize(&self, text: &str, size: f32, scale: f32) -> (Vec<Raster>, f32) {
         match &self.font {
-            Some(font) => {
-                let size = size * scale;
-                (font.glyphs(text, size), font.width(text, size))
-            }
-            // 没字体也得能画：按"汉字一个字宽、字母半个字宽"估宽度，
-            // 光栅是空的 —— 于是框的形状是对的，只是里面没字
+            Some(font) => font.rasterize(text, size * scale),
             None => (Vec::new(), estimate_width(text, size * scale)),
         }
     }

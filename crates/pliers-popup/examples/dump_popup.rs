@@ -7,7 +7,7 @@
 //! 默认写到 `target/popup.png`。输出会放大 3 倍，底下垫棋盘格：
 //! 能一眼看出哪里是透明的（圆角、框底那点半透明）。
 
-use pliers_popup::{Image, Painter, PopupLayout, Preedit, ResolvedSkin, Theme};
+use pliers_popup::{Image, Painter, PopupLayout, Preedit, ResolvedSkin};
 
 /// 输出放大几倍
 const ZOOM: u32 = 3;
@@ -102,17 +102,17 @@ fn dump_all_themes(path: &str) {
         p
     };
     let themes = [
-        ("light", Theme::light(), [0xEA, 0xEE, 0xF5, 0xFF]),
-        ("catppuccin-latte", Theme::catppuccin_latte(), [0xE6, 0xE9, 0xEF, 0xFF]),
-        ("dark", Theme::dark(), [0x11, 0x13, 0x18, 0xFF]),
-        ("catppuccin-mocha", Theme::catppuccin_mocha(), [0x11, 0x11, 0x1B, 0xFF]),
-        ("nord", Theme::nord(), [0x1D, 0x22, 0x2B, 0xFF]),
-        ("tokyo-night", Theme::tokyo_night(), [0x10, 0x12, 0x1C, 0xFF]),
-        ("gruvbox-dark", Theme::gruvbox_dark(), [0x18, 0x16, 0x14, 0xFF]),
+        ("light", [0xEA, 0xEE, 0xF5, 0xFF]),
+        ("catppuccin-latte", [0xE6, 0xE9, 0xEF, 0xFF]),
+        ("dark", [0x11, 0x13, 0x18, 0xFF]),
+        ("catppuccin-mocha", [0x11, 0x11, 0x1B, 0xFF]),
+        ("nord", [0x1D, 0x22, 0x2B, 0xFF]),
+        ("tokyo-night", [0x10, 0x12, 0x1C, 0xFF]),
+        ("gruvbox-dark", [0x18, 0x16, 0x14, 0xFF]),
     ];
 
     let mut rows: Vec<([u8; 4], Image, Image, Image)> = Vec::new();
-    for (name, _, backdrop) in &themes {
+    for (name, backdrop) in &themes {
         let skin_h = ResolvedSkin::from_builtin(name).unwrap();
         let painter_h = Painter::from_skin(skin_h.clone());
         let img_h = painter_h.render(&sample, 2);

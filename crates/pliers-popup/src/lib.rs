@@ -53,104 +53,6 @@ const MAX_ITEMS: usize = 9;
 /// 单个候选最多画几个字（防止某个词特别长把框撑爆）
 const MAX_CHARS: usize = 24;
 
-// ---- 配色主题（直通 alpha，画的时候才预乘）----------------------------------
-// 字节序是 R G B A，跟像素里的 B G R A 不一样，paint 模块负责倒过来
-
-/// 候选框配色主题（所有颜色均为直通 RGBA）
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Theme {
-    pub name: &'static str,
-    /// 框底
-    pub bg: [u8; 4],
-    /// 普通候选字
-    pub fg: [u8; 4],
-    /// 普通序号和页码
-    pub dim: [u8; 4],
-    /// 选中项背景
-    pub sel_bg: [u8; 4],
-    /// 选中项字
-    pub sel_fg: [u8; 4],
-    /// 选中项序号
-    pub sel_dim: [u8; 4],
-    /// 框的描边
-    pub border: [u8; 4],
-}
-
-impl Default for Theme {
-    fn default() -> Self {
-        Self::light()
-    }
-}
-
-impl Theme {
-    const fn from_skin_colors(name: &'static str, c: SkinColors) -> Self {
-        Self {
-            name,
-            bg: c.bg,
-            fg: c.fg,
-            dim: c.dim,
-            sel_bg: c.sel_bg,
-            sel_fg: c.sel_fg,
-            sel_dim: c.sel_dim,
-            border: c.border,
-        }
-    }
-
-    /// 静谧深色：深石墨底 + 星蓝微光胶囊
-    pub const fn dark() -> Self {
-        Self::from_skin_colors("dark", SkinColors::dark())
-    }
-
-    /// 清透浅色：柔白底 + 淡冰蓝微光胶囊
-    pub const fn light() -> Self {
-        Self::from_skin_colors("light", SkinColors::light())
-    }
-
-    /// Catppuccin Mocha
-    pub const fn catppuccin_mocha() -> Self {
-        Self::from_skin_colors("catppuccin-mocha", SkinColors::catppuccin_mocha())
-    }
-
-    /// Catppuccin Latte
-    pub const fn catppuccin_latte() -> Self {
-        Self::from_skin_colors("catppuccin-latte", SkinColors::catppuccin_latte())
-    }
-
-    /// Nord
-    pub const fn nord() -> Self {
-        Self::from_skin_colors("nord", SkinColors::nord())
-    }
-
-    /// Tokyo Night
-    pub const fn tokyo_night() -> Self {
-        Self::from_skin_colors("tokyo-night", SkinColors::tokyo_night())
-    }
-
-    /// Gruvbox Dark
-    pub const fn gruvbox_dark() -> Self {
-        Self::from_skin_colors("gruvbox-dark", SkinColors::gruvbox_dark())
-    }
-
-    /// 按名字找主题（忽略大小写）；不认识的名字返回 `None`
-    pub fn by_name(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "dark" => Some(Self::dark()),
-            "light" => Some(Self::light()),
-            "catppuccin-mocha" => Some(Self::catppuccin_mocha()),
-            "catppuccin-latte" => Some(Self::catppuccin_latte()),
-            "nord" => Some(Self::nord()),
-            "tokyo-night" => Some(Self::tokyo_night()),
-            "gruvbox-dark" => Some(Self::gruvbox_dark()),
-            _ => None,
-        }
-    }
-
-    /// 按名字找主题，找不到则回退到默认浅色
-    pub fn from_name(name: &str) -> Self {
-        Self::by_name(name).unwrap_or_else(Self::light)
-    }
-}
-
 /// 一帧画好的候选框，`pixels` 就是 `wl_shm` 里要的那块字节
 pub struct Image {
     pub width: i32,
@@ -168,7 +70,6 @@ impl Image {
 /// 画候选框的东西：一套字体 + 一套皮肤规格（配色 + 布局 + 尺寸），画一帧用一次
 pub struct Painter {
     font: Option<Arc<Font>>,
-    theme: Theme,
     skin: ResolvedSkin,
 }
 
@@ -201,8 +102,7 @@ impl Painter {
                 None => eprintln!("pliers: 没找到字体，候选框只能画个空框"),
             }
         }
-        let theme = theme_from_skin(&skin);
-        Self { font, theme, skin }
+        Self { font, skin }
     }
 
     /// 应用新皮肤（若字体项发生变化会自动重新加载字体）
@@ -210,7 +110,6 @@ impl Painter {
         if self.skin.font != skin.font {
             self.font = Font::load_with(skin.font.as_deref()).map(Arc::new);
         }
-        self.theme = theme_from_skin(&skin);
         self.skin = skin;
     }
 
@@ -223,33 +122,6 @@ impl Painter {
     /// 当前皮肤规格
     pub fn skin(&self) -> &ResolvedSkin {
         &self.skin
-    }
-
-    /// 切换候选框内置主题（保留兼容）
-    pub fn set_theme(&mut self, theme: Theme) {
-        self.theme = theme;
-        self.skin.name = theme.name.to_string();
-        self.skin.colors = SkinColors {
-            bg: theme.bg,
-            fg: theme.fg,
-            dim: theme.dim,
-            sel_bg: theme.sel_bg,
-            sel_fg: theme.sel_fg,
-            sel_dim: theme.sel_dim,
-            border: theme.border,
-            preedit: theme.sel_bg,
-        };
-    }
-
-    /// 链式设置主题（保留兼容）
-    pub fn with_theme(mut self, theme: Theme) -> Self {
-        self.set_theme(theme);
-        self
-    }
-
-    /// 当前主题
-    pub fn theme(&self) -> Theme {
-        self.theme
     }
 
     /// 找到字体了吗（没找到的话框里没字，只有底和选中色块）
@@ -805,20 +677,6 @@ fn draw_selected_pill(
     );
 }
 
-fn theme_from_skin(skin: &ResolvedSkin) -> Theme {
-    let base_name = Theme::by_name(&skin.name).map_or("custom", |t| t.name);
-    Theme {
-        name: base_name,
-        bg: skin.colors.bg,
-        fg: skin.colors.fg,
-        dim: skin.colors.dim,
-        sel_bg: skin.colors.sel_bg,
-        sel_fg: skin.colors.sel_fg,
-        sel_dim: skin.colors.sel_dim,
-        border: skin.colors.border,
-    }
-}
-
 /// 没有字体时的宽度估算
 fn estimate_width(text: &str, size: f32) -> f32 {
     text.chars()
@@ -941,7 +799,7 @@ mod tests {
     #[test]
     fn 默认浅色主题选中项是淡冰蓝胶囊() {
         let painter = Painter::new();
-        assert_eq!(painter.theme(), Theme::light());
+        assert_eq!(painter.skin().name, "light");
         let first = painter.render(&preedit(&["你好", "尼好"], 0), 1);
         let second = painter.render(&preedit(&["你好", "尼好"], 1), 1);
         assert_eq!(first.width, second.width);
@@ -961,7 +819,7 @@ mod tests {
 
     #[test]
     fn 深色主题选中项是星蓝微光胶囊() {
-        let painter = Painter::new().with_theme(Theme::dark());
+        let painter = Painter::from_skin(ResolvedSkin::from_builtin("dark").unwrap());
         let first = painter.render(&preedit(&["你好", "尼好"], 0), 1);
         let second = painter.render(&preedit(&["你好", "尼好"], 1), 1);
         assert_eq!(first.width, second.width);
@@ -978,7 +836,7 @@ mod tests {
 
     #[test]
     fn 选中项的序号在深色胶囊上看得清() {
-        let painter = Painter::new().with_theme(Theme::dark());
+        let painter = Painter::from_skin(ResolvedSkin::from_builtin("dark").unwrap());
         if !painter.has_font() {
             return; // 没字体就没有序号字形可数
         }
@@ -1014,7 +872,7 @@ mod tests {
 
     #[test]
     fn 框里真的画了字() {
-        let painter = Painter::new().with_theme(Theme::dark());
+        let painter = Painter::from_skin(ResolvedSkin::from_builtin("dark").unwrap());
         if !painter.has_font() {
             return; // 没中文字体的机器上跳过
         }
@@ -1088,19 +946,15 @@ mod tests {
     #[test]
     fn 全部内置主题名都能解析且切换主题会改变背景色() {
         for name in pliers_engine::skin::BUILTIN_THEMES {
-            let theme = Theme::by_name(name).unwrap_or_else(|| panic!("缺少主题 {name}"));
-            assert_eq!(theme.name, *name);
+            let skin = ResolvedSkin::from_builtin(name).unwrap_or_else(|| panic!("缺少皮肤 {name}"));
+            assert_eq!(skin.name, *name);
         }
-        assert!(Theme::by_name("nonexistent").is_none());
-        assert_eq!(Theme::from_name("nonexistent"), Theme::light());
+        assert!(ResolvedSkin::from_builtin("nonexistent").is_none());
 
         let input = preedit(&["你好", "世界"], 0);
-        let dark = Painter::new()
-            .with_theme(Theme::dark())
-            .render(&input, 1);
-        let light = Painter::new()
-            .with_theme(Theme::light())
-            .render(&input, 1);
+        let dark = Painter::from_skin(ResolvedSkin::from_builtin("dark").unwrap()).render(&input, 1);
+        let light =
+            Painter::from_skin(ResolvedSkin::from_builtin("light").unwrap()).render(&input, 1);
         assert_ne!(dark.pixels, light.pixels, "深色与浅色主题像素应该不同");
     }
 

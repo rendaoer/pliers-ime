@@ -1355,6 +1355,7 @@ dependencies = [
 name = "pliers-dict"
 version = "0.8.1"
 dependencies = [
+ "clap",
  "pliers-engine",
  "rusqlite",
 ]

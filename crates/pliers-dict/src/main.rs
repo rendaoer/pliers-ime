@@ -661,77 +661,53 @@ fn import_table(
     Ok((rows, singles))
 }
 
-/// 命令行参数
+/// 命令行参数（由 `clap` 派生）
+#[derive(Debug, clap::Parser)]
+#[command(
+    name = "pliers-dict",
+    version,
+    about = "pliers 词库导入工具：将 Rime YAML / 码表文本 / 英文词表导入为 SQLite 词库",
+    after_help = "示例：\n\
+                  \x20 pliers-dict --rime <词库.yaml|目录> [--out ~/.local/share/pliers/pinyin.db]\n\
+                  \x20 pliers-dict --table <码表.txt> --table-scheme wubi [--out ~/.local/share/pliers/wubi.db]\n\
+                  \x20 pliers-dict --english <词表.txt|目录> [--out ~/.local/share/pliers/english.db]\n\n\
+                  一次只导入一种模式（拼音、码表、英文各写各的库，互不覆盖）。"
+)]
+struct RawArgs {
+    /// 输出的 SQLite 文件（省略时按模式自动取默认路径）
+    #[arg(long, value_name = "路径")]
+    out: Option<PathBuf>,
+
+    /// Rime 拼音词库文件（.dict.yaml）或包含它们的目录（可重复指定）
+    #[arg(long, value_name = "词库.yaml|目录")]
+    rime: Vec<PathBuf>,
+
+    /// 码表文件（五笔 / 郑码 / 仓颉，每行 `词<TAB>码[<TAB>权重]`）
+    #[arg(long, value_name = "码表.txt")]
+    table: Option<PathBuf>,
+
+    /// `--table` 对应的库内方案名（需与配置里的 `scheme.name` 一致）
+    #[arg(long, value_name = "方案名")]
+    table_scheme: Option<String>,
+
+    /// 英文候选词表文件或目录（一行一个词，可重复指定）
+    #[arg(long, value_name = "词表.txt|目录")]
+    english: Vec<PathBuf>,
+}
+
 struct Args {
-    /// 输出文件。没显式给 `--out` 就按模式取默认值：
-    /// 拼音词库 → `pinyin.db`、码表库 → `wubi.db`、英文词表 → `english.db`
     out: PathBuf,
     rime: Vec<PathBuf>,
     table: Option<PathBuf>,
     table_scheme: Option<String>,
-    /// `--english`：英文词表（一行一个词），导成 english.db
     english: Vec<PathBuf>,
 }
 
 impl Args {
     fn parse() -> Result<Self, Box<dyn std::error::Error>> {
-        let mut out: Option<PathBuf> = None;
-        let mut rime: Vec<PathBuf> = Vec::new();
-        let mut table: Option<PathBuf> = None;
-        let mut table_scheme: Option<String> = None;
-        let mut english: Vec<PathBuf> = Vec::new();
+        let raw = <RawArgs as clap::Parser>::parse();
 
-        let mut rest = std::env::args().skip(1);
-        while let Some(flag) = rest.next() {
-            let mut value = || {
-                rest.next()
-                    .ok_or_else(|| format!("{flag} 后面要跟一个路径"))
-            };
-            match flag.as_str() {
-                "--out" => out = Some(PathBuf::from(value()?)),
-                "--rime" => rime.push(PathBuf::from(value()?)),
-                "--table" => table = Some(PathBuf::from(value()?)),
-                "--table-scheme" => table_scheme = Some(value()?),
-                "--english" => english.push(PathBuf::from(value()?)),
-                "--help" | "-h" => {
-                    println!(
-                        "用法：pliers-dict --rime <词库.yaml|目录> [--rime ...] [--out 词库]\n\
-                         \x20     pliers-dict --table <码表> --table-scheme wubi [--out 码表库]\n\
-                         \x20     pliers-dict --english <词表.txt|目录> [--out english.db]\n\
-                         \n\
-                         三种输入，格式各是：\n\
-                         \n\
-                         --rime   rime 词库（.dict.yaml）。`---` 和 `...` 之间是 YAML 头（跳过），\n\
-                         \x20        之后每行 `词<TAB>拼音<TAB>权重`，拼音是空格分开的音节，权重可省：\n\
-                         \x20          你好\tni hao\t3000000\n\
-                         \x20          你\tni\t500000\n\
-                         \x20        给目录就读里面所有 .dict.yaml。音节表也从这些拼音里收集，\n\
-                         \x20        所以想打拼音就必须有这一份（语料从哪来见 docs/dictionary.md）\n\
-                         \n\
-                         --table  码表方案（五笔/郑码/仓颉）：每行 `词<TAB>码[<TAB>权重]`\n\
-                         \x20          你\tnin\n\
-                         \x20          好\tvbg\t200\n\
-                         \x20        导出来的是**自己的一个库**（默认 wubi.db），跟拼音词库分开；\n\
-                         \x20        `--table-scheme` 是这批码在库里的名字，也是配置里 `scheme.name`\n\
-                         \n\
-                         --english 英文候选词表：一行一个词（`#` 注释），按词频从高到低；\n\
-                         \x20        也认上游词频表那种 `词 次数`（只看第一列）：\n\
-                         \x20          hello\n\
-                         \x20          kubernetes\n\
-                         \n\
-                         --out    输出的 SQLite 文件。默认：拼音词库 ~/.local/share/pliers/pinyin.db、\n\
-                         \x20        码表库 ~/.local/share/pliers/wubi.db、英文词表 …/english.db\n\
-                         \n\
-                         （一次只导一种，各写各的库：拼音和码表混在一个文件里的老做法不支持了 ——\n\
-                         \x20 分开之后重导拼音不会抹掉五笔）"
-                    );
-                    std::process::exit(0);
-                }
-                other => return Err(format!("不认识的参数 {other}").into()),
-            }
-        }
-
-        if rime.is_empty() && table.is_none() && english.is_empty() {
+        if raw.rime.is_empty() && raw.table.is_none() && raw.english.is_empty() {
             return Err(
                 "要给 --rime <词库>（推荐：pliers dict build pinyin 会自动下语料）\n\
                         或者 --table <码表> --table-scheme wubi（推荐：pliers dict build wubi <码表>）\n\
@@ -739,11 +715,10 @@ impl Args {
                     .into(),
             );
         }
-        // 一次只导一种：三种输入各写各的库（以前拼音 + 码表能塞进一个文件，现在不支持了）
         let kinds = [
-            (!rime.is_empty()).then_some("--rime"),
-            table.is_some().then_some("--table"),
-            (!english.is_empty()).then_some("--english"),
+            (!raw.rime.is_empty()).then_some("--rime"),
+            raw.table.is_some().then_some("--table"),
+            (!raw.english.is_empty()).then_some("--english"),
         ]
         .into_iter()
         .flatten()
@@ -758,8 +733,7 @@ impl Args {
             )
             .into());
         }
-        // `--table` 没写 scheme 的话，导出来的行不知道该叫什么名字（查询就是按它找的）
-        if table.is_some() && table_scheme.is_none() {
+        if raw.table.is_some() && raw.table_scheme.is_none() {
             return Err(
                 "--table 还要 `--table-scheme <名字>`（这批码在库里叫什么，默认方案用它）：\n\
                  \x20 pliers-dict --table 五笔.txt --table-scheme wubi --out ~/.local/share/pliers/wubi.db"
@@ -767,10 +741,10 @@ impl Args {
             );
         }
 
-        let out = out.unwrap_or_else(|| {
-            if !english.is_empty() {
+        let out = raw.out.unwrap_or_else(|| {
+            if !raw.english.is_empty() {
                 pliers_engine::config::default_english_path()
-            } else if table.is_some() {
+            } else if raw.table.is_some() {
                 pliers_engine::config::default_wubi_path()
             } else {
                 pliers_engine::config::default_dict_path()
@@ -779,10 +753,10 @@ impl Args {
         let _ = std::io::stdout().flush();
         Ok(Self {
             out,
-            rime,
-            table,
-            table_scheme,
-            english,
+            rime: raw.rime,
+            table: raw.table,
+            table_scheme: raw.table_scheme,
+            english: raw.english,
         })
     }
 }

@@ -53,6 +53,14 @@ pub struct RunArgs {
     /// 手动指定候选框字体文件（同 PLIERS_FONT）
     #[arg(long, value_name = "路径")]
     pub font: Option<String>,
+
+    /// 替换当前正在运行的输入法实例（自动暂停 systemd `pliers.service` 或让旧实例退出；退出时自动恢复服务）
+    #[arg(short = 'r', long)]
+    pub replace: bool,
+
+    /// 配合 `--replace` 使用：本地实例退出时不自动恢复先前暂停的 `pliers.service`
+    #[arg(long)]
+    pub no_restore: bool,
 }
 
 #[derive(Debug, Subcommand)]

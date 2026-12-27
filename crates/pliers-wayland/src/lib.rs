@@ -19,6 +19,7 @@ mod keyboard;
 mod poll;
 mod popup;
 mod repeat;
+mod signal;
 pub mod theme;
 pub mod tray;
 mod watch;
@@ -243,7 +244,12 @@ fn run_loop(
     state: &mut State,
     queue: &mut wayland_client::EventQueue<State>,
 ) -> Result<(), Box<dyn Error>> {
+    let signal_guard = signal::SignalGuard::install();
     while !state.quit {
+        if signal_guard.as_ref().is_some_and(signal::SignalGuard::triggered) {
+            state.quit = true;
+            break;
+        }
         queue.flush()?;
         if queue.dispatch_pending(state)? == 0 {
             let Some(guard) = queue.prepare_read() else {
@@ -260,12 +266,19 @@ fn run_loop(
             if let Some(file_watcher) = state.file_watcher.as_ref() {
                 fds.push(file_watcher.fd());
             }
+            if let Some(sig) = signal_guard.as_ref() {
+                fds.push(sig.fd());
+            }
             let ready = poll::readable(&fds, state.poll_timeout())?;
             if ready[0] {
                 guard.read()?;
             } else {
-                drop(guard); // 是命令来了、系统主题/文件变了，或者定时到点：取消这次读，下一轮再派发
+                drop(guard); // 是命令来了、系统主题/文件变了、收到信号或定时到点：取消这次读
             }
+        }
+        if signal_guard.as_ref().is_some_and(signal::SignalGuard::triggered) {
+            state.quit = true;
+            break;
         }
         // 提示到点了就自己收掉，别等下一个按键（切完中英文不打字的话，
         // 等按键就等于一直挂在那儿）
@@ -521,9 +534,15 @@ impl State {
                 self.set_in_memory(key, value)
             }
 
+            // 优雅退出当前实例（供 `pliers --replace` 接管 seat 与控制 socket）
+            "quit" => {
+                self.quit = true;
+                "OK\tquit=true".to_string()
+            }
+
             other => {
                 format!(
-                    "ERR 不认识的命令 {other:?}（能用的：status / mode / toggle / reload / set <项> <值>）"
+                    "ERR 不认识的命令 {other:?}（能用的：status / mode / toggle / reload / set <项> <值> / quit）"
                 )
             }
         }

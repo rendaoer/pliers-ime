@@ -21,6 +21,7 @@ mod popup;
 mod repeat;
 pub mod theme;
 pub mod tray;
+mod watch;
 
 use std::error::Error;
 use std::os::fd::{AsFd, AsRawFd};
@@ -147,12 +148,14 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
         .map_or(SystemColorScheme::Light, theme::Watcher::current);
     let skin = config.resolve_skin_for(system_theme).unwrap_or_default();
     let config_stamp = watch_stamp(&config);
+    let file_watcher = watch::FileWatcher::start(&config.watched_paths(), debug);
     // 找字体要扫系统字体目录（几十毫秒），放启动时做，别卡在第一次敲键上
     let painter = Painter::from_skin(skin);
     let mut engine = engine;
     engine.set_glyph_filter(painter.glyph_checker());
     let mut state = State {
         config_stamp,
+        file_watcher,
         engine: Some(engine),
         config,
         control: bind_control(),
@@ -254,11 +257,14 @@ fn run_loop(
             if let Some(watcher) = state.theme_watcher.as_ref() {
                 fds.push(watcher.fd());
             }
-            let ready = poll::readable(&fds, Some(state.poll_timeout()))?;
+            if let Some(file_watcher) = state.file_watcher.as_ref() {
+                fds.push(file_watcher.fd());
+            }
+            let ready = poll::readable(&fds, state.poll_timeout())?;
             if ready[0] {
                 guard.read()?;
             } else {
-                drop(guard); // 是命令来了、系统主题变了，或者只是超时：取消这次读，下一轮再派发
+                drop(guard); // 是命令来了、系统主题/文件变了，或者定时到点：取消这次读，下一轮再派发
             }
         }
         // 提示到点了就自己收掉，别等下一个按键（切完中英文不打字的话，
@@ -267,7 +273,13 @@ fn run_loop(
         state.repeat_due();
         state.serve_control();
         state.sync_system_theme();
-        state.reload_if_config_changed();
+        let should_check_files = state
+            .file_watcher
+            .as_ref()
+            .is_none_or(watch::FileWatcher::take_dirty);
+        if should_check_files {
+            state.reload_if_config_changed();
+        }
     }
     Ok(())
 }
@@ -353,6 +365,8 @@ struct State {
     control: Option<Control>,
     /// 配置文件及相关自定义皮肤/方案文件的快照：任一变更就自动重读
     config_stamp: Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)>,
+    /// 基于 `notify`（inotify）的事件驱动文件监听器（初始化失败时回退到定时轮询）
+    file_watcher: Option<watch::FileWatcher>,
     /// 当前检测到的系统配色偏好（浅色 / 深色）
     system_theme: SystemColorScheme,
     /// XDG Portal 系统主题变更监听器
@@ -580,6 +594,9 @@ impl State {
         match self.apply_config(next_config) {
             Ok(()) => {
                 self.config_stamp = watch_stamp(&self.config);
+                if let Some(watcher) = self.file_watcher.as_mut() {
+                    watcher.sync_paths(&self.config.watched_paths());
+                }
                 if self.debug {
                     eprintln!("pliers: 配置或词库/短语/皮肤已变化，已经自动热重载");
                 }
@@ -642,6 +659,9 @@ impl State {
         match applied {
             Ok(()) => {
                 self.config_stamp = watch_stamp(&self.config);
+                if let Some(watcher) = self.file_watcher.as_mut() {
+                    watcher.sync_paths(&self.config.watched_paths());
+                }
                 format!(
                     "OK\tchanged={key} = {value}{}\t{}",
                     self.status_note(key),
@@ -983,17 +1003,28 @@ impl State {
         self.sync_popup(&preedit);
     }
 
-    /// 这一轮 `poll(2)` 最多睡多久：既要定期看一眼配置文件，
-    /// 也要赶在提示到点之前醒过来（不然它得等到下一次按键或下一轮超时才消失），
-    /// 还要赶在"该重复下一个键"之前醒过来（按住退格得一下一下地删）
-    fn poll_timeout(&self) -> std::time::Duration {
+    /// 这一轮 `poll(2)` 最多睡多久：
+    /// * 当 `notify` 文件监控就绪且没有提示/长按定时器时，返回 `None`（无限休眠，0 空闲唤醒）；
+    /// * 若 `notify` 不可用，则回退到 `WATCH_INTERVAL` 定时检查；
+    /// * 有模式提示或长按重复时，精确在到期前醒来。
+    fn poll_timeout(&self) -> Option<std::time::Duration> {
         let now = std::time::Instant::now();
-        let mut timeout = WATCH_INTERVAL;
+        let mut timeout = if self.file_watcher.is_some() {
+            None
+        } else {
+            Some(WATCH_INTERVAL)
+        };
+        let mut clamp = |d: std::time::Duration| {
+            timeout = Some(match timeout {
+                Some(cur) => cur.min(d),
+                None => d,
+            });
+        };
         if let Some(until) = self.notice_until {
-            timeout = timeout.min(until.saturating_duration_since(now));
+            clamp(until.saturating_duration_since(now));
         }
         if let Some(next) = self.repeat.timeout(now) {
-            timeout = timeout.min(next);
+            clamp(next);
         }
         timeout
     }
@@ -1507,9 +1538,9 @@ mod tests {
 
     #[test]
     fn 提示没到点时_poll_提前醒() {
-        // 平时只为"自动重读配置文件"醒一次
+        // 无 file_watcher 兜底时按 WATCH_INTERVAL 醒
         let state = State::default();
-        assert_eq!(state.poll_timeout(), WATCH_INTERVAL);
+        assert_eq!(state.poll_timeout(), Some(WATCH_INTERVAL));
 
         // 有提示在倒计时：得在它到点之前醒过来（不然提示要等到下一次按键才消失）
         let left = std::time::Duration::from_millis(80);
@@ -1518,16 +1549,15 @@ mod tests {
             notice_until: Some(std::time::Instant::now() + left),
             ..State::default()
         };
-        let timeout = state.poll_timeout();
+        let timeout = state.poll_timeout().expect("有提示时应有超时");
         assert!(timeout <= left, "poll 睡太久了：{timeout:?} > {left:?}");
         assert!(timeout > std::time::Duration::ZERO);
     }
 
     #[test]
     fn 按住键时_poll_按重复的节拍醒() {
-        // 什么都没按：平时那样（只为自动重读配置文件醒）
         let mut state = State::default();
-        assert_eq!(state.poll_timeout(), WATCH_INTERVAL);
+        assert_eq!(state.poll_timeout(), Some(WATCH_INTERVAL));
 
         // 按住退格：poll 得在"该重复下一个"之前醒过来，不然按住不放就是不删
         state.repeat.set_info(25, 10);
@@ -1538,7 +1568,7 @@ mod tests {
             true,
             std::time::Instant::now(),
         );
-        let timeout = state.poll_timeout();
+        let timeout = state.poll_timeout().expect("长按重复时应有超时");
         assert!(
             timeout <= std::time::Duration::from_millis(10),
             "按住退格时 poll 睡太久了：{timeout:?}"

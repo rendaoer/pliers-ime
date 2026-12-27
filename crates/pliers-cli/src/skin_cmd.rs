@@ -402,10 +402,14 @@ fn show_cmd(name: Option<&str>, as_json: bool) -> Result<()> {
         "{}",
         ui::row("框内编码", if resolved.show_preedit { "开" } else { "关" })
     );
-    println!(
-        "{}",
-        ui::row("字体", resolved.font.as_deref().unwrap_or("（自动查找）"))
-    );
+    let font_label = match resolved.font.as_deref() {
+        Some(name) => name.to_string(),
+        None => match pliers_popup::default_chinese_font() {
+            Some(default) => format!("自动（{default}）"),
+            None => "（自动查找）".to_string(),
+        },
+    };
+    println!("{}", ui::row("字体", font_label));
     println!(
         "{}",
         ui::row(

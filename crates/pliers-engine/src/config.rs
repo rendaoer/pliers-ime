@@ -1078,7 +1078,8 @@ impl Config {
             }
             "popup.font" => {
                 let trimmed = value.trim();
-                self.popup.font = (!trimmed.is_empty()).then(|| trimmed.to_string());
+                self.popup.font = (!trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("auto"))
+                    .then(|| trimmed.to_string());
             }
             "popup.font_size" => {
                 let size: f32 = value
@@ -1441,6 +1442,14 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
             Ok(layout) => toml_edit::value(layout.as_str()),
             Err(_) => toml_edit::value(value),
         },
+        "popup.font" => {
+            let trimmed = value.trim();
+            if trimmed.eq_ignore_ascii_case("auto") {
+                toml_edit::value("")
+            } else {
+                toml_edit::value(trimmed)
+            }
+        }
         "engine.left_right" => match LeftRightMode::parse(value) {
             Ok(mode) => toml_edit::value(mode.as_str()),
             Err(_) => toml_edit::value(value),
@@ -2066,6 +2075,41 @@ no = ["✗"]
         let second = engine.on_key(press('k'));
         assert_eq!(second, crate::Action::Commit("✓".to_string()));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn 候选框字体支持切换与_auto_恢复默认() {
+        let mut config = Config::default();
+        assert_eq!(config.popup.font, None);
+
+        config.set("popup.font", "Noto Serif CJK SC").unwrap();
+        assert_eq!(config.popup.font.as_deref(), Some("Noto Serif CJK SC"));
+
+        // `auto` 或空串均可恢复自动字体选择
+        config.set("popup.font", "auto").unwrap();
+        assert_eq!(config.popup.font, None);
+
+        config.set("popup.font", "LXGW WenKai").unwrap();
+        config.set("popup.font", "").unwrap();
+        assert_eq!(config.popup.font, None);
+
+        let dir = std::env::temp_dir().join(format!("pliers-font-cfg-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        write_setting(&path, "popup.font", "Noto Serif CJK SC").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            Config::parse(&text).unwrap().popup.font.as_deref(),
+            Some("Noto Serif CJK SC")
+        );
+        write_setting(&path, "popup.font", "auto").unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(
+            Config::parse(&text).unwrap().resolve_skin().unwrap().font,
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

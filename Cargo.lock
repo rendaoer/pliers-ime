@@ -1392,6 +1392,7 @@ dependencies = [
  "cosmic-text",
  "pliers-engine",
  "png",
+ "swash",
  "tiny-skia",
 ]
 

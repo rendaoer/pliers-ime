@@ -7,8 +7,10 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
-# 字体发现 + HarfBuzz 文本整形 + 多字体自动回退 + swash 轮廓/彩色 Emoji 光栅化
+# 字体发现 + HarfBuzz 文本整形 + 多字体自动回退
 cosmic-text = { version = "0.14", default-features = false, features = ["std", "swash"] }
+# 直接调用 swash 光栅化，补齐 cosmic-text 0.14 缺失的可变字体 wght 轴（如 NotoSansCJK-VF）支持
+swash = "0.2"
 # 2D 矢量抗锯齿软件渲染（圆角矩形、描边环、胶囊高亮）
 tiny-skia = "0.11"
 pliers-engine.workspace = true

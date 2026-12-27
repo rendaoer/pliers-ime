@@ -1,31 +1,49 @@
-//! 基于 `cosmic-text` 的字体发现、HarfBuzz 整形与 `swash` 光栅化（含彩色 Emoji 与 ZWJ 组合表情）。
+//! 基于 `cosmic-text` 的字体发现、HarfBuzz 整形与 `swash` 光栅化（含可变字体字重轴与彩色 Emoji）。
 //!
 //! 延续 NixOS 兼容策略：除 `fontdb::load_system_fonts()` 外，还解析 `/etc/fonts/conf.d/*.conf`
-//! 中的 `<dir>` 标签补扫 `/nix/store` 字体目录，无需动态链接 `libfontconfig`。
+//! 中的 `<dir>` 与 `sans-serif` `<prefer>` 规则，无需动态链接 `libfontconfig`。
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use cosmic_text::{
-    Attrs, Buffer, Family, FontSystem, Metrics, Shaping, SwashCache, SwashContent, Weight,
-    fontdb,
+    Attrs, Buffer, CacheKey, CacheKeyFlags, Family, FontSystem, Metrics, Shaping, Weight, fontdb,
 };
+use swash::scale::{
+    Render, ScaleContext, Source, StrikeWith,
+    image::{Content as SwashContent, Image as SwashImage},
+};
+use swash::zeno::{Angle, Format, Transform, Vector};
 
-/// 主选字体家族，越靠前越优先（覆盖主流 Linux 发行版的中文字体）
+/// 默认目标字重（Regular = 400）。
+/// Noto Sans CJK 等 CFF2 可变字体（`NotoSansCJK-VF.otf.ttc`）的默认轮廓母版是 Thin (100)，
+/// 必须在 `swash` 光栅化时显式传入 `wght = 400` 才能得到清晰均衡的常规黑体笔画。
+const DEFAULT_VF_WEIGHT: f32 = 400.0;
+
+/// 主选中文界面无衬线字体家族，越靠前越优先（覆盖主流 Linux / macOS / Windows 优秀中文字体）
 const FAMILIES: &[&str] = &[
+    "PingFang SC",
+    "HarmonyOS Sans SC",
+    "MiSans",
+    "Source Han Sans SC",
     "Noto Sans CJK SC",
     "Noto Sans SC",
-    "Source Han Sans SC",
+    "Sarasa UI SC",
+    "Sarasa Gothic SC",
+    "LXGW WenKai Screen",
+    "LXGW WenKai",
+    "Microsoft YaHei",
+    "WenQuanYi Micro Hei",
     "Noto Sans CJK TC",
     "Noto Sans CJK HK",
     "Noto Sans CJK JP",
-    "WenQuanYi Micro Hei",
+    "Noto Serif CJK SC",
+    "Source Han Serif SC",
     "Droid Sans Fallback",
-    "Microsoft YaHei",
-    "PingFang SC",
 ];
 
-/// 家族名模糊提示（兜底挑选支持中文的字体）
+/// 家族名模糊提示（兜底挑选矢量中文字体；故意不含 Unifont，避免误选点阵兜底字库）
 const CJK_HINTS: &[&str] = &[
     "cjk",
     "source han",
@@ -39,11 +57,23 @@ const CJK_HINTS: &[&str] = &[
     "ming",
     "yahei",
     "pingfang",
+    "harmonyos",
+    "misans",
     "sarasa",
     "lxgw",
     "droid sans fallback",
-    "unifont",
 ];
+
+/// 系统可用中文字体摘要（供 `pliers config` 交互切换与托盘菜单使用）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontInfo {
+    /// 字体家族名（可直接写入 `popup.font`）
+    pub family: String,
+    /// 中文风格简述（如 "无衬线 · 简体" / "衬线 · 简体" / "等宽 · 简体"）
+    pub style_hint: String,
+    /// 是否为当前自动选择的默认中文字体
+    pub is_default: bool,
+}
 
 /// 光栅像素数据：普通文字为单通道抗锯齿覆盖率，彩色表情为直通 RGBA 位图
 pub enum RasterPixels {
@@ -76,16 +106,146 @@ pub fn ink_bounds(rasters: &[Raster]) -> (f32, f32) {
     }
 }
 
-struct FontState {
-    font_system: FontSystem,
-    swash_cache: SwashCache,
+struct GlyphCache {
+    context: ScaleContext,
+    images: HashMap<CacheKey, Option<SwashImage>>,
 }
 
-/// 候选框字体引擎（封装 `cosmic-text` 的 `FontSystem` + `SwashCache`，线程安全）
+impl GlyphCache {
+    fn new() -> Self {
+        Self {
+            context: ScaleContext::new(),
+            images: HashMap::new(),
+        }
+    }
+
+    fn get_image(
+        &mut self,
+        font_system: &mut FontSystem,
+        cache_key: CacheKey,
+    ) -> &Option<SwashImage> {
+        self.images.entry(cache_key).or_insert_with(|| {
+            let font = font_system.get_font(cache_key.font_id)?;
+            let swash_font = font.as_swash();
+            let mut builder = self
+                .context
+                .builder(swash_font)
+                .size(f32::from_bits(cache_key.font_size_bits))
+                .hint(true);
+            // 对含 `wght` 轴的可变字体（如 NixOS 默认的 NotoSansCJK-VF.otf.ttc，其默认母版为 Thin 100），
+            // 显式插值到常规字重（400），避免汉字笔画细如发丝
+            let wght_tag = swash::Tag::from_be_bytes(*b"wght");
+            if swash_font.variations().find_by_tag(wght_tag).is_some() {
+                builder = builder.variations(&[("wght", DEFAULT_VF_WEIGHT)]);
+            }
+            let mut scaler = builder.build();
+            let offset = Vector::new(cache_key.x_bin.as_float(), cache_key.y_bin.as_float());
+            Render::new(&[
+                Source::ColorOutline(0),
+                Source::ColorBitmap(StrikeWith::BestFit),
+                Source::Outline,
+            ])
+            .format(Format::Alpha)
+            .offset(offset)
+            .transform(if cache_key.flags.contains(CacheKeyFlags::FAKE_ITALIC) {
+                Some(Transform::skew(
+                    Angle::from_degrees(14.0),
+                    Angle::from_degrees(0.0),
+                ))
+            } else {
+                None
+            })
+            .render(&mut scaler, cache_key.glyph_id)
+        })
+    }
+}
+
+struct FontState {
+    font_system: FontSystem,
+    glyph_cache: GlyphCache,
+}
+
+/// 候选框字体引擎（封装 `cosmic-text` 的 `FontSystem` + 支持可变字重轴的 `swash` 缓存，线程安全）
 pub struct Font {
     name: String,
     primary_family: String,
+    /// `fontdb` 中主字体常规字面登记的 `OS/2` 字重。
+    /// CFF2 可变字体（如 `NotoSansCJK-VF.otf.ttc`）的母版字重可能是 100 (Thin) 或 200 (ExtraLight)，
+    /// `cosmic-text 0.14` 匹配主家族时要求 `font_weight_diff == 0`，因此整形查询必须使用该登记字重，
+    /// 再由 `GlyphCache` 在 `swash` 光栅化阶段按 `wght = 400` 插值成标准常规字重。
+    match_weight: Weight,
     state: Mutex<FontState>,
+}
+
+/// 构建加载了系统及 NixOS fontconfig 目录的字体数据库
+fn load_font_database() -> fontdb::Database {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    for dir in extra_font_dirs() {
+        db.load_fonts_dir(&dir);
+    }
+    db
+}
+
+/// 扫描系统已安装的可用中文字体家族（按推荐顺序排好、去重，标出默认推荐项）
+pub fn list_chinese_fonts() -> Vec<FontInfo> {
+    let db = load_font_database();
+    if db.is_empty() {
+        return Vec::new();
+    }
+    let default_family = pick_default_cjk_family(&db);
+
+    // 收集所有支持汉字「你」的去重家族名
+    let mut seen = HashSet::new();
+    let mut candidates: Vec<String> = Vec::new();
+    let mut checked_faces: HashMap<fontdb::ID, bool> = HashMap::new();
+
+    for face in db.faces() {
+        if face.style != fontdb::Style::Normal {
+            continue;
+        }
+        let Some((family, _)) = face.families.first() else {
+            continue;
+        };
+        if seen.contains(family) || is_hidden_fallback_variant(family) {
+            continue;
+        }
+        let covers = *checked_faces
+            .entry(face.id)
+            .or_insert_with(|| face_covers_char(&db, face.id, '你'));
+        if covers {
+            seen.insert(family.clone());
+            candidates.push(family.clone());
+        }
+    }
+
+    candidates.sort_by(|a, b| {
+        let rank_a = font_sort_key(a, default_family.as_deref());
+        let rank_b = font_sort_key(b, default_family.as_deref());
+        rank_a.cmp(&rank_b).then_with(|| a.cmp(b))
+    });
+
+    candidates
+        .into_iter()
+        .map(|family| {
+            let is_default = default_family.as_deref() == Some(family.as_str());
+            let style_hint = describe_font_family(&family, is_default);
+            FontInfo {
+                family,
+                style_hint,
+                is_default,
+            }
+        })
+        .collect()
+}
+
+/// 返回自动选择时会使用的默认中文字体家族名（无可用字体时为 `None`）
+pub fn default_chinese_font() -> Option<String> {
+    let db = load_font_database();
+    if db.is_empty() {
+        return None;
+    }
+    pick_default_cjk_family(&db)
 }
 
 impl Font {
@@ -95,20 +255,18 @@ impl Font {
         Self::load_with(None)
     }
 
-    /// 加载字体：优先 `PLIERS_FONT` 环境变量 → `preferred`（皮肤指定路径或家族名）→ 系统 CJK 字体
+    /// 加载字体：优先 `PLIERS_FONT` 环境变量 → `preferred`（皮肤/配置指定路径或家族名）→ 系统默认中文字体
     pub fn load_with(preferred: Option<&str>) -> Option<Self> {
-        let mut db = fontdb::Database::new();
-        db.load_system_fonts();
-        for dir in extra_font_dirs() {
-            db.load_fonts_dir(&dir);
-        }
+        let mut db = load_font_database();
 
         // 若通过环境变量或皮肤指定了具体字体文件路径，也直接加载进 fontdb
         let env_font = std::env::var("PLIERS_FONT").ok();
         let override_spec = env_font
             .as_deref()
-            .filter(|s| !s.trim().is_empty())
-            .or_else(|| preferred.filter(|s| !s.trim().is_empty()));
+            .filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("auto"))
+            .or_else(|| {
+                preferred.filter(|s| !s.trim().is_empty() && !s.trim().eq_ignore_ascii_case("auto"))
+            });
 
         let mut preferred_family: Option<String> = None;
         if let Some(spec) = override_spec {
@@ -134,25 +292,41 @@ impl Font {
             return None;
         }
 
-        let (primary_family, name) = pick_primary_family(&db, preferred_family.as_deref())?;
-        // 设为 fontdb 默认无衬线家族，确保 cosmic-text 默认回退链优先走中文字体
-        db.set_sans_serif_family(&primary_family);
+        let fallback_cjk = pick_default_cjk_family(&db);
+        let primary_family =
+            pick_primary_family(&db, preferred_family.as_deref(), fallback_cjk.as_deref())?;
+        let name = primary_family.clone();
+        let match_weight = best_face_for(&db, &primary_family)
+            .and_then(|id| db.face(id))
+            .map_or(Weight::NORMAL, |face| Weight(face.weight.0));
+
+        // 始终把系统最佳无衬线中文字体设为 fontdb 默认 sans-serif 回退，
+        // 这样即使用户选了纯英文字体，汉字也会干净回退到优质简体无衬线字体（而非点阵 Unifont）
+        let sans_fallback = if best_face_for(&db, &primary_family)
+            .is_some_and(|id| face_covers_char(&db, id, '你'))
+        {
+            primary_family.as_str()
+        } else {
+            fallback_cjk.as_deref().unwrap_or(primary_family.as_str())
+        };
+        db.set_sans_serif_family(sans_fallback);
 
         let font_system = FontSystem::new_with_locale_and_db("zh-CN".to_string(), db);
-        let swash_cache = SwashCache::new();
+        let glyph_cache = GlyphCache::new();
         let font = Self {
             name,
             primary_family,
+            match_weight,
             state: Mutex::new(FontState {
                 font_system,
-                swash_cache,
+                glyph_cache,
             }),
         };
 
         if !font.covers('你') {
             eprintln!(
                 "pliers: 选中的字体没有中文字形（装个 noto-fonts-cjk，\
-                 或者用 PLIERS_FONT=/path/to/font.ttc 指定一套）"
+                 或者用 pliers config set popup.font <字体名> 指定一套）"
             );
         }
         Some(font)
@@ -165,7 +339,7 @@ impl Font {
     fn attrs(&self) -> Attrs<'_> {
         Attrs::new()
             .family(Family::Name(&self.primary_family))
-            .weight(Weight::NORMAL)
+            .weight(self.match_weight)
     }
 
     /// 当前字体系统（含所有回退与彩色 Emoji 字体）能否渲染单个字符
@@ -254,7 +428,7 @@ impl Font {
         };
         let FontState {
             font_system,
-            swash_cache,
+            glyph_cache,
         } = &mut *state;
 
         let mut buffer = Buffer::new(font_system, Metrics::new(size, size * 1.4));
@@ -268,7 +442,7 @@ impl Font {
             line_w = run.line_w;
             for glyph in run.glyphs {
                 let physical = glyph.physical((0.0, 0.0), 1.0);
-                let Some(image) = swash_cache.get_image(font_system, physical.cache_key) else {
+                let Some(image) = glyph_cache.get_image(font_system, physical.cache_key) else {
                     continue;
                 };
                 let w = image.placement.width;
@@ -326,42 +500,260 @@ fn is_private_or_nonchar(ch: char) -> bool {
     ) || (cp & 0xFFFE) == 0xFFFE
 }
 
-fn pick_primary_family(
-    db: &fontdb::Database,
-    preferred: Option<&str>,
-) -> Option<(String, String)> {
-    // 1. 用户指定家族优先
-    if let Some(family) = preferred
-        && let Some(id) = best_face_for(db, family)
-        && let Some(face) = db.face(id)
-    {
-        return Some((family.to_string(), face.post_script_name.clone()));
-    }
-    // 2. 内置 CJK 优先级列表
-    for family in FAMILIES {
-        if let Some(id) = best_face_for(db, family)
-            && let Some(face) = db.face(id)
+/// 检查 `fontdb` 中指定字面是否真实包含字符 `ch` 的字形（走 O(1) cmap 查询，零光栅开销）
+fn face_covers_char(db: &fontdb::Database, id: fontdb::ID, ch: char) -> bool {
+    db.with_face_data(id, |data, index| {
+        swash::FontRef::from_index(data, index as usize)
+            .is_some_and(|f| f.charmap().map(ch) != 0)
+    })
+    .unwrap_or(false)
+}
+
+fn is_bitmap_or_fallback_font(family: &str) -> bool {
+    let low = family.to_ascii_lowercase();
+    low.contains("unifont") || low.contains("fixed")
+}
+
+fn is_hidden_fallback_variant(family: &str) -> bool {
+    let low = family.to_ascii_lowercase();
+    low.starts_with("unifont") && low != "unifont"
+}
+
+fn is_mono_font(family: &str) -> bool {
+    let low = family.to_ascii_lowercase();
+    low.contains("mono") || low.contains("code") || low.contains("term")
+}
+
+/// 挑选当前系统最适合作为默认候选框字体的中文字体：
+/// 1. 优先尊重系统 fontconfig 的 `sans-serif` `<prefer>`（前提是含中文字形且非点阵/等宽）；
+/// 2. 其次按内置高质量中文界面无衬线优先级表 [`FAMILIES`] 选取；
+/// 3. 再模糊匹配带 CJK 提示词的非等宽矢量中文字体；
+/// 4. 最后回退到任意覆盖中文的矢量字体或系统首字体。
+fn pick_default_cjk_family(db: &fontdb::Database) -> Option<String> {
+    for family in fontconfig_preferred_sans() {
+        if is_bitmap_or_fallback_font(&family) || is_mono_font(&family) {
+            continue;
+        }
+        if let Some(id) = best_face_for(db, &family)
+            && face_covers_char(db, id, '你')
         {
-            return Some(((*family).to_string(), face.post_script_name.clone()));
+            return Some(family);
         }
     }
-    // 3. 模糊匹配带 CJK 提示词的字体家族
+    for family in FAMILIES {
+        if let Some(id) = best_face_for(db, family)
+            && face_covers_char(db, id, '你')
+        {
+            return Some((*family).to_string());
+        }
+    }
+    // 优先比例中文字体，再允许等宽中文字体
+    for allow_mono in [false, true] {
+        for face in db.faces() {
+            if face.style != fontdb::Style::Normal {
+                continue;
+            }
+            if let Some((fam, _)) = face.families.iter().find(|(f, _)| {
+                let low = f.to_lowercase();
+                !is_bitmap_or_fallback_font(f)
+                    && (allow_mono || !is_mono_font(f))
+                    && CJK_HINTS.iter().any(|hint| low.contains(hint))
+            }) && face_covers_char(db, face.id, '你')
+            {
+                return Some(fam.clone());
+            }
+        }
+    }
+    // 任意真正覆盖中文的字体（含 Unifont 最终兜底）
     for face in db.faces() {
         if face.style != fontdb::Style::Normal {
             continue;
         }
-        if let Some((fam, _)) = face.families.iter().find(|(f, _)| {
-            let low = f.to_lowercase();
-            CJK_HINTS.iter().any(|hint| low.contains(hint))
-        }) {
-            return Some((fam.clone(), face.post_script_name.clone()));
+        if let Some((fam, _)) = face.families.first()
+            && face_covers_char(db, face.id, '你')
+        {
+            return Some(fam.clone());
         }
     }
-    // 4. 任意可用字体兜底
-    db.faces().next().and_then(|face| {
-        let fam = face.families.first()?.0.clone();
-        Some((fam, face.post_script_name.clone()))
-    })
+    None
+}
+
+fn pick_primary_family(
+    db: &fontdb::Database,
+    preferred: Option<&str>,
+    default_cjk: Option<&str>,
+) -> Option<String> {
+    // 1. 用户显式指定的家族优先（支持精确匹配与忽略大小写匹配）
+    if let Some(family) = preferred {
+        if best_face_for(db, family).is_some() {
+            return Some(family.to_string());
+        }
+        if let Some(matched) = find_family_case_insensitive(db, family) {
+            return Some(matched);
+        }
+    }
+    // 2. 系统默认最佳中文字体
+    if let Some(family) = default_cjk {
+        return Some(family.to_string());
+    }
+    // 3. 任意可用字体兜底
+    db.faces()
+        .next()
+        .and_then(|face| face.families.first().map(|(fam, _)| fam.clone()))
+}
+
+fn find_family_case_insensitive(db: &fontdb::Database, needle: &str) -> Option<String> {
+    let target = needle.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    for face in db.faces() {
+        for (name, _) in &face.families {
+            if name.to_ascii_lowercase() == target {
+                return Some(name.clone());
+            }
+        }
+    }
+    None
+}
+
+fn font_sort_key(family: &str, default_family: Option<&str>) -> (u8, usize, u8) {
+    if default_family == Some(family) {
+        return (0, 0, 0);
+    }
+    if let Some(pos) = FAMILIES.iter().position(|&f| f == family) {
+        return (1, pos, 0);
+    }
+    if is_bitmap_or_fallback_font(family) {
+        return (5, usize::MAX, 0);
+    }
+    let low = family.to_ascii_lowercase();
+    let region_rank = if low.ends_with(" sc") || low.contains(" sc ") || low.contains("gb") {
+        0
+    } else if low.ends_with(" tc") || low.ends_with(" hk") {
+        1
+    } else if low.ends_with(" jp") || low.ends_with(" kr") {
+        2
+    } else {
+        0
+    };
+    let style_tier = if is_mono_font(family) {
+        4
+    } else if low.contains("serif") || low.contains("song") || low.contains("ming") {
+        3
+    } else {
+        2
+    };
+    (style_tier, usize::MAX, region_rank)
+}
+
+fn describe_font_family(family: &str, is_default: bool) -> String {
+    let low = family.to_ascii_lowercase();
+    let style = if is_bitmap_or_fallback_font(family) {
+        "点阵兜底"
+    } else if is_mono_font(family) {
+        "等宽字体"
+    } else if low.contains("wenkai") || low.contains("kai") {
+        "楷体"
+    } else if low.contains("serif") || low.contains("song") || low.contains("ming") {
+        "衬线宋体"
+    } else if low.contains("sans")
+        || low.contains("hei")
+        || low.contains("yahei")
+        || low.contains("pingfang")
+        || low.contains("sarasa")
+        || low.contains("misans")
+        || low.contains("harmony")
+    {
+        "无衬线黑体"
+    } else {
+        "中文字体"
+    };
+
+    let region = if low.ends_with(" sc") || low.contains(" sc ") {
+        Some("简体")
+    } else if low.ends_with(" tc") {
+        Some("繁体台湾")
+    } else if low.ends_with(" hk") {
+        Some("繁体香港")
+    } else if low.ends_with(" jp") {
+        Some("日文字形")
+    } else if low.ends_with(" kr") {
+        Some("韩文字形")
+    } else {
+        None
+    };
+
+    let mut desc = match region {
+        Some(r) => format!("{style} · {r}"),
+        None => style.to_string(),
+    };
+    if is_default {
+        desc.push_str("（默认推荐）");
+    }
+    desc
+}
+
+/// 从 fontconfig 配置里解析 `<alias><family>sans-serif</family><prefer><family>...</family></prefer></alias>`
+fn fontconfig_preferred_sans() -> Vec<String> {
+    let mut out = Vec::new();
+    for conf in fontconfig_files() {
+        if let Ok(text) = std::fs::read_to_string(&conf) {
+            parse_fontconfig_sans_prefer(&text, &mut out);
+        }
+    }
+    let mut seen = HashSet::new();
+    out.retain(|f| seen.insert(f.clone()));
+    out
+}
+
+fn parse_fontconfig_sans_prefer(text: &str, out: &mut Vec<String>) {
+    let mut rest = text;
+    while let Some(start) = rest.find("<alias") {
+        let after = &rest[start + 6..];
+        let Some(end) = after.find("</alias>") else {
+            break;
+        };
+        let block = &after[..end];
+        rest = &after[end + "</alias>".len()..];
+
+        let Some(prefer_pos) = block.find("<prefer>") else {
+            continue;
+        };
+        let head = &block[..prefer_pos];
+        let mut is_sans = false;
+        extract_xml_tags(head, "family", |val| {
+            if val.eq_ignore_ascii_case("sans-serif") {
+                is_sans = true;
+            }
+        });
+        if !is_sans {
+            continue;
+        }
+        let prefer_body = &block[prefer_pos + "<prefer>".len()..];
+        let Some(prefer_end) = prefer_body.find("</prefer>") else {
+            continue;
+        };
+        extract_xml_tags(&prefer_body[..prefer_end], "family", |val| {
+            if !val.is_empty() && !val.eq_ignore_ascii_case("sans-serif") {
+                out.push(val.to_string());
+            }
+        });
+    }
+}
+
+fn extract_xml_tags(text: &str, tag: &str, mut on_val: impl FnMut(&str)) {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut rest = text;
+    while let Some(start) = rest.find(&open) {
+        let after = &rest[start + open.len()..];
+        let Some(gt) = after.find('>') else { break };
+        let body = &after[gt + 1..];
+        let Some(end) = body.find(&close) else { break };
+        on_val(body[..end].trim());
+        rest = &body[end + close.len()..];
+    }
 }
 
 fn best_face_for(db: &fontdb::Database, family: &str) -> Option<fontdb::ID> {
@@ -597,5 +989,66 @@ mod tests {
             let rasters = font.glyphs("👍", 20.0);
             assert!(!rasters.is_empty());
         }
+    }
+
+    #[test]
+    fn 解析_fontconfig_无衬线首选字体() {
+        let text = r#"<fontconfig>
+          <alias binding="same">
+            <family>sans-serif</family>
+            <prefer>
+              <family>Noto Sans CJK SC</family>
+              <family>LXGW WenKai</family>
+            </prefer>
+          </alias>
+          <alias>
+            <family>monospace</family>
+            <prefer>
+              <family>JetBrainsMono Nerd Font</family>
+            </prefer>
+          </alias>
+        </fontconfig>"#;
+        let mut out = Vec::new();
+        parse_fontconfig_sans_prefer(text, &mut out);
+        assert_eq!(out, ["Noto Sans CJK SC", "LXGW WenKai"]);
+    }
+
+    #[test]
+    fn 扫描中文字体列表且默认字体实际命中主家族() {
+        let fonts = list_chinese_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        assert!(
+            fonts[0].is_default,
+            "首项应标为默认推荐字体：{fonts:?}"
+        );
+        let Some(font) = Font::load_with(Some(&fonts[0].family)) else {
+            panic!("应能加载扫描出的默认字体 {}", fonts[0].family);
+        };
+        assert_eq!(font.name(), fonts[0].family);
+        // 验证 cosmic-text 实际整形「你」时命中的就是主字体家族（而非误落到 JP 等宽回退）
+        let mut state = font.state.lock().unwrap();
+        let mut buffer = Buffer::new(&mut state.font_system, Metrics::new(20.0, 28.0));
+        buffer.set_size(&mut state.font_system, None, None);
+        buffer.set_text(
+            &mut state.font_system,
+            "你好",
+            &font.attrs(),
+            Shaping::Advanced,
+        );
+        buffer.shape_until_scroll(&mut state.font_system, false);
+        let run = buffer.layout_runs().next().expect("应产出整形行");
+        let face = state
+            .font_system
+            .db()
+            .face(run.glyphs[0].font_id)
+            .expect("应找到字面");
+        assert!(
+            face.families.iter().any(|(f, _)| f == &fonts[0].family),
+            "期望命中主家族 {}，实际命中 {:?}",
+            fonts[0].family,
+            face.families
+        );
     }
 }

@@ -180,7 +180,8 @@ kind = "full-pinyin"
 # layout = "horizontal"
 # 是否在候选框顶部显示编码栏（竖排推荐开启）
 # show_preedit = false
-# 可选：自定义字体家族名或字体文件路径
+# 可选：自定义候选框字体家族名或字体文件路径（留空或 "auto" 表示自动选用系统最佳简体无衬线字体）
+# 可通过 `pliers config` 或托盘右键「候选字体」直观浏览并切换已安装的中文字体
 # font = "Noto Sans CJK SC"
 # font_size = 19.0
 # radius = 12.0

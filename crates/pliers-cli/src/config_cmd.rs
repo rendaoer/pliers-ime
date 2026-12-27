@@ -306,13 +306,18 @@ fn set_single_interactive(target: Target, key: &str) -> Result<()> {
     };
     drop(session);
     if value == current {
-        println!("没改：还是 {current}");
+        println!("没改：还是 {}", spec.display_value(&current));
         return Ok(());
     }
+    let send_val = if key == "popup.font" && value.trim().is_empty() {
+        "auto"
+    } else {
+        value.as_str()
+    };
     match target {
-        Target::File => write_config_setting(key, &value),
+        Target::File => write_config_setting(key, send_val),
         Target::Runtime => {
-            let req = format!("set {key} {value}");
+            let req = format!("set {key} {send_val}");
             client::remote(&req, "连不上运行中的实例")
         }
     }
@@ -326,6 +331,9 @@ fn edit_setting_in_session(
 ) -> Result<Option<String>> {
     let shown = spec.display_value(current);
     let item_title = format!("{}（{}）  当前：{shown}", spec.label, spec.key);
+    if spec.key == "popup.font" {
+        return edit_font_in_session(session, target, spec, current, &item_title);
+    }
     match spec.kind {
         ValueKind::Choice(allowed) => {
             let choices: Vec<ChoiceItem> = allowed
@@ -357,16 +365,131 @@ fn edit_setting_in_session(
     }
 }
 
+/// 候选框字体专用交互选择器：自动列出系统可用中文字体，同时支持手输自定义字体名或路径
+fn edit_font_in_session(
+    session: &mut Session,
+    target: Target,
+    spec: &SettingSpec,
+    current: &str,
+    item_title: &str,
+) -> Result<Option<String>> {
+    let installed = pliers_popup::list_chinese_fonts();
+    let default_name = installed
+        .iter()
+        .find(|f| f.is_default)
+        .map(|f| f.family.as_str())
+        .unwrap_or("系统默认");
+
+    let mut choices = Vec::with_capacity(installed.len() + 2);
+    let mut values: Vec<Option<String>> = Vec::with_capacity(installed.len() + 2);
+
+    let is_auto = current.trim().is_empty() || current.trim().eq_ignore_ascii_case("auto");
+    choices.push(ChoiceItem {
+        label: "自动选择（推荐）".to_string(),
+        desc: format!("遵循系统配置与内置中文无衬线优先级（当前自动选用：{default_name}）"),
+        active: is_auto,
+    });
+    values.push(Some(String::new()));
+
+    for font in &installed {
+        let active = !is_auto && font.family.eq_ignore_ascii_case(current.trim());
+        choices.push(ChoiceItem {
+            label: font.family.clone(),
+            desc: font.style_hint.clone(),
+            active,
+        });
+        values.push(Some(font.family.clone()));
+    }
+
+    let custom_active = !is_auto
+        && !installed
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(current.trim()));
+    choices.push(ChoiceItem {
+        label: "手动输入字体名或文件路径…".to_string(),
+        desc: "输入任意系统字体家族名或 .ttf / .otf / .ttc 字体文件路径".to_string(),
+        active: custom_active,
+    });
+    values.push(None);
+
+    let initial = choices.iter().position(|c| c.active).unwrap_or(0);
+    let Some(idx) = session.select_page(
+        "交互式设置",
+        target_label(target),
+        item_title,
+        spec.desc,
+        &choices,
+        initial,
+    )?
+    else {
+        return Ok(None);
+    };
+
+    match &values[idx] {
+        Some(val) => Ok(Some(val.clone())),
+        None => Ok(session.input_page(
+            "交互式设置",
+            target_label(target),
+            item_title,
+            "输入字体家族名（如 Noto Sans CJK SC / LXGW WenKai）或字体文件绝对路径，留空恢复自动",
+            current,
+        )?),
+    }
+}
+
+/// 供 `pliers config` 按 Space 快速循环切换的精简字体列表（自动 + 系统简体/通用中文字体）
+fn quick_font_cycle_values(installed: &[pliers_popup::FontInfo]) -> Vec<String> {
+    let mut out = vec![String::new()];
+    for f in installed {
+        let low = f.family.to_ascii_lowercase();
+        if low.contains("unifont")
+            || low.ends_with(" tc")
+            || low.ends_with(" hk")
+            || low.ends_with(" jp")
+            || low.ends_with(" kr")
+        {
+            continue;
+        }
+        out.push(f.family.clone());
+    }
+    if out.len() == 1 {
+        for f in installed.iter().take(6) {
+            out.push(f.family.clone());
+        }
+    }
+    out
+}
+
 /// 生成统一 TUI 列表项（左列展示当前值与简述，右栏实时展示键名、完整说明和全部选项作用）
 pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
+    let installed_fonts = pliers_popup::list_chinese_fonts();
+    let default_font = installed_fonts
+        .iter()
+        .find(|f| f.is_default)
+        .map(|f| f.family.as_str());
+
     let mut entries: Vec<ListEntry> = settings::SETTINGS
         .iter()
         .map(|spec| {
             let raw = fields.get(spec.status_field);
-            let shown = spec.display_value(raw);
+            let shown = if spec.key == "popup.font" && raw.is_empty() {
+                let actual = fields.get("popup_font_actual");
+                let resolved = if !actual.is_empty() {
+                    Some(actual)
+                } else {
+                    default_font
+                };
+                match resolved {
+                    Some(name) => format!("自动（{name}）"),
+                    None => "自动".to_string(),
+                }
+            } else {
+                spec.display_value(raw)
+            };
             let tone = match raw {
                 "true" => Tone::Good,
                 "false" => Tone::Muted,
+                "" if spec.key == "popup.font" => Tone::Good,
                 "" => Tone::Muted,
                 _ => Tone::Accent,
             };
@@ -378,21 +501,48 @@ pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
                 DetailLine::section("作用说明"),
                 DetailLine::text(spec.desc),
             ];
-            match spec.kind {
-                ValueKind::Choice(allowed) => {
-                    detail_lines.push(DetailLine::Blank);
-                    detail_lines.push(DetailLine::section("可选值"));
-                    for &val in allowed {
+            if spec.key == "popup.font" {
+                detail_lines.push(DetailLine::Blank);
+                detail_lines.push(DetailLine::section("已检测到的中文字体"));
+                if installed_fonts.is_empty() {
+                    detail_lines.push(DetailLine::text("未检测到中文字体，建议安装 noto-fonts-cjk"));
+                } else {
+                    for font in installed_fonts.iter().take(6) {
+                        let active = if raw.is_empty() {
+                            font.is_default
+                        } else {
+                            font.family.eq_ignore_ascii_case(raw)
+                        };
                         detail_lines.push(DetailLine::option(
-                            spec.choice_label(val),
-                            spec.choice_desc(val),
-                            val == raw,
+                            &font.family,
+                            &font.style_hint,
+                            active,
                         ));
                     }
+                    if installed_fonts.len() > 6 {
+                        detail_lines.push(DetailLine::text(format!(
+                            "… 共检测到 {} 款中文字体，按 Enter 查看全部并切换，按 Space 快速轮换",
+                            installed_fonts.len()
+                        )));
+                    }
                 }
-                ValueKind::Text => {
-                    detail_lines.push(DetailLine::Blank);
-                    detail_lines.push(DetailLine::text("自由文本项，按 Enter 编辑。"));
+            } else {
+                match spec.kind {
+                    ValueKind::Choice(allowed) => {
+                        detail_lines.push(DetailLine::Blank);
+                        detail_lines.push(DetailLine::section("可选值"));
+                        for &val in allowed {
+                            detail_lines.push(DetailLine::option(
+                                spec.choice_label(val),
+                                spec.choice_desc(val),
+                                val == raw,
+                            ));
+                        }
+                    }
+                    ValueKind::Text => {
+                        detail_lines.push(DetailLine::Blank);
+                        detail_lines.push(DetailLine::text("自由文本项，按 Enter 编辑。"));
+                    }
                 }
             }
             ListEntry {
@@ -506,6 +656,21 @@ fn fancy(target: Target) -> Result<()> {
         if let Some(setting) = settings::SETTINGS.get(choice) {
             let current = fields.get(setting.status_field).to_string();
             if quick {
+                if setting.key == "popup.font" {
+                    let installed = pliers_popup::list_chinese_fonts();
+                    let cycle = quick_font_cycle_values(&installed);
+                    let next = cycle
+                        .iter()
+                        .position(|v| v.eq_ignore_ascii_case(current.trim()))
+                        .map_or(0, |i| (i + 1) % cycle.len());
+                    let next_val = if cycle[next].is_empty() {
+                        "auto"
+                    } else {
+                        cycle[next].as_str()
+                    };
+                    feedback = Some(apply_feedback(target, setting.key, next_val, &mut fields));
+                    continue;
+                }
                 feedback = match setting.kind {
                     ValueKind::Choice(allowed) if !allowed.is_empty() => {
                         let next = allowed
@@ -531,10 +696,15 @@ fn fancy(target: Target) -> Result<()> {
             else {
                 continue;
             };
-            feedback = if value == current {
-                Some(Feedback::info(format!("没改：{} 仍是 {current}", setting.key)))
+            let send_val = if setting.key == "popup.font" && value.trim().is_empty() {
+                "auto"
             } else {
-                Some(apply_feedback(target, setting.key, &value, &mut fields))
+                value.as_str()
+            };
+            feedback = if value == current {
+                Some(Feedback::info(format!("没改：{} 仍是 {}", setting.key, setting.display_value(&current))))
+            } else {
+                Some(apply_feedback(target, setting.key, send_val, &mut fields))
             };
             continue;
         }

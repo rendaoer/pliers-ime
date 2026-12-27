@@ -29,6 +29,7 @@ use std::os::unix::fs::FileExt;
 pub use pliers_engine::Preedit;
 pub use pliers_engine::skin::{PopupLayout, ResolvedSkin, SkinColors};
 
+pub use font::{FontInfo, default_chinese_font, list_chinese_fonts};
 use font::{Font, Raster, ink_bounds};
 use paint::Canvas;
 
@@ -305,10 +306,7 @@ impl Painter {
         let baseline = header_h + (row_h - (bottom - top)) / 2.0 - top;
 
         let scale_i = scale as i32;
-        let align = |v: f32| {
-            let n = v.round() as i32;
-            (n + scale_i - 1) / scale_i * scale_i
-        };
+        let align = |v: f32| (v / scale).ceil() as i32 * scale_i;
         let canvas_width = align(width);
         let canvas_height = align(height);
         let mut canvas = Canvas::new(canvas_width, canvas_height);
@@ -469,10 +467,7 @@ impl Painter {
             + px(gap) * items.len().saturating_sub(1) as f32;
 
         let scale_i = scale as i32;
-        let align = |v: f32| {
-            let n = v.round() as i32;
-            (n + scale_i - 1) / scale_i * scale_i
-        };
+        let align = |v: f32| (v / scale).ceil() as i32 * scale_i;
         let canvas_width = align(width);
         let canvas_height = align(height);
         let mut canvas = Canvas::new(canvas_width, canvas_height);

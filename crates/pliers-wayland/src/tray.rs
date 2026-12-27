@@ -93,6 +93,10 @@ struct Snapshot {
     popup_theme: String,
     /// 候选框排列方向：`horizontal` / `vertical`
     popup_layout: String,
+    /// 配置的候选框字体（空表示自动选择）
+    popup_font: String,
+    /// 当前实际生效的候选框字体家族名
+    popup_font_actual: String,
     /// 系统配色偏好（浅色 / 深色）
     system_theme: SystemColorScheme,
     /// 当前实际生效的主题名
@@ -121,6 +125,8 @@ impl Default for Snapshot {
             menu: "grouped".into(),
             popup_theme: skin::THEME_AUTO.into(),
             popup_layout: "horizontal".into(),
+            popup_font: String::new(),
+            popup_font_actual: String::new(),
             system_theme: SystemColorScheme::Light,
             effective_theme: "light".into(),
         }
@@ -155,6 +161,8 @@ impl Snapshot {
                 "tray_menu" => snapshot.menu = value.to_string(),
                 "popup_theme" => snapshot.popup_theme = value.to_string(),
                 "popup_layout" => snapshot.popup_layout = value.to_string(),
+                "popup_font" => snapshot.popup_font = value.to_string(),
+                "popup_font_actual" => snapshot.popup_font_actual = value.to_string(),
                 "system_theme" => snapshot.system_theme = parse_system_theme(value),
                 "effective_theme" => snapshot.effective_theme = value.to_string(),
                 _ => {}
@@ -168,6 +176,8 @@ impl Snapshot {
 struct PliersTray {
     snapshot: Snapshot,
     icons: Arc<Icons>,
+    /// 系统已安装的可用中文字体家族（启动时扫描一次，供托盘快捷切换）
+    font_choices: Arc<Vec<String>>,
     socket: PathBuf,
 }
 
@@ -246,7 +256,7 @@ impl Tray for PliersTray {
         if s.menu == "flat" {
             items.extend(flat_items(s));
         } else {
-            items.extend(grouped_items(s));
+            items.extend(grouped_items(s, &self.font_choices));
         }
         items.push(MenuItem::Separator);
         items.extend(switch_items(s));
@@ -275,7 +285,7 @@ fn mode_toggle_item(s: &Snapshot) -> MenuItem<PliersTray> {
 }
 
 /// 分组子菜单：紧凑整洁；保留「关闭二级菜单」以兼容 Noctalia 的向下展开弹层
-fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
+fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<PliersTray>> {
     let mut items: Vec<MenuItem<PliersTray>> = vec![
         // Noctalia 里任何“叶子项”点下去都会关掉整个菜单；所以这个“关闭”项得
         // 做成一个带隐藏子项的 SubMenu：点击时宿主走 openSubmenuAtLevel(0, ...)，
@@ -330,6 +340,16 @@ fn grouped_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         }
         .into(),
     );
+    if !font_choices.is_empty() {
+        items.push(
+            SubMenu {
+                label: format!("候选字体：{}", font_summary(s)),
+                submenu: vec![popup_font_radio(s, Arc::clone(font_choices))],
+                ..Default::default()
+            }
+            .into(),
+        );
+    }
     items.push(
         SubMenu {
             label: format!("中英切换键：{}", toggle_label(&s.toggle)),
@@ -530,6 +550,49 @@ fn popup_layout_radio(s: &Snapshot) -> MenuItem<PliersTray> {
                 ..Default::default()
             },
         ],
+    }
+    .into()
+}
+
+/// 候选框中文字体单选组（第 0 项为自动推荐，后面为系统已安装的优质中文字体）
+fn popup_font_radio(s: &Snapshot, choices: Arc<Vec<String>>) -> MenuItem<PliersTray> {
+    let mut options = vec![RadioItem {
+        label: if s.popup_font_actual.is_empty() {
+            "自动（推荐）".into()
+        } else if s.popup_font.trim().is_empty() {
+            format!("自动（当前：{}）", s.popup_font_actual)
+        } else {
+            "自动（恢复默认）".into()
+        },
+        ..Default::default()
+    }];
+    for fam in choices.iter() {
+        options.push(RadioItem {
+            label: fam.clone(),
+            ..Default::default()
+        });
+    }
+    let selected = if s.popup_font.trim().is_empty() {
+        0
+    } else {
+        choices
+            .iter()
+            .position(|f| f.eq_ignore_ascii_case(s.popup_font.trim()))
+            .map_or(0, |i| i + 1)
+    };
+    RadioGroup {
+        selected,
+        select: Box::new(move |tray: &mut PliersTray, index: usize| {
+            if index == 0 {
+                tray.snapshot.popup_font.clear();
+                save(tray, "popup.font auto".to_string());
+            } else if let Some(fam) = choices.get(index - 1) {
+                tray.snapshot.popup_font = fam.clone();
+                tray.snapshot.popup_font_actual = fam.clone();
+                save(tray, format!("popup.font {fam}"));
+            }
+        }),
+        options,
     }
     .into()
 }
@@ -783,6 +846,7 @@ fn save(tray: &mut PliersTray, command: String) {
 pub fn spawn(socket: &Path, debug: bool) {
     let socket = socket.to_path_buf();
     let icons = Arc::new(render_icons());
+    let font_choices = Arc::new(discover_tray_fonts());
     let initial_system_theme = theme::detect();
     let tray = PliersTray {
         snapshot: Snapshot {
@@ -791,6 +855,7 @@ pub fn spawn(socket: &Path, debug: bool) {
             ..Snapshot::default()
         },
         icons,
+        font_choices,
         socket: socket.clone(),
     };
 
@@ -947,6 +1012,47 @@ fn popup_layout_label(layout: &str) -> &'static str {
         "vertical" => "竖排",
         _ => "横排",
     }
+}
+
+fn font_summary(s: &Snapshot) -> String {
+    let cfg = s.popup_font.trim();
+    if cfg.is_empty() {
+        if s.popup_font_actual.is_empty() {
+            "自动".into()
+        } else {
+            format!("自动（{}）", s.popup_font_actual)
+        }
+    } else {
+        cfg.to_string()
+    }
+}
+
+/// 供托盘右键菜单展示的中文字体列表（过滤掉点阵兜底和日韩/繁体同源重复项，最多 8 个）
+fn discover_tray_fonts() -> Vec<String> {
+    let all = pliers_popup::list_chinese_fonts();
+    let mut primary: Vec<String> = Vec::new();
+    for info in &all {
+        let low = info.family.to_ascii_lowercase();
+        if low.contains("unifont") {
+            continue;
+        }
+        // 托盘菜单保持精简：优先简体与通用中文字体，跳过同系列 TC/HK/JP/KR 变体
+        if low.ends_with(" tc")
+            || low.ends_with(" hk")
+            || low.ends_with(" jp")
+            || low.ends_with(" kr")
+        {
+            continue;
+        }
+        primary.push(info.family.clone());
+        if primary.len() >= 8 {
+            break;
+        }
+    }
+    if primary.is_empty() {
+        primary = all.into_iter().take(6).map(|f| f.family).collect();
+    }
+    primary
 }
 
 fn toggle_label(toggle: &str) -> &'static str {
@@ -1170,6 +1276,8 @@ mod tests {
                 menu: "grouped".into(),
                 popup_theme: "auto".into(),
                 popup_layout: "horizontal".into(),
+                popup_font: String::new(),
+                popup_font_actual: "Noto Sans CJK SC".into(),
                 system_theme: SystemColorScheme::Light,
                 effective_theme: "light".into(),
             },
@@ -1209,6 +1317,10 @@ mod tests {
                     }],
                 },
             }),
+            font_choices: Arc::new(vec![
+                "Noto Sans CJK SC".into(),
+                "Noto Serif CJK SC".into(),
+            ]),
             socket: PathBuf::new(),
         }
     }
@@ -1262,8 +1374,8 @@ mod tests {
             .collect();
         assert_eq!(
             submenus.len(),
-            8,
-            "关闭二级菜单 + 方案/键位/主题/布局/切换键/翻页键/候选数"
+            9,
+            "关闭二级菜单 + 方案/键位/主题/布局/字体/切换键/翻页键/候选数"
         );
         assert!(
             submenus
@@ -1277,6 +1389,12 @@ mod tests {
                 .any(|submenu| submenu.label == "外观主题：跟随系统（浅色）"),
             "分组菜单应展示当前主题摘要"
         );
+        assert!(
+            submenus
+                .iter()
+                .any(|submenu| submenu.label == "候选字体：自动（Noto Sans CJK SC）"),
+            "分组菜单应展示当前候选字体摘要"
+        );
 
         // 非双拼时隐藏双拼键位分组
         let full_menu = tray_with("full-pinyin").menu();
@@ -1287,7 +1405,7 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(full_submenus.len(), 7, "全拼不占双拼键位一行");
+        assert_eq!(full_submenus.len(), 8, "全拼不占双拼键位一行");
     }
 
     #[test]

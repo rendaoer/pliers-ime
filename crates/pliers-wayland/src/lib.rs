@@ -469,8 +469,13 @@ impl State {
             // 先备份旧文件；新配置起不来（比如切五笔但没有 wubi.db）就恢复，
             // 别让下次启动直接挂掉。
             "save" => {
-                let (Some(key), Some(value)) = (rest, parts.next()) else {
+                let Some(key) = rest else {
                     return "ERR 用法：save <项> <值>".to_string();
+                };
+                let value = match parts.next() {
+                    Some(v) => v,
+                    None if is_clearable_key(key) => "",
+                    None => return "ERR 用法：save <项> <值>".to_string(),
                 };
                 let path = pliers_engine::config::config_path();
                 // 配置文件只读（Nix/Hjem 生成的 symlink，或 444）：写不回去，
@@ -527,9 +532,17 @@ impl State {
 
             // 改一项：先改内存里的配置，重建失败就整个回滚
             "set" => {
-                let (Some(key), Some(value)) = (rest, parts.next()) else {
+                let Some(key) = rest else {
                     return "ERR 用法：pliers config set <项> <值> --temp（pliers config --help 看能改哪些）"
                         .to_string();
+                };
+                let value = match parts.next() {
+                    Some(v) => v,
+                    None if is_clearable_key(key) => "",
+                    None => {
+                        return "ERR 用法：pliers config set <项> <值> --temp（pliers config --help 看能改哪些）"
+                            .to_string();
+                    }
                 };
                 self.set_in_memory(key, value)
             }
@@ -719,6 +732,12 @@ impl State {
             .config
             .resolve_skin_for(self.system_theme)
             .unwrap_or_default();
+        let actual_font = self
+            .painter
+            .as_ref()
+            .and_then(Painter::font_name)
+            .unwrap_or("")
+            .to_string();
         let config = &self.config;
         let dict_path = config.active_dict_path();
         let dict = match std::fs::metadata(&dict_path) {
@@ -828,6 +847,7 @@ impl State {
                 "popup_font={}",
                 resolved_skin.font.as_deref().unwrap_or("")
             ),
+            format!("popup_font_actual={actual_font}"),
             format!("popup_font_size={}", resolved_skin.font_size),
             format!("popup_show_preedit={}", resolved_skin.show_preedit),
             format!("english_limit={}", config.english.limit),
@@ -878,6 +898,14 @@ impl State {
             }
             "english.limit" if self.config.english.enabled => {
                 "；只影响一次给几个英文候选".to_string()
+            }
+            "popup.font" => {
+                let actual = self
+                    .painter
+                    .as_ref()
+                    .and_then(Painter::font_name)
+                    .unwrap_or("自动");
+                format!("；候选框字体已切换为 {actual}")
             }
             _ => String::new(),
         }
@@ -1530,6 +1558,13 @@ fn watch_stamp(
             (path, meta)
         })
         .collect()
+}
+
+fn is_clearable_key(key: &str) -> bool {
+    matches!(
+        key,
+        "popup.font" | "english.extra" | "scheme.fuzzy" | "engine.snippets"
+    )
 }
 
 #[cfg(test)]

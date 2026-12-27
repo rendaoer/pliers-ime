@@ -42,10 +42,14 @@ impl SettingSpec {
         }
     }
 
-    /// 格式化展示值：开关类显示成「开/关」，空值显示「—」
+    /// 格式化展示值：开关类显示成「开/关」，空值显示「—」（字体留空显示「自动」）
     pub fn display_value(&self, raw: &str) -> String {
         if raw.is_empty() {
-            return "—".to_string();
+            return if self.key == "popup.font" {
+                "自动".to_string()
+            } else {
+                "—".to_string()
+            };
         }
         match self.kind {
             ValueKind::Choice(allowed) if allowed == ["true", "false"] => {
@@ -437,7 +441,7 @@ pub const SETTINGS: &[SettingSpec] = &[
         group: "外观",
         status_field: "popup_font",
         kind: ValueKind::Text,
-        desc: "自定义字体家族名或文件路径（留空自动查找）",
+        desc: "候选框字体（留空或 auto 自动选用系统最佳简体无衬线字体；支持浏览切换或手输路径）",
     },
     SettingSpec {
         key: "popup.font_size",

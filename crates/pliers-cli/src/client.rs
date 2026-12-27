@@ -189,6 +189,10 @@ pub fn status_lines(fields: &Fields) -> Vec<String> {
         ),
         ui::row("中英提示", ui::on_off(fields.get("indicator")).to_string()),
         ui::row(
+            "外观",
+            popup_status(fields),
+        ),
+        ui::row(
             "模式",
             format!("{}（启动时 {}）", fields.get("mode"), fields.get("start")),
         ),
@@ -196,6 +200,37 @@ pub fn status_lines(fields: &Fields) -> Vec<String> {
         ui::row("socket", fields.get("socket").to_string()),
     ]);
     lines
+}
+
+fn popup_status(fields: &Fields) -> String {
+    let theme = fields.get("popup_theme");
+    let effective = fields.get("effective_theme");
+    let theme_part = if theme == "auto" && !effective.is_empty() {
+        format!("auto（{effective}）")
+    } else if theme.is_empty() {
+        "auto".to_string()
+    } else {
+        theme.to_string()
+    };
+    let layout_part = match fields.get("popup_layout") {
+        "vertical" => "竖排",
+        _ => "横排",
+    };
+    let cfg_font = fields.get("popup_font");
+    let actual_font = fields.get("popup_font_actual");
+    let font_part = if !cfg_font.is_empty() {
+        cfg_font.to_string()
+    } else if !actual_font.is_empty() {
+        format!("{actual_font}（自动）")
+    } else {
+        "自动".to_string()
+    };
+    let size = fields.get("popup_font_size");
+    if size.is_empty() {
+        format!("{theme_part} · {layout_part} · {font_part}")
+    } else {
+        format!("{theme_part} · {layout_part} · {font_part} {size}px")
+    }
 }
 
 fn english_status(fields: &Fields) -> String {
@@ -399,7 +434,7 @@ mod tests {
     fn 状态按字段渲染成多行() {
         let fields = Fields::parse(PAYLOAD);
         let lines = status_lines(&fields);
-        assert_eq!(lines.len(), 11, "一项一行：{lines:?}");
+        assert_eq!(lines.len(), 12, "一项一行：{lines:?}");
         assert!(lines[0].contains("双拼（小鹤）"), "{:?}", lines[0]);
         assert!(
             lines[1].contains("/home/dao/.local/share"),
@@ -414,7 +449,8 @@ mod tests {
             "{:?}",
             lines[5]
         );
-        assert!(lines[8].contains("中（启动时 chinese）"), "{:?}", lines[8]);
+        assert!(lines[8].contains("auto · 横排 · 自动"), "{:?}", lines[8]);
+        assert!(lines[9].contains("中（启动时 chinese）"), "{:?}", lines[9]);
     }
 
     #[test]
@@ -429,6 +465,7 @@ mod tests {
             "英文候选",
             "中英切换",
             "中英提示",
+            "外观",
             "模式",
             "配置文件",
             "socket",

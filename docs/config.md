@@ -80,8 +80,8 @@ wubi_path = "~/.local/share/pliers/wubi.db"   # 码表库；默认就是这个�
 码表**在自己的一个库里**（跟拼音词库 `pinyin.db` 分开），用自己的码表构建：
 
 ```bash
-pliers build wubi 我的五笔.txt                  # 每行 `词<TAB>码[<TAB>权重]`（rime 那种 .txt 就这格式）
-pliers build wubi 我的郑码.txt --scheme zhengma # 别的码表：名字要跟 scheme.name 对上
+pliers dict build wubi 我的五笔.txt                  # 每行 `词<TAB>码[<TAB>权重]`（rime 那种 .txt 就这格式）
+pliers dict build wubi 我的郑码.txt --scheme zhengma # 别的码表：名字要跟 scheme.name 对上
 ```
 
 分开的好处：重导（或重新下载）拼音词库不会把五笔抹掉，反之也一样。
@@ -133,7 +133,7 @@ pool_size = 90                           # 一次准备多少个候选 = 最多�
 （`path` 的默认值以前是 `dict.db`，现在跟另外两个对齐成 `pinyin.db` —— 第一次用新版本时
 会自动把老名字那份改名过来，不用手动搬；`PLIERS_DICT` / `PLIERS_DICT_URL` 这些老环境变量也还认。）
 
-**词库、码表库、用户数据是三个文件**：换词库（`pliers fetch pinyin --force` / `pliers build pinyin`）
+**词库、码表库、用户数据是三个文件**：换词库（`pliers dict` / `pliers dict build pinyin`）
 只会动 `path`，`wubi_path` 和 `user_path` 里那些"你的五笔码表、你选过的词、你自己拼出来的句子、
 你按 Del 拉黑的词"都不受影响；反过来想把输入法的记性清掉，删 `user_path` 那个文件就行，
 两个库都不用重装。库和用户数据内部用 SQLite 的 `ATTACH` 连起来，所以排序还是一条 SQL ——
@@ -187,7 +187,7 @@ shrug = "¯\\_(ツ)_/¯"
 [english]
 enabled = true                                       # false = 只有中文候选
 limit = 5                                            # 一次最多给几个英文候选
-# path  = "~/.local/share/pliers/english.db"         # 词表库（pliers fetch english 更新它）
+# path  = "~/.local/share/pliers/english.db"         # 词表库（pliers dict update en-common 更新它）
 # extra = "~/.config/pliers/my-words.txt"            # 自己额外加的词，排在最前面
 ```
 
@@ -196,8 +196,8 @@ limit = 5                                            # 一次最多给几个英�
 `path` 那个库才是主词表，可以整个换成别的：
 
 ```nushell
-pliers fetch english                  # 从 Release 更新主词表
-pliers fetch english --url <别的地址>  # 换成别的源（认 .zst / 纯文本 / file://）
+pliers dict update en-common          # 从 Release 增量更新主词表
+pliers dict install en-common --url <别的地址>  # 换成别的源（认 .zst / 纯文本 / file://）
 pliers status english                 # 看现在用的是哪份、多少词
 
 # 自己构建一份（词表是文本，一行一个词，`#` 注释）
@@ -259,34 +259,33 @@ sel_fg = "#1e1e2e"
 
 ```bash
 pliers status [--json]                    # 实例现状 + 词库（给个种类就只看那一块）
-pliers config                             # 交互模式：上下选着改配置文件（支持 `/` 搜索过滤）
+pliers config                             # 交互模式：上下选着改配置（支持 `/` 搜索、空格快切、只读配置自动改内存）
 pliers config list [--json]               # 分组列出全部可配置项及当前值
 pliers config get <项> [--json]           # 读取单项配置值
-pliers config set <项> [值]               # 写配置文件（保留注释并热重载；缺值弹选择器，-t 仅改内存）
+pliers config set <项> [值] [-t/--temp]   # 写配置文件并热重载（缺值弹选择器，-t 仅改运行中实例内存）
 pliers config show | edit | init          # 查看内容 / $VISUAL|$EDITOR 打开 / 生成模板
-pliers set [项] [值]                      # 只改正在跑的实例内存（-s/--save 同步写回文件）
+pliers scheme                             # 交互式管理与切换输入方案（支持 list / use / create / edit / validate）
+pliers skin                               # 交互式管理与切换候选框皮肤（支持 list / use / create / edit / show）
 pliers reload                             # 手动让它重读一遍配置文件
-pliers mode [chinese|english] [--quiet]   # 打印「中」/「英」或直接定模式（状态栏、脚本用）
-pliers toggle [--quiet]                   # 切一下中英文（跟 Ctrl+空格 一样）
+pliers mode [chinese|english|toggle] [-q] # 打印「中」/「英」、指定模式或翻转一次（状态栏/快捷键用）
 pliers lookup <输入>                      # 不启输入法直接命令行试打，看候选与耗时（使用临时副本不写脏 user.db）
-pliers dict [list|install|enable|disable|remove|import]  # 管理中英文分类词包（~/.local/share/pliers/packs/）
-pliers user [stats|prune|clear]           # 查看、裁剪或清理 user.db 学习记录（自动 0600 + VACUUM）
+pliers dict                               # 交互式管理中英文分类词包（支持 list / install / update / enable / disable / remove / import / build）
+pliers user                               # 交互式管理 user.db 学习记录（支持 stats / prune / clear，自动 0600 + VACUUM）
 ```
 
-**`set` 和 `config set` 是两条路**，想清楚再敲：
+**落盘改配置 vs 仅改内存（`--temp`）**：
 
 | | 改哪儿 | 需要实例在跑吗 | 什么时候失效 | 用途 |
 | --- | --- | --- | --- | --- |
-| `pliers set …` | 只改内存里那份配置 | **需要** —— 它就是把这个命令发给那个进程（Unix socket） | 重启就回去 | 试手感（"小鹤换微软试试"） |
-| `pliers config set …` | 写进 `~/.config/pliers/config.toml` | 不需要，**输入法没跑也能改** | 不会失效 | 定下来（写的时候注释、空行、行尾注释都留着） |
+| `pliers config set … --temp` | 只改内存里那份配置 | **需要** —— 通过 Unix socket 发给正在跑的进程 | 重启就回去 | 试手感（"小鹤换微软试试"） |
+| `pliers config set …` | 写进 `~/.config/pliers/config.toml`（若配置为只读文件则自动改为改内存） | 不需要（可写配置没跑也能改） | 不会失效 | 定下来（写的时候注释、空行、行尾注释都留着） |
 
-（`pliers fetch …` / `pliers build …` / `pliers status …` / `pliers path` 这些都不需要实例在跑；
-只有 `set`、`reload`、`mode`、`toggle` 是跟**正在跑的那个进程**说话 —— `pliers status` 没实例时
-照样把两种字典报出来，只是最上面那行会写「没在跑」。）
+（`pliers dict …` / `pliers status …` / `pliers path` 这些都不需要实例在跑；
+只有 `config set --temp`、`reload`、`mode` 是跟**正在跑的那个进程**说话 —— `pliers status` 没实例时
+照样把字典报出来，只是最上面那行会写「没在跑」。）
 
-没在跑却敲了 `pliers set …` 的话，它会说「连不上正在跑的输入法」并顺手提示你用
-`pliers config set …`（`pliers reload` 也一样要实例 —— 没实例时"现状"就是配置文件本身，
-`pliers config show` 直接看）
+没在跑却敲了 `pliers config set … --temp` 的话，它会说「连不上正在跑的输入法」并顺手提示去掉 `--temp` 直接写配置文件
+（`pliers reload` 也一样要实例 —— 没实例时"现状"就是配置文件本身，`pliers config show` 直接看）
 
 **配置文件改了就自动生效**：跑着的实例每 0.7 秒看一眼文件的 mtime，发现变了就重读
 （`pliers config set`、`$EDITOR` 里保存、`echo >>` 都算），不用重启、也不用敲 `reload`。

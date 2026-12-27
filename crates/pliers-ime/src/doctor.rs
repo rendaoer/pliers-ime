@@ -195,9 +195,9 @@ fn collect() -> Report {
     );
     let dict_label = if is_wubi { "码表库" } else { "拼音词库" };
     let dict_install = if is_wubi {
-        "pliers build wubi <码表.txt>"
+        "pliers dict build wubi <码表.txt>"
     } else {
-        "pliers fetch pinyin --force"
+        "pliers dict"
     };
     let dict_path = config
         .as_ref()
@@ -275,7 +275,7 @@ fn collect() -> Report {
             format!(
                 "{}（还没装，先用内置兜底；{} 可以装一份）",
                 english.display(),
-                ui::command("pliers fetch english")
+                ui::command("pliers dict install en-common")
             ),
             None,
         );

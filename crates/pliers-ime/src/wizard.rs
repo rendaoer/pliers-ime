@@ -69,8 +69,9 @@ pub fn choose_many_ex(
                 cursor: usize,
                 rendered_lines: &mut usize|
      -> io::Result<()> {
+        let mut buf = String::from("\x1b[?2026h");
         if *rendered_lines > 0 {
-            write!(out, "\x1b[{}A\x1b[J", *rendered_lines)?;
+            buf.push_str(&format!("\x1b[{}A", *rendered_lines));
         }
         let mut lines = vec![format!(
             "{} {}",
@@ -99,9 +100,9 @@ pub fn choose_many_ex(
         }
         lines.push(crate::ui::style(
             if actions.is_empty() {
-                "  ↑↓/jk 移动 · 空格 勾选 · a 全选/取消 · Enter 确认 · q 取消"
+                "  ↑↓/jk 移动 · 空格 勾选 · a 全选/取消 · Enter 确认 · Esc/q 取消"
             } else {
-                "  ↑↓/jk 移动 · Enter/q/Esc 退出"
+                "  ↑↓/jk 移动 · Enter/Esc/q 退出"
             },
             "2",
         ));
@@ -122,8 +123,11 @@ pub fn choose_many_ex(
             ));
         }
         for line in &lines {
-            write!(out, "{}\r\n", pick::fit_line(line))?;
+            buf.push_str(&pick::fit_line(line));
+            buf.push_str("\x1b[K\r\n");
         }
+        buf.push_str("\x1b[J\x1b[?2026l");
+        out.write_all(buf.as_bytes())?;
         out.flush()?;
         *rendered_lines = lines.len();
         Ok(())
@@ -205,12 +209,12 @@ pub fn offer_fix() -> Result<()> {
     }
     let config = pliers_engine::Config::load().unwrap_or_default();
     let is_wubi = matches!(config.scheme, pliers_engine::SchemeConfig::Wubi { .. });
-    if is_wubi || config.active_dict_path().exists() {
+    if is_wubi || config.active_dict_path().exists() || !config.active_pinyin_packs().is_empty() {
         return Ok(());
     }
     println!();
-    if confirm("拼音词库还没装，现在下载吗？（约 27 MB）", true)? {
-        crate::fetch::command(&["pinyin".to_string()])?;
+    if confirm("拼音词库还没装，现在安装默认万象词库吗？", true)? {
+        crate::dict_cmd::install_pack_for_init(&config, "cn-wanxiang", false, false, None)?;
     }
     Ok(())
 }

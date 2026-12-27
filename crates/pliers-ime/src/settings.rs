@@ -55,6 +55,126 @@ impl SettingSpec {
         }
     }
 
+    /// 子页面里每个枚举选项的左侧展示名（布尔项附带中文字样，其余保持配置原值）
+    pub fn choice_label(&self, value: &str) -> String {
+        match self.kind {
+            ValueKind::Choice(allowed) if allowed == ["true", "false"] => match value {
+                "true" => "开 (true)".to_string(),
+                "false" => "关 (false)".to_string(),
+                _ => value.to_string(),
+            },
+            _ => value.to_string(),
+        }
+    }
+
+    /// 子页面里每个枚举选项的作用说明，确保进入子页面时每个选项都写清用途
+    pub fn choice_desc(&self, value: &str) -> &'static str {
+        match (self.key, value) {
+            ("scheme.kind", "full-pinyin") => "标准全拼（支持整句拼词与模糊音）",
+            ("scheme.kind", "double-pinyin") => "双拼（两键一字，需配合双拼键位使用）",
+            ("scheme.kind", "wubi") => "五笔 / 郑码 / 仓颉等码表方案（读取 wubi.db）",
+            ("scheme.kind", "custom") => "自定义方案（加载 ~/.config/pliers/schemes/*.toml）",
+
+            ("scheme.layout", "natural") => "自然码双拼键位",
+            ("scheme.layout", "flypy") => "小鹤双拼键位",
+            ("scheme.layout", "mspy") => "微软双拼键位（含分号）",
+            ("scheme.layout", "none") => "不指定内置双拼键位",
+
+            ("scheme.sentence", "true") => "开启整句拼词候选（推荐，连续输入自动组句）",
+            ("scheme.sentence", "false") => "仅按词库词条匹配，不生成整句候选",
+
+            ("dict.max_candidates", "1") => "每页显示 1 个候选",
+            ("dict.max_candidates", "2") => "每页显示 2 个候选（数字键 1–2 选词）",
+            ("dict.max_candidates", "3") => "每页显示 3 个候选（数字键 1–3 选词）",
+            ("dict.max_candidates", "4") => "每页显示 4 个候选（数字键 1–4 选词）",
+            ("dict.max_candidates", "5") => "每页显示 5 个候选（数字键 1–5 选词）",
+            ("dict.max_candidates", "6") => "每页显示 6 个候选（数字键 1–6 选词）",
+            ("dict.max_candidates", "7") => "每页显示 7 个候选（默认，数字键 1–7 选词）",
+            ("dict.max_candidates", "8") => "每页显示 8 个候选（数字键 1–8 选词）",
+            ("dict.max_candidates", "9") => "每页显示 9 个候选（数字键 1–9 选词）",
+
+            ("engine.toggle_keys", "ctrl+space") => "按 Ctrl+空格 切换中英文（默认，Windows 习惯）",
+            ("engine.toggle_keys", "shift") => "轻按左/右 Shift 切换中英文",
+            ("engine.toggle_keys", "ctrl+space,shift") => "Ctrl+空格 与轻按 Shift 两种切换方式同时生效",
+
+            ("engine.start_mode", "chinese") => "启动输入法后默认进入中文输入模式",
+            ("engine.start_mode", "english") => "启动输入法后默认进入英文直出模式",
+
+            ("engine.indicator", "true") => "切换中英文时在光标处短暂弹出「中 / 英」提示",
+            ("engine.indicator", "false") => "静默切换，不在光标处弹出提示小方块",
+
+            ("engine.chinese_punctuation", "true") => "中文模式下标点自动转为全角中文标点（，。！？等）",
+            ("engine.chinese_punctuation", "false") => "中文模式下仍直接输出英文半角标点",
+
+            ("english.enabled", "true") => "中文模式下输入字母时同时提供英文单词补全",
+            ("english.enabled", "false") => "关闭英文补全，只输出中文候选",
+
+            ("english.limit", "1") => "候选框中最多混入 1 个英文补全词",
+            ("english.limit", "2") => "候选框中最多混入 2 个英文补全词",
+            ("english.limit", "3") => "候选框中最多混入 3 个英文补全词",
+            ("english.limit", "4") => "候选框中最多混入 4 个英文补全词",
+            ("english.limit", "5") => "候选框中最多混入 5 个英文补全词（默认）",
+            ("english.limit", "6") => "候选框中最多混入 6 个英文补全词",
+            ("english.limit", "7") => "候选框中最多混入 7 个英文补全词",
+            ("english.limit", "8") => "候选框中最多混入 8 个英文补全词",
+            ("english.limit", "9") => "候选框中最多混入 9 个英文补全词",
+
+            ("tray.menu", "grouped") => "按功能分组折叠的托盘右键菜单（默认，更清爽）",
+            ("tray.menu", "flat") => "所有配置项平铺展开的托盘右键菜单",
+
+            ("engine.predict", "true") => "上屏后按个人习惯联想下一个词",
+            ("engine.predict", "false") => "上屏后不显示联想候选",
+
+            ("popup.theme", "auto") => "跟随系统浅/深色自动切换（清透浅色 ↔ 静谧深色，默认）",
+            ("popup.theme", "light") => "清透浅色（柔白底 + 淡冰蓝微光胶囊）",
+            ("popup.theme", "dark") => "静谧深色（深石墨底 + 星蓝微光胶囊）",
+            ("popup.theme", "catppuccin-latte") => "Catppuccin Latte（暖白柔和浅色）",
+            ("popup.theme", "catppuccin-mocha") => "Catppuccin Mocha（深紫灰暗色）",
+            ("popup.theme", "nord") => "Nord（北欧冷蓝暗色）",
+            ("popup.theme", "tokyo-night") => "Tokyo Night（东京夜深蓝暗色）",
+            ("popup.theme", "gruvbox-dark") => "Gruvbox Dark（复古暖棕暗色）",
+
+            ("popup.layout", "horizontal") => "候选词横向单行排列（默认）",
+            ("popup.layout", "vertical") => "候选词纵向列表排列（推荐配合开启框内编码）",
+
+            ("popup.show_preedit", "true") => "在候选框顶部同步显示当前输入编码（竖排推荐）",
+            ("popup.show_preedit", "false") => "仅依赖应用内预编辑，不在候选框顶部重复显示",
+
+            ("engine.page_keys", "arrows,page") => "↑↓ 与 PgUp/PgDn 翻页，Tab/S-Tab 逐个选词（默认）",
+            ("engine.page_keys", "arrows,page,tab") => "↑↓、PgUp/PgDn 与 Tab/S-Tab 均用于整页翻页",
+            ("engine.page_keys", "page,tab") => "PgUp/PgDn 与 Tab 翻页，↑↓ 改为逐个选词",
+            ("engine.page_keys", "arrows,page,bracket") => "增加 [ ] 整页翻页（同时停用 [ ] 以词定字）",
+            ("engine.page_keys", "arrows,page,minus_equal") => "增加 - = 整页翻页（传统 Rime 习惯）",
+            ("engine.page_keys", "arrows,page,comma_period") => "增加 , . 整页翻页（仅组词时生效）",
+
+            ("engine.left_right", "cursor") => "←/→ 移动编码光标，方便中途插入或改字（默认）",
+            ("engine.left_right", "candidate") => "←/→ 在当前页候选词之间左右逐个切换焦点",
+
+            ("engine.learn", "true") => "记录个人词频与搭配到 user.db（无痕/密码框自动暂停）",
+            ("engine.learn", "false") => "隐私模式：只读已有学习数据，暂停一切写入",
+
+            ("engine.bracket_pick", "true") => "组词时按 [ 取当前词首字、按 ] 取尾字（以词定字）",
+            ("engine.bracket_pick", "false") => "关闭以词定字，[ ] 按普通标点输入",
+
+            ("engine.auto_space", "true") => "连续提交的中英文或数字之间自动补半角空格（盘古之白）",
+            ("engine.auto_space", "false") => "不自动插空格，按原样提交（默认）",
+
+            ("engine.calculator", "true") => "输入 = 开头触发内联表达式求值与中文金额大写",
+            ("engine.calculator", "false") => "关闭内联计算器，= 作为普通符号输入",
+
+            ("engine.quick_symbol", "true") => "输入 / 触发特殊符号与 Emoji 快捷面板（如 /jt、/bq）",
+            ("engine.quick_symbol", "false") => "关闭快捷面板，/ 作为普通标点输入",
+
+            ("engine.traditional", "true") => "离线转为繁体中文输出（与简体共用学习词频）",
+            ("engine.traditional", "false") => "正常输出简体中文（默认）",
+
+            ("engine.capital_english", "true") => "中文模式下敲大写字母自动进入英文原文与补全（如 NixOS）",
+            ("engine.capital_english", "false") => "大写字母不自动切换为英文原文补全",
+
+            _ => self.desc,
+        }
+    }
+
     /// 从已解析的 `Config` 中读取该项的原始字符串值
     pub fn value_from_config(&self, config: &Config) -> String {
         match self.key {
@@ -493,6 +613,18 @@ mod tests {
             );
             // 读取也不该 panic
             let _ = spec.value_from_config(&config);
+        }
+    }
+
+    #[test]
+    fn 每个枚举选项都有作用说明() {
+        for spec in SETTINGS {
+            if let ValueKind::Choice(opts) = spec.kind {
+                for opt in opts {
+                    let desc = spec.choice_desc(opt);
+                    assert!(!desc.is_empty(), "{} = {} 缺少选项作用说明", spec.key, opt);
+                }
+            }
         }
     }
 

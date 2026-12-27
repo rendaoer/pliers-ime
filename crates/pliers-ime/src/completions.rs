@@ -12,6 +12,10 @@ const PATH_NAMES: &[&str] = &[
     "config", "skins", "schemes", "pinyin", "wubi", "user", "english", "corpus", "socket",
 ];
 const CONFIG_SUBS: &[&str] = &["set", "get", "list", "show", "edit", "init"];
+const DICT_SUBS: &[&str] = &[
+    "list", "install", "update", "enable", "disable", "remove", "import", "build", "dir",
+];
+const USER_SUBS: &[&str] = &["stats", "prune", "clear"];
 const SKIN_SUBS: &[&str] = &["list", "use", "create", "edit", "show", "dir"];
 const SCHEME_SUBS: &[&str] = &["list", "use", "create", "edit", "validate", "dir"];
 const SHELLS: &[&str] = &["bash", "zsh", "fish", "nu"];
@@ -47,6 +51,8 @@ fn bash() -> String {
     let keys = settings::keys().join(" ");
     let path_names = PATH_NAMES.join(" ");
     let config_subs = CONFIG_SUBS.join(" ");
+    let dict_subs = DICT_SUBS.join(" ");
+    let user_subs = USER_SUBS.join(" ");
     let skin_subs = SKIN_SUBS.join(" ");
     let scheme_subs = SCHEME_SUBS.join(" ");
     let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
@@ -91,28 +97,26 @@ fn bash() -> String {
     path)
       COMPREPLY=($(compgen -W "{path_names} --json --help" -- "$cur"))
       ;;
-    fetch)
-      if [[ "$prev" == "--mirror" || "$prev" == "-m" ]]; then
+    dict)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=($(compgen -W "{dict_subs} --help" -- "$cur"))
+      elif [[ "${{COMP_WORDS[2]}}" == "build" ]]; then
+        COMPREPLY=($(compgen -W "pinyin wubi english --refresh --scheme --help" -- "$cur"))
+      elif [[ "$prev" == "--mirror" || "$prev" == "-m" ]]; then
         COMPREPLY=($(compgen -W "auto official ghproxy gh-proxy" -- "$cur"))
       else
-        COMPREPLY=($(compgen -W "pinyin english all --force --mirror --url --help" -- "$cur"))
+        COMPREPLY=($(compgen -W "all cn en --force --mirror --offline --json --yes --help" -- "$cur"))
       fi
       ;;
-    update)
-      if [[ "$prev" == "--mirror" || "$prev" == "-m" ]]; then
-        COMPREPLY=($(compgen -W "auto official ghproxy gh-proxy" -- "$cur"))
-      else
-        COMPREPLY=($(compgen -W "pinyin english all --force --mirror --help" -- "$cur"))
+    user)
+      if [[ $COMP_CWORD -eq 2 ]]; then
+        COMPREPLY=($(compgen -W "{user_subs} --json --help" -- "$cur"))
+      elif [[ "${{COMP_WORDS[2]}}" == "clear" ]]; then
+        COMPREPLY=($(compgen -W "all bigrams words phrases hidden --yes --help" -- "$cur"))
       fi
-      ;;
-    build)
-      COMPREPLY=($(compgen -W "pinyin wubi english --refresh --scheme --help" -- "$cur"))
       ;;
     mode)
-      COMPREPLY=($(compgen -W "chinese english --quiet --help" -- "$cur"))
-      ;;
-    toggle)
-      COMPREPLY=($(compgen -W "--quiet --help" -- "$cur"))
+      COMPREPLY=($(compgen -W "chinese english toggle --quiet --help" -- "$cur"))
       ;;
     lookup)
       if [[ "$prev" == "--scheme" || "$prev" == "-s" ]]; then
@@ -121,15 +125,6 @@ fn bash() -> String {
         COMPREPLY=($(compgen -W "flypy natural mspy" -- "$cur"))
       else
         COMPREPLY=($(compgen -W "--scheme --layout --limit --json --config --help" -- "$cur"))
-      fi
-      ;;
-    set)
-      if [[ $COMP_CWORD -eq 2 ]]; then
-        COMPREPLY=($(compgen -W "{keys} --save --help" -- "$cur"))
-      else
-        case "$prev" in
-{value_cases}          *) COMPREPLY=($(compgen -W "--save --help" -- "$cur")) ;;
-        esac
       fi
       ;;
     config)
@@ -181,6 +176,8 @@ fn zsh() -> String {
     let keys = settings::keys().join(" ");
     let path_names = PATH_NAMES.join(" ");
     let config_subs = CONFIG_SUBS.join(" ");
+    let dict_subs = DICT_SUBS.join(" ");
+    let user_subs = USER_SUBS.join(" ");
     let skin_subs = SKIN_SUBS.join(" ");
     let scheme_subs = SCHEME_SUBS.join(" ");
     let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
@@ -223,31 +220,27 @@ _pliers() {{
     path)
       _values target {path_names} --json --help
       ;;
-    fetch)
-      _values kind pinyin english all --force --mirror --url --help
+    dict)
+      if (( CURRENT == 3 )); then
+        _values subcommand {dict_subs} --help
+      elif [[ "$words[3]" == "build" ]]; then
+        _values kind pinyin wubi english --refresh --scheme --help
+      else
+        _values arg all cn en --force --mirror --offline --json --yes --help
+      fi
       ;;
-    update)
-      _values kind pinyin english all --force --mirror --help
-      ;;
-    build)
-      _values kind pinyin wubi english --refresh --scheme --help
+    user)
+      if (( CURRENT == 3 )); then
+        _values subcommand {user_subs} --json --help
+      elif [[ "$words[3]" == "clear" ]]; then
+        _values scope all bigrams words phrases hidden --yes --help
+      fi
       ;;
     mode)
-      _values mode chinese english --quiet --help
-      ;;
-    toggle)
-      _values flag --quiet --help
+      _values mode chinese english toggle --quiet --help
       ;;
     lookup)
       _arguments '-s[方案]:scheme:(full-pinyin double-pinyin wubi)' '--scheme[方案]:scheme:(full-pinyin double-pinyin wubi)' '-l[双拼键位]:layout:(flypy natural mspy)' '--layout[双拼键位]:layout:(flypy natural mspy)' '-n[候选个数]:limit:(1 2 3 4 5 6 7 8 9)' '--limit[候选个数]:limit:(1 2 3 4 5 6 7 8 9)' '-j[JSON 输出]' '--json[JSON 输出]' '-h[帮助]' '--help[帮助]'
-      ;;
-    set)
-      if (( CURRENT == 3 )); then
-        _values key {keys} --save --help
-      else
-        case "$words[3]" in
-{value_cases}        esac
-      fi
       ;;
     config)
       if (( CURRENT == 3 )); then
@@ -297,21 +290,16 @@ fn fish() -> String {
         ("init", "初始化配置与词库"),
         ("doctor", "环境自检"),
         ("status", "查看实例与词库状态"),
-        ("config", "管理配置文件"),
-        ("set", "修改运行中实例配置"),
+        ("config", "管理配置"),
         ("scheme", "管理内置与自定义输入法方案"),
         ("skin", "管理内置与自定义候选框皮肤"),
-        ("fetch", "下载预构建词库"),
-        ("update", "增量更新词库"),
-        ("build", "本地构建词库"),
-        ("dict", "管理本地中英文分类词包"),
+        ("dict", "管理本地中英文分类词包与构建"),
+        ("user", "查看与清理个人学习数据"),
         ("path", "查看文件路径"),
         ("mode", "查询或切换中英文模式"),
-        ("toggle", "切换中英文"),
         ("reload", "热重载配置文件"),
         ("lookup", "命令行试打候选"),
         ("guide", "高级功能与符号表速查"),
-        ("user", "查看与清理个人学习数据"),
         ("completions", "生成 Shell 补全"),
         ("version", "打印版本"),
     ] {
@@ -323,19 +311,32 @@ fn fish() -> String {
     let keys = settings::keys().join(" ");
     let path_names = PATH_NAMES.join(" ");
     let config_subs = CONFIG_SUBS.join(" ");
+    let dict_subs = DICT_SUBS.join(" ");
+    let user_subs = USER_SUBS.join(" ");
     let skin_subs = SKIN_SUBS.join(" ");
     let scheme_subs = SCHEME_SUBS.join(" ");
     let builtin_themes = pliers_engine::config::POPUP_THEMES.join(" ");
     let shells = SHELLS.join(" ");
     let guide_topics = crate::guide::TOPICS.join(" ");
 
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -a 'pinyin english all'\n");
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -s f -l force -d '强制覆盖'\n");
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from fetch update' -s m -l mirror -xa 'auto official ghproxy gh-proxy' -d '下载镜像'\n");
+    out.push_str(&format!(
+        "complete -c pliers -n '__fish_seen_subcommand_from dict; and not __fish_seen_subcommand_from {dict_subs}' -a '{dict_subs}'\n"
+    ));
     out.push_str(
-        "complete -c pliers -n '__fish_seen_subcommand_from build' -a 'pinyin wubi english'\n",
+        "complete -c pliers -n '__fish_seen_subcommand_from dict; and __fish_seen_subcommand_from build' -a 'pinyin wubi english'\n",
     );
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from build' -s r -l refresh -d '重新下载语料'\n");
+    out.push_str(
+        "complete -c pliers -n '__fish_seen_subcommand_from dict; and __fish_seen_subcommand_from update install' -s f -l force -d '强制覆盖'\n",
+    );
+    out.push_str(
+        "complete -c pliers -n '__fish_seen_subcommand_from dict; and __fish_seen_subcommand_from update install' -s m -l mirror -xa 'auto official ghproxy gh-proxy' -d '下载镜像'\n",
+    );
+    out.push_str(&format!(
+        "complete -c pliers -n '__fish_seen_subcommand_from user; and not __fish_seen_subcommand_from {user_subs}' -a '{user_subs}'\n"
+    ));
+    out.push_str(
+        "complete -c pliers -n '__fish_seen_subcommand_from user; and __fish_seen_subcommand_from clear' -a 'all bigrams words phrases hidden'\n",
+    );
     out.push_str(
         "complete -c pliers -n '__fish_seen_subcommand_from status' -a 'pinyin wubi english'\n",
     );
@@ -343,13 +344,10 @@ fn fish() -> String {
     out.push_str(&format!(
         "complete -c pliers -n '__fish_seen_subcommand_from path' -a '{path_names}'\n"
     ));
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from mode' -a 'chinese english'\n");
-    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from mode toggle' -s q -l quiet -d '静默切换'\n");
+    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from mode' -a 'chinese english toggle'\n");
+    out.push_str("complete -c pliers -n '__fish_seen_subcommand_from mode' -s q -l quiet -d '静默切换'\n");
     out.push_str(&format!(
         "complete -c pliers -n '__fish_seen_subcommand_from config; and not __fish_seen_subcommand_from {config_subs}' -a '{config_subs}'\n"
-    ));
-    out.push_str(&format!(
-        "complete -c pliers -n '__fish_seen_subcommand_from set' -a '{keys}'\n"
     ));
     out.push_str(&format!(
         "complete -c pliers -n '__fish_seen_subcommand_from config; and __fish_seen_subcommand_from set get' -a '{keys}'\n"
@@ -421,10 +419,10 @@ fn nushell() -> String {
 
     out.push_str(
         r#"def "nu-complete pliers dict-kinds" [] { ["pinyin" "wubi" "english"] }
-def "nu-complete pliers fetch-kinds" [] { ["pinyin" "english" "all"] }
 def "nu-complete pliers mirrors" [] { ["auto" "official" "ghproxy" "gh-proxy"] }
 def "nu-complete pliers paths" [] { ["config" "skins" "schemes" "pinyin" "wubi" "user" "english" "corpus" "socket"] }
-def "nu-complete pliers modes" [] { ["chinese" "english"] }
+def "nu-complete pliers modes" [] { ["chinese" "english" "toggle"] }
+def "nu-complete pliers clear-scopes" [] { ["all" "bigrams" "words" "phrases" "hidden"] }
 def "nu-complete pliers shells" [] { ["bash" "zsh" "fish" "nu"] }
 def "nu-complete pliers schemes" [] {
   let builtin = ["full-pinyin" "double-pinyin" "flypy" "natural" "mspy" "wubi"]
@@ -498,22 +496,47 @@ export extern "pliers path" [
   --help(-h)
 ]
 
-export extern "pliers fetch" [
-  kind?: string@"nu-complete pliers fetch-kinds" # 词库种类
-  --force(-f)             # 强制覆盖
-  --mirror(-m): string@"nu-complete pliers mirrors" # 下载镜像
-  --url(-u): string       # 指定地址
+export extern "pliers dict" [
   --help(-h)
 ]
 
-export extern "pliers update" [
-  kind?: string@"nu-complete pliers fetch-kinds" # 词库种类
-  --force(-f)             # 强制更新
+export extern "pliers dict list" [
+  --json(-j)              # JSON 输出
+  --help(-h)
+]
+
+export extern "pliers dict install" [
+  ...packs: string        # 词包名（all / cn / en 或具体包名）
+  --force(-f)             # 强制重新下载
+  --offline               # 仅使用内置离线词表
   --mirror(-m): string@"nu-complete pliers mirrors" # 下载镜像
   --help(-h)
 ]
 
-export extern "pliers build" [
+export extern "pliers dict update" [
+  ...packs: string        # 词包名（默认全部已装词包）
+  --force(-f)             # 跳过 sha256 校验强制重下
+  --mirror(-m): string@"nu-complete pliers mirrors" # 下载镜像
+  --help(-h)
+]
+
+export extern "pliers dict enable" [
+  ...packs: string        # 词包名
+  --help(-h)
+]
+
+export extern "pliers dict disable" [
+  ...packs: string        # 词包名
+  --help(-h)
+]
+
+export extern "pliers dict remove" [
+  ...packs: string        # 词包名
+  --yes(-y)               # 跳过确认
+  --help(-h)
+]
+
+export extern "pliers dict build" [
   kind?: string@"nu-complete pliers dict-kinds" # 词库种类
   file?: path             # 码表或词表文件
   --refresh(-r)           # 重新下载上游语料
@@ -521,29 +544,38 @@ export extern "pliers build" [
   --help(-h)
 ]
 
-export extern "pliers mode" [
-  target?: string@"nu-complete pliers modes" # 目标模式
-  --quiet(-q)             # 静默切换，不弹提示
-  --socket: path
+export extern "pliers dict dir" [
   --help(-h)
 ]
 
-export extern "pliers toggle" [
+export extern "pliers user" [
+  --json(-j)              # JSON 输出
+  --help(-h)
+]
+
+export extern "pliers user stats" [
+  --json(-j)              # JSON 输出
+  --help(-h)
+]
+
+export extern "pliers user prune" [
+  --help(-h)
+]
+
+export extern "pliers user clear" [
+  scope?: string@"nu-complete pliers clear-scopes" # 清理范围
+  --yes(-y)               # 跳过确认
+  --help(-h)
+]
+
+export extern "pliers mode" [
+  target?: string@"nu-complete pliers modes" # chinese | english | toggle
   --quiet(-q)             # 静默切换，不弹提示
   --socket: path
   --help(-h)
 ]
 
 export extern "pliers reload" [
-  --socket: path
-  --help(-h)
-]
-
-export extern "pliers set" [
-  key?: string@"nu-complete pliers keys"    # 配置项
-  value?: string@"nu-complete pliers value" # 配置值
-  --save(-s)              # 同步写回配置文件
-  --config(-c): path
   --socket: path
   --help(-h)
 ]

@@ -733,8 +733,8 @@ impl Args {
 
         if rime.is_empty() && table.is_none() && english.is_empty() {
             return Err(
-                "要给 --rime <词库>（推荐：pliers build pinyin 会自动下语料）\n\
-                        或者 --table <码表> --table-scheme wubi（推荐：pliers build wubi <码表>）\n\
+                "要给 --rime <词库>（推荐：pliers dict build pinyin 会自动下语料）\n\
+                        或者 --table <码表> --table-scheme wubi（推荐：pliers dict build wubi <码表>）\n\
                         或者 --english <英文词表>"
                     .into(),
             );

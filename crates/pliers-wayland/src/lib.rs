@@ -501,7 +501,7 @@ impl State {
             // 改一项：先改内存里的配置，重建失败就整个回滚
             "set" => {
                 let (Some(key), Some(value)) = (rest, parts.next()) else {
-                    return "ERR 用法：pliers set <项> <值>（pliers --help 看能改哪些）"
+                    return "ERR 用法：pliers config set <项> <值> --temp（pliers config --help 看能改哪些）"
                         .to_string();
                 };
                 self.set_in_memory(key, value)

@@ -1,13 +1,14 @@
-//! `pliers fetch ...` / `pliers update [种类]`：从 GitHub Release 下载预构建词库。
+//! 内部词库下载器：镜像回退、`.zst` 自动解压、`.sha256` 校验与本地指纹增量更新。
+//!
+//! 供 `pliers dict` / `pliers init` / `pliers english` 复用，不再暴露独立的顶层 `fetch`/`update` 命令。
 
 use std::path::{Path, PathBuf};
 
 use pliers_engine::Config;
 
-use crate::args::{FlagSpec, Parsed};
-use crate::{help, ui, wizard};
+use crate::ui;
 
-/// 一个可以从 Release 拿的资产
+/// 一个可以从 Release 拿的底层单文件资产（用于 `en-common` 及 `--url` 场景）
 #[derive(Debug)]
 struct Asset {
     name: &'static str,
@@ -29,7 +30,7 @@ const ASSETS: &[Asset] = &[
     },
     Asset {
         name: "english",
-        label: "英文词表（english）",
+        label: "英文主词表（en-common）",
         url: "https://github.com/rendaoer/pliers-ime/releases/latest/download/english.db.zst",
         url_env: "PLIERS_ENGLISH_URL",
         url_env_legacy: None,
@@ -74,11 +75,11 @@ fn parse_mirror(value: Option<&str>) -> Result<Mirror, String> {
     }
 }
 
-fn candidate_urls(asset: &Asset, explicit: Option<&str>, mirror: &Mirror) -> Vec<String> {
+fn urls_for(official: &str, explicit: Option<&str>, mirror: &Mirror) -> Vec<String> {
     if let Some(url) = explicit {
         return vec![url.to_string()];
     }
-    let official = asset.url.to_string();
+    let official = official.to_string();
     match mirror {
         Mirror::Official => vec![official],
         Mirror::Prefix(prefix) => vec![format!("{prefix}{official}"), official],
@@ -94,102 +95,11 @@ fn candidate_urls(asset: &Asset, explicit: Option<&str>, mirror: &Mirror) -> Vec
     }
 }
 
-fn targets(what: &str) -> Result<Vec<&'static Asset>, String> {
-    Ok(match what {
-        "pinyin" => vec![&ASSETS[0]],
-        "english" => vec![&ASSETS[1]],
-        "" | "all" => ASSETS.iter().collect(),
-        "dict" => {
-            return Err(
-                "`dict` 是总概念（一套字典里按方案分 pinyin / english），不是种类 ——\n\
-                 \x20     整套下载写 all：pliers fetch all"
-                    .to_string(),
-            );
-        }
-        "wubi" => {
-            return Err(
-                "五笔这类码表**没有**预构建的资产 —— 各家的码不一样（86 / 98 / 新世纪 / 极点…），\n\
-                 \x20     许可也各不相同。它有自己的库（wubi.db），用自己的码表建一份就行：\n\
-                 \x20     pliers build wubi <码表.txt>        # 每行 `词<TAB>码[<TAB>权重]`\n\
-                 \x20     （拼音词库不受影响：那是另一个文件 pinyin.db）"
-                    .to_string(),
-            );
-        }
-        other => {
-            let guess = ui::suggest(other, &["pinyin", "english", "all"], 2)
-                .map(|s| format!("，你是不是想输 `{s}`"))
-                .unwrap_or_default();
-            return Err(format!(
-                "不认识的种类 {other:?}{guess}（fetch 收这些）：\n\
-                 \x20     pinyin   拼音词库（pinyin.db，27 MB）\n\
-                 \x20     english  英文词表（english.db，约 500 KB）\n\
-                 \x20     all      两个预构建的都要（也可以不写）\n\
-                 \x20 想「哪个不是最新就更新哪个」用：pliers update\n\
-                 \x20 五笔码表没有资产可下，用 pliers build wubi <码表.txt> 自己建"
-            ));
-        }
-    })
+fn candidate_urls(asset: &Asset, explicit: Option<&str>, mirror: &Mirror) -> Vec<String> {
+    urls_for(asset.url, explicit, mirror)
 }
 
-/// `pliers fetch [pinyin|english|all] [--force] [--mirror ...] [--url ...]`
-pub fn command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    const SPECS: &[FlagSpec] = &[
-        FlagSpec::switch("force", Some('f')),
-        FlagSpec::value("url", Some('u')),
-        FlagSpec::value("mirror", Some('m')),
-    ];
-    let parsed = Parsed::parse(args, SPECS, "fetch")?;
-    if parsed.help {
-        print!("{}", help::subcommand("fetch"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "fetch")?;
-
-    let mut kind = parsed.kind().to_string();
-    if kind.is_empty() && wizard::interactive() && parsed.value("url").is_none() {
-        let options = [
-            ("pinyin", "拼音词库（27 MB）"),
-            ("english", "英文词表（约 500 KB）"),
-            ("all", "两个都要"),
-        ];
-        let index = wizard::choose("下载哪一种？", &options, 2)?.ok_or_else(wizard::cancelled)?;
-        kind = options[index].0.to_string();
-    }
-
-    let url = parsed.value("url").map(str::to_string);
-    let force = parsed.has("force");
-    let mirror_arg = parsed
-        .value("mirror")
-        .map(str::to_string)
-        .or_else(|| std::env::var("PLIERS_MIRROR").ok());
-    let mirror = parse_mirror(mirror_arg.as_deref())?;
-    let assets = targets(&kind)?;
-    if url.is_some() && assets.len() > 1 {
-        return Err(
-            "`--url` 一次只能配一个种类（两个资产的地址本来就不一样）：\n\
-             \x20     pliers fetch pinyin --url 地址\n\
-             \x20     pliers fetch english --url 地址"
-                .into(),
-        );
-    }
-    let config = Config::load()?;
-    let mut failed = false;
-    for asset in assets {
-        let explicit = url.clone().or_else(|| env_url(asset));
-        if let Err(e) = fetch_one(asset, explicit.as_deref(), &mirror, &config, force) {
-            eprintln!("pliers: {}没装上：{e}", asset.label);
-            failed = true;
-        }
-    }
-    if failed {
-        return Err("有资产没装上（上面写了原因）".into());
-    }
-    println!();
-    println!("搞定 —— 起着的实例 `pliers reload` 就会用上新的（数据是启动时读的）");
-    Ok(())
-}
-
-/// 装某一个种类（`pliers init` / `doctor` 等调用方用）
+/// 装某一个底层资产（`pliers init` / `pliers dict` / `english` 调用）
 pub fn install(
     name: &str,
     url: Option<&str>,
@@ -209,6 +119,36 @@ pub fn install(
     fetch_one(asset, url.as_deref(), &mirror, &config, force)
 }
 
+/// 按 `.sha256` 增量更新英文主词表（`en-common`）。返回 `Ok(true)` 表示有更新，`Ok(false)` 表示已是最新。
+pub fn update_english(
+    mirror: Option<&str>,
+    force: bool,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let asset = &ASSETS[1];
+    let config = Config::load()?;
+    let dest = (asset.dest)(&config);
+    let explicit = env_url(asset);
+    let mirror_arg = mirror
+        .map(str::to_string)
+        .or_else(|| std::env::var("PLIERS_MIRROR").ok());
+    let mirror = parse_mirror(mirror_arg.as_deref())?;
+    let urls = candidate_urls(asset, explicit.as_deref(), &mirror);
+    if !force
+        && dest.is_file()
+        && let Some(remote) = remote_sha_any(&urls)
+        && is_current(&dest, &remote)
+    {
+        println!(
+            "{} en-common（通用英语主词表）已经是最新的（{}）",
+            ui::dim("·"),
+            short(&remote)
+        );
+        return Ok(false);
+    }
+    fetch_one(asset, explicit.as_deref(), &mirror, &config, true)?;
+    Ok(true)
+}
+
 /// 按镜像策略把任意单个资产（支持 `.zst` 自动解压与 `.sha256` 校验）下载安装到 `dest`。
 pub fn download_url(
     official_url: &str,
@@ -216,30 +156,33 @@ pub fn download_url(
     explicit: Option<&str>,
     mirror: Option<&str>,
 ) -> Result<(), String> {
+    let _ = download_url_if_changed(official_url, dest, explicit, mirror, true)?;
+    Ok(())
+}
+
+/// 下载并校验单个资产；当 `force == false` 且本地已有该文件且 `.sha256` 指纹一致时跳过下载。
+///
+/// 返回 `Ok(true)` 表示执行了下载并写入新文件；`Ok(false)` 表示指纹一致无需更新。
+pub fn download_url_if_changed(
+    official_url: &str,
+    dest: &Path,
+    explicit: Option<&str>,
+    mirror: Option<&str>,
+    force: bool,
+) -> Result<bool, String> {
     let mirror_arg = mirror
         .map(str::to_string)
         .or_else(|| std::env::var("PLIERS_MIRROR").ok());
     let mirror = parse_mirror(mirror_arg.as_deref())?;
-    let urls = if let Some(url) = explicit {
-        vec![url.to_string()]
-    } else {
-        match &mirror {
-            Mirror::Official => vec![official_url.to_string()],
-            Mirror::Prefix(prefix) => {
-                vec![format!("{prefix}{official_url}"), official_url.to_string()]
-            }
-            Mirror::Auto => {
-                let mut list = vec![official_url.to_string()];
-                list.extend(
-                    MIRRORS
-                        .iter()
-                        .map(|(_, prefix)| format!("{prefix}{official_url}")),
-                );
-                list
-            }
-        }
-    };
+    let urls = urls_for(official_url, explicit, &mirror);
     let sha = remote_sha_any(&urls);
+    if !force
+        && dest.is_file()
+        && let Some(remote) = sha.as_deref()
+        && is_current(dest, remote)
+    {
+        return Ok(false);
+    }
     let mut last_error = String::new();
     for url in &urls {
         match pliers_engine::fetch::install_checked(url, dest, sha.as_deref()) {
@@ -247,7 +190,7 @@ pub fn download_url(
                 if let Some(sha) = &sha {
                     write_marker(dest, sha);
                 }
-                return Ok(());
+                return Ok(true);
             }
             Err(e) => {
                 last_error = e;
@@ -255,61 +198,6 @@ pub fn download_url(
         }
     }
     Err(last_error)
-}
-
-/// `pliers update [pinyin|english|all] [--force] [--mirror ...]`
-pub fn update(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    const SPECS: &[FlagSpec] = &[
-        FlagSpec::switch("force", Some('f')),
-        FlagSpec::value("mirror", Some('m')),
-    ];
-    let parsed = Parsed::parse(args, SPECS, "update")?;
-    if parsed.help {
-        print!("{}", help::subcommand("update"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(1, "update")?;
-
-    let force = parsed.has("force");
-    let mirror_arg = parsed
-        .value("mirror")
-        .map(str::to_string)
-        .or_else(|| std::env::var("PLIERS_MIRROR").ok());
-    let mirror = parse_mirror(mirror_arg.as_deref())?;
-    let assets = targets(parsed.kind())?;
-    let config = Config::load()?;
-    println!("看看 Release 上是什么版本…");
-    let mut changed = 0;
-    for asset in assets {
-        let dest = (asset.dest)(&config);
-        let explicit = env_url(asset);
-        let urls = candidate_urls(asset, explicit.as_deref(), &mirror);
-        let remote = match remote_sha_any(&urls) {
-            Some(sha) => sha,
-            None => {
-                println!(
-                    "  {}：拿不到 Release 上的指纹（离线？），直接下载试试",
-                    asset.label
-                );
-                fetch_one(asset, explicit.as_deref(), &mirror, &config, true)?;
-                changed += 1;
-                continue;
-            }
-        };
-        if !force && is_current(&dest, &remote) {
-            println!("  {}：已经是最新的（{}）", asset.label, short(&remote));
-            continue;
-        }
-        fetch_one(asset, explicit.as_deref(), &mirror, &config, true)?;
-        changed += 1;
-    }
-    println!();
-    if changed == 0 {
-        println!("都是最新的，没动它们");
-    } else {
-        println!("更新了 {changed} 个 —— 起着的实例 `pliers reload` 就会用上");
-    }
-    Ok(())
 }
 
 fn env_url(asset: &Asset) -> Option<String> {
@@ -330,7 +218,7 @@ fn fetch_one(
     let dest = (asset.dest)(config);
     if dest.exists() && !force {
         println!("{}：{}（已有，没动它）", asset.label, dest.display());
-        println!("  想覆盖加 --force，或者用 pliers update");
+        println!("  想更新请用：pliers dict update");
         return Ok(());
     }
     let urls = candidate_urls(asset, explicit, mirror);
@@ -371,14 +259,11 @@ fn fetch_one(
     Err(format!(
         "{last_error}\n\n\
          所有下载源都试过了（{} 个）。可以：\n\
-         \x20 换个镜像：pliers fetch {} --mirror ghproxy\n\
-         \x20 或者用自己的地址：pliers fetch {} --url <地址>\n\
-         \x20 拼音词库也可以自己构建：pliers build pinyin（要 pliers-dict）\n\
+         \x20 换个镜像：pliers dict install --mirror ghproxy\n\
+         \x20 拼音词库也可以自己构建：pliers dict build pinyin（要 pliers-dict）\n\
          \x20 英文词表没装的话输入法会用二进制里那份兜底\n\
          手动下载后放到：{}",
         urls.len(),
-        asset.name,
-        asset.name,
         dest.display()
     )
     .into())
@@ -422,7 +307,7 @@ fn describe(path: &Path) -> String {
     ui::size(path).unwrap_or_else(|| "？".to_string())
 }
 
-fn short(sha: &str) -> String {
+pub fn short(sha: &str) -> String {
     sha.chars().take(12).collect()
 }
 
@@ -451,30 +336,6 @@ mod tests {
         assert!(is_current(&dest, "abc"));
         assert!(!is_current(&dest, "def"), "指纹不一样就是要更新");
         let _ = std::fs::remove_file(marker_path(&dest));
-    }
-
-    #[test]
-    fn 字典的几种各对应哪个资产() {
-        assert_eq!(ASSETS.len(), 2);
-        assert_eq!(ASSETS[0].name, "pinyin");
-        assert_eq!(ASSETS[1].name, "english");
-        assert_eq!(targets("pinyin").unwrap().len(), 1);
-        assert_eq!(targets("english").unwrap().len(), 1);
-        for what in ["", "all"] {
-            assert_eq!(targets(what).unwrap().len(), 2, "{what:?}");
-        }
-        let message = targets("dict").unwrap_err();
-        assert!(message.contains("pliers fetch all"), "{message}");
-        let message = targets("wubi").unwrap_err();
-        assert!(message.contains("pliers build wubi"), "{message}");
-        assert!(message.contains("wubi.db"), "{message}");
-        let message = targets("pinying").unwrap_err();
-        assert!(message.contains("pinyin"), "{message}");
-        assert!(message.contains("english"), "{message}");
-        for asset in ASSETS {
-            assert!(asset.url.starts_with("https://"), "{}", asset.url);
-            assert!(asset.url.ends_with(".zst"), "{}", asset.url);
-        }
     }
 
     #[test]

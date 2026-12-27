@@ -10,7 +10,7 @@ use pliers_engine::Config;
 use pliers_engine::dict::{ClearScope, clear_user_data_at, prune_user_data_at, user_stats_at};
 
 use crate::args::{FlagSpec, Parsed};
-use crate::{client, help, ui, wizard};
+use crate::{client, help, pick, ui, wizard};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -103,48 +103,156 @@ fn stats(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// 终端直接运行 `pliers user`：先显示统计，再给出可选操作菜单
+/// 终端直接运行 `pliers user`：全屏原地刷新，保留标题与实时统计，ESC 返回/退出
 fn interactive() -> Result<()> {
+    let _raw = pick::RawMode::enable()?;
     let mut focus = 0usize;
+    let mut feedback: Option<String> = None;
+
+    print!("\x1b[2J\x1b[H");
+    let _ = io::stdout().flush();
+
     loop {
-        stats(&[])?;
-        println!();
-        let options = [
-            ("裁剪陈旧记录", "淘汰 90 天以上一次性记录并按上限裁剪"),
-            ("清空相邻搭配", "user_bigram：保留常用词频，只忘掉词语搭配"),
-            ("清空个人词频", "user_word：候选排序恢复为词库默认"),
-            ("清空自造词句", "user_phrase：删除自己输入被记住的词"),
-            ("清空屏蔽名单", "user_hidden：恢复被屏蔽隐藏的候选"),
-            ("全部清空", "删除全部学习记录并 VACUUM 擦除"),
-            ("退出", ""),
+        let config = Config::load()?;
+        let path = config.user_path();
+        let st = user_stats_at(&path)?;
+        let mode_str = file_mode_octal(&path);
+
+        let draw_header = |feedback: Option<&str>| {
+            let mut buf = String::from("\x1b[?2026h\x1b[H");
+            buf.push_str(&format!(
+                "{}  {}\x1b[K\r\n",
+                ui::heading("用户学习数据管理（user.db）"),
+                ui::dim(path.display().to_string())
+            ));
+            let file_desc = if path.exists() {
+                format!("{} · 权限 {mode_str}", ui::human_size(st.file_bytes))
+            } else {
+                "尚未创建".to_string()
+            };
+            let learn_desc = if config.engine.learn {
+                "学习开启（无痕/密码框自动暂停）"
+            } else {
+                "隐私模式（已暂停写入）"
+            };
+            buf.push_str(&format!(
+                "  {}  |  {}\x1b[K\r\n",
+                ui::dim(file_desc),
+                ui::dim(learn_desc)
+            ));
+            buf.push_str(&format!(
+                "  词频 {} · 搭配 {} · 自造词句 {} · 屏蔽 {}\x1b[K\r\n",
+                ui::bold(st.words),
+                ui::bold(st.bigrams),
+                ui::bold(st.phrases),
+                ui::bold(st.hidden),
+            ));
+            if let Some(note) = feedback {
+                buf.push_str(&format!("  {note}\x1b[K\r\n"));
+            }
+            buf.push_str("\x1b[2K\r\n");
+            let _ = io::stdout().write_all(buf.as_bytes());
+        };
+
+        draw_header(feedback.as_deref());
+
+        let actions = [
+            (
+                "裁剪陈旧记录",
+                "淘汰 90 天以上一次性记录并按上限裁剪，同时 VACUUM 擦除",
+            ),
+            (
+                "清空相邻搭配",
+                "清理 user_bigram：保留常用词频，只忘掉词语前后搭配",
+            ),
+            (
+                "清空个人词频",
+                "清理 user_word：选词排序恢复为词库默认权重",
+            ),
+            (
+                "清空自造词句",
+                "清理 user_phrase：删除自己输入被记住的新词与短句",
+            ),
+            (
+                "清空屏蔽名单",
+                "清理 user_hidden：恢复此前被屏蔽隐藏的候选",
+            ),
+            (
+                "全部清空",
+                "删除 user.db 中全部个人学习记录并 VACUUM 擦除磁盘页",
+            ),
         ];
-        let Some(choice) =
-            wizard::choose("选择操作（↑↓ 选择，Enter 执行，q 退出）", &options, focus)?
-        else {
-            return Ok(());
+        let items: Vec<pick::Item> = actions
+            .iter()
+            .map(|(label, desc)| pick::Item::new(*label).detail("", *desc))
+            .collect();
+        let mut picker = pick::Picker::new("选择操作", items).keep_on_exit(true);
+        picker.focus(focus.min(actions.len() - 1));
+        let choice = match picker.run_ex()? {
+            pick::PickEvent::Chosen(i) | pick::PickEvent::Hotkey(i) => i,
+            pick::PickEvent::Cancel => break,
         };
         focus = choice;
-        let scope = match choice {
-            0 => {
-                prune(&[])?;
-                println!();
-                continue;
+
+        if choice == 0 {
+            if !path.exists() {
+                feedback = Some(format!("{} 尚无用户数据文件", ui::dim("·")));
+            } else {
+                let removed = prune_user_data_at(&path)?;
+                reload_running_if_any();
+                feedback = Some(format!(
+                    "{} 已淘汰 {removed} 条陈旧/超限记录，并完成 VACUUM 擦除",
+                    ui::good("✓")
+                ));
             }
-            1 => "bigrams",
-            2 => "words",
-            3 => "phrases",
-            4 => "hidden",
-            5 => "all",
-            _ => return Ok(()),
-        };
-        let label = scope_label(parse_scope(scope)?);
-        if wizard::confirm(&format!("确认清空「{label}」？此操作不可恢复"), false)? {
-            clear(&[scope.to_string(), "--yes".to_string()])?;
-        } else {
-            println!("已取消。");
+            continue;
         }
-        println!();
+
+        let scope = match choice {
+            1 => ClearScope::Bigrams,
+            2 => ClearScope::Words,
+            3 => ClearScope::Phrases,
+            4 => ClearScope::Hidden,
+            _ => ClearScope::All,
+        };
+        let label = scope_label(scope);
+        let detail = actions[choice].1;
+
+        // 确认子页面：保留顶部标题栏，写清清理范围与后果，ESC 返回
+        draw_header(None);
+        print!(
+            "\x1b[J  {} {}\r\n  {} {}\r\n\r\n\x1b[?2026l",
+            ui::dim("›"),
+            ui::bold(format!("确认清空「{label}」？")),
+            ui::dim("说明："),
+            ui::dim(format!("{detail}（不可恢复）")),
+        );
+        let _ = io::stdout().flush();
+
+        let confirm_items = vec![
+            pick::Item::new("确认清空").detail("", format!("立即清理「{label}」并 VACUUM 擦除")),
+            pick::Item::new("取消返回").detail("", "不做任何修改，返回上一级"),
+        ];
+        let mut confirm_picker = pick::Picker::new("是否继续？", confirm_items);
+        confirm_picker.focus(1);
+        if confirm_picker.run()? == Some(0) {
+            if !path.exists() {
+                feedback = Some(format!("{} 尚无用户数据文件", ui::dim("·")));
+            } else {
+                let removed = clear_user_data_at(&path, scope)?;
+                reload_running_if_any();
+                feedback = Some(format!(
+                    "{} 已清理「{label}」共 {removed} 条记录，并完成 VACUUM 擦除",
+                    ui::good("✓")
+                ));
+            }
+        } else {
+            feedback = Some(format!("{} 已取消清理「{label}」", ui::dim("·")));
+        }
     }
+    print!("\x1b[?2026l\x1b[?25h");
+    println!("好，就这样。");
+    Ok(())
 }
 
 fn prune(args: &[String]) -> Result<()> {

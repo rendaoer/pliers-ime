@@ -57,7 +57,7 @@ pliers completions nu   > ~/.config/nushell/pliers-completions.nu
 
 ```bash
 cargo build --release
-./target/release/pliers --init
+./target/release/pliers init -y
 ./target/release/pliers
 ```
 
@@ -66,21 +66,17 @@ cargo build --release
 
 ## 词库
 
-`--init` 会装拼音词库和英文词表；也可以只装词库：
+`pliers init` 会装拼音词库和英文词表；平时管理/更新词库统一用 `pliers dict`：
 
 ```bash
-pliers fetch all         # 拼音 + 英文
-pliers fetch pinyin      # 只装拼音
-pliers update            # 哪个旧就更新哪个（已经一样就跳过）
+pliers dict              # 交互式词包管理（空格启停，i 下载，u 更新，d 删除，大写=全部）
+pliers dict install all  # 非交互安装全部默认词包
+pliers dict update       # 按 .sha256 增量更新已安装词包（已是最新自动跳过）
 ```
 
-词库默认用[白霜拼音 rime-frost](https://github.com/gaboolic/rime-frost)（约 100 万条，
-自带字频词频；装好后约 86 MB，Release 上的压缩资产 27 MB）。不想下载现成的、想自己从
-语料构建：`cargo install pliers-dict` 之后 `pliers build pinyin`；换源或离线装：
-`PLIERS_PINYIN_URL=... pliers fetch pinyin --url file:///...`；直连 GitHub 太慢就加镜像：
-`pliers fetch pinyin --mirror ghproxy`（自动在官方地址和内置镜像之间重试，断点续传，
-下完用 Release 上的 `.sha256` 校验）。词库资产按 GPL-3.0 分发（语料是 GPL-3.0 的），
-代码本身不受影响。
+不想下载现成的、想自己从语料构建：`cargo install pliers-dict` 之后 `pliers dict build pinyin`；
+直连 GitHub 太慢可加镜像：`pliers dict install cn-wanxiang --mirror ghproxy`（自动在官方地址和内置镜像之间重试，
+断点续传，下完用 Release 上的 `.sha256` 校验）。词库资产按各自上游许可分发，代码本身不受影响。
 
 ## 跑起来与排错
 
@@ -90,7 +86,7 @@ Firefox / GTK / Qt 应用都行，alacritty 0.17（基于 winit）实测也可�
 
 **装好了却打不出字？** 先跑 `pliers doctor`。两种最常见的情况它都会直接指出来：
 
-* **没有词库** —— `pliers --init` 没跑成功（下载断了）。重跑同一条命令会接着下；
+* **没有词库** —— `pliers init` 没跑成功（下载断了）。重跑 `pliers dict` 或 `pliers init` 会接着下；
 * **候选框弹出来但里面没字** —— 系统里没有中文字体，或者字体在 NixOS 的 `/nix/store`
   这种非常规目录。候选框现在会读 fontconfig 的配置去找字体，找不到时用
   `PLIERS_FONT=/path/to/font.ttc pliers` 手动指定。

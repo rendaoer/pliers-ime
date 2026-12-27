@@ -41,7 +41,7 @@ PLIERS_DEBUG=1 cargo run
 # pliers:   → 预编辑 "a"
 ```
 
-改配置不用重启：另开一个终端 `pliers status` 看现状、`pliers set scheme.kind double-pinyin`
+改配置不用重启：另开一个终端 `pliers status` 看现状、`pliers config set scheme.kind double-pinyin --temp`
 直接切方案 —— 见[配置](config.md#跑着的时候改配置不用重启)。
 
 注意**同一个 seat 上只能有一个输入法**：起第二个实例时，合成器会给旧的那个发

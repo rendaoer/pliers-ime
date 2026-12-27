@@ -1,13 +1,12 @@
-//! `pliers config` 与 `pliers set`：配置查询、修改、编辑与交互式设置面板。
+//! `pliers config`：配置查询、修改、编辑与交互式设置面板。
 //!
-//! * `pliers config`         —— 交互式修改配置文件（非终端打印帮助）
-//! * `pliers config get [k]` —— 读取配置项当前值（支持 `--json`）
-//! * `pliers config list`    —— 列出全部 20 项配置与当前值（支持 `--json`）
-//! * `pliers config set`     —— 写入配置文件并热重载（缺值弹选择器，`-t` 仅改内存）
-//! * `pliers config show`    —— 打印 `config.toml` 原文
-//! * `pliers config edit`    —— 用 `$VISUAL`/`$EDITOR` 编辑，保存退出后自动 `reload`
-//! * `pliers config init`    —— 写入带注释的默认配置模板
-//! * `pliers set`            —— 快捷修改运行中实例的内存配置（`-s`/`--save` 同步落盘）
+//! * `pliers config`              —— 交互式修改配置（只读配置下自动改为修改运行中实例内存；非终端列出全部配置）
+//! * `pliers config get [k]`      —— 读取配置项当前值（支持 `--json`）
+//! * `pliers config list`         —— 列出全部配置项与当前值（支持 `--json`）
+//! * `pliers config set [k] [v]`  —— 写入配置并热重载（缺值弹选择器，`-t/--temp` 仅改运行中实例内存）
+//! * `pliers config show`         —— 打印 `config.toml` 原文
+//! * `pliers config edit`         —— 用 `$VISUAL`/`$EDITOR` 编辑，保存退出后自动 `reload`
+//! * `pliers config init`         —— 写入带注释的默认配置模板
 
 use std::io::{IsTerminal, Write};
 
@@ -48,8 +47,7 @@ pub fn config_command(args: &[String]) -> Result<()> {
         if wizard::interactive() {
             return interactive(Target::File);
         }
-        print!("{}", help::subcommand("config"));
-        return Ok(());
+        return config_list(&[]);
     };
     if sub == "-h" || sub == "--help" {
         print!("{}", help::subcommand("config"));
@@ -77,36 +75,6 @@ pub fn config_command(args: &[String]) -> Result<()> {
             )
             .into())
         }
-    }
-}
-
-/// `pliers set [项] [值] [--save]`
-pub fn set_command(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::switch("save", Some('s'))];
-    let parsed = Parsed::parse(args, SPECS, "set")?;
-    if parsed.help {
-        print!("{}", help::subcommand("set"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(2, "set")?;
-
-    let target = if parsed.has("save") {
-        Target::File
-    } else {
-        Target::Runtime
-    };
-
-    match (parsed.at(0), parsed.at(1)) {
-        (None, _) => interactive(target),
-        (Some(key), None) => set_single_interactive(target, key),
-        (Some(key), Some(value)) => match target {
-            Target::File => write_config_setting(key, value),
-            Target::Runtime => {
-                let request = format!("set {key} {value}");
-                let hint = format!("想改配置文件（不需要实例在跑）：pliers config {request}");
-                client::remote(&request, &hint)
-            }
-        },
     }
 }
 
@@ -273,7 +241,7 @@ fn config_edit(args: &[String]) -> Result<()> {
     if pliers_engine::config::config_is_read_only(&path) {
         return Err(format!(
             "{} 是只读文件（可能是 Nix/Hjem 声明式生成的符号链接），无法直接编辑。\n\
-             临时调试请用：`pliers set <项> <值>`",
+             临时调试请用：`pliers config` 或 `pliers config set <项> <值> --temp`",
             path.display()
         )
         .into());
@@ -338,7 +306,7 @@ pub fn config_init(args: &[String]) -> Result<()> {
     write_template(parsed.has("force"))
 }
 
-/// 写一份带注释的配置模板（`pliers config init` / `pliers init` / `pliers --init-config` 共用）
+/// 写一份带注释的配置模板（`pliers config init` / `pliers init` 共用）
 pub fn write_template(force: bool) -> Result<()> {
     let path = pliers_engine::config::config_path();
     if path.exists() && !force {
@@ -404,11 +372,11 @@ fn set_single_interactive(target: Target, key: &str) -> Result<()> {
     };
     if !wizard::interactive() {
         return Err(format!(
-            "缺少配置值：用法 `pliers {} {key} <值>`（可选：{}）",
-            if target == Target::File {
-                "config set"
+            "缺少配置值：用法 `pliers config set {key} <值>{}`（可选：{}）",
+            if target == Target::Runtime {
+                " --temp"
             } else {
-                "set"
+                ""
             },
             spec.options_hint()
         )
@@ -436,6 +404,8 @@ fn set_single_interactive(target: Target, key: &str) -> Result<()> {
 
 /// 弹出单项值的选择器或行输入框
 fn prompt_value(spec: &SettingSpec, current: &str) -> Result<Option<String>> {
+    println!("  {} {}", ui::dim("作用："), ui::dim(spec.desc));
+    println!();
     let _raw = RawMode::enable()?;
     prompt_value_in_raw(spec, current)
 }
@@ -446,7 +416,12 @@ fn prompt_value_in_raw(spec: &SettingSpec, current: &str) -> Result<Option<Strin
         ValueKind::Choice(allowed) => {
             let items = allowed
                 .iter()
-                .map(|value| pick::Item::new(*value).marked(*value == current))
+                .map(|value| {
+                    pick::Item::new(spec.choice_label(value))
+                        .detail("", spec.choice_desc(value))
+                        .search_hint(*value)
+                        .marked(*value == current)
+                })
                 .collect();
             let mut values = Picker::new(
                 format!("{}（{}）改成？（现在 {shown}）", spec.label, spec.key),
@@ -470,18 +445,18 @@ pub fn menu_entries(fields: &Fields) -> Vec<pick::Item> {
         .iter()
         .map(|spec| {
             pick::Item::new(spec.label)
-                .detail(
-                    spec.display_value(fields.get(spec.status_field)),
-                    spec.options_hint(),
-                )
+                .detail(spec.display_value(fields.get(spec.status_field)), spec.desc)
                 .search_hint(spec.key)
         })
         .collect();
-    items.extend(
-        ACTIONS
-            .iter()
-            .map(|(cmd, label)| pick::Item::new(*label).search_hint(*cmd)),
-    );
+    items.extend(ACTIONS.iter().map(|(cmd, label)| {
+        let note = match *cmd {
+            "reload" => "通知运行中的输入法重新读取配置文件",
+            "status" => "查看当前生效的完整运行参数",
+            _ => "",
+        };
+        pick::Item::new(*label).detail("", note).search_hint(*cmd)
+    }));
     items
 }
 
@@ -501,7 +476,7 @@ fn load_fields(target: Target) -> Result<Fields> {
             Ok(Reply::Failed(message)) => Err(format!("没拿到现状：{message}").into()),
             Err(error) => Err(client::offline_hint(
                 &error,
-                "`pliers set` 改的是正在跑的实例；改配置文件用 `pliers config set`",
+                "`--temp` 改的是正在跑的实例；改配置文件请去掉 `--temp`",
             )
             .into()),
         },
@@ -614,9 +589,16 @@ fn fancy(target: Target) -> Result<()> {
                 };
                 continue;
             }
-            // 进入子页面：保留标题，清掉旧菜单再弹出取值选择
+            // 进入子页面：保留标题，显示该项键名与作用说明，再弹出取值选择
             fancy_header(target, &fields);
-            print!("\x1b[J  {} {}\r\n\r\n\x1b[?2026l", ui::dim("›"), ui::bold(spec.label));
+            print!(
+                "\x1b[J  {} {}  {}\r\n  {} {}\r\n\r\n\x1b[?2026l",
+                ui::dim("›"),
+                ui::bold(spec.label),
+                ui::dim(spec.key),
+                ui::dim("作用："),
+                ui::dim(spec.desc),
+            );
             let _ = std::io::stdout().flush();
             let Some(value) = prompt_value_in_raw(spec, &current)? else {
                 continue;
@@ -891,6 +873,6 @@ mod tests {
             .find(|item| item.label == "整句候选")
             .expect("菜单里该有整句候选");
         assert_eq!(sentence.now, "开");
-        assert_eq!(sentence.options, "true / false");
+        assert_eq!(sentence.options, "整句拼词候选");
     }
 }

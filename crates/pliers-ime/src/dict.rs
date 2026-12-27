@@ -112,18 +112,18 @@ pub fn init_with(
     Ok(())
 }
 
-/// `pliers build <pinyin|wubi|english> [文件] [选项]`
+/// `pliers dict build <pinyin|wubi|english> [文件] [选项]`
 pub fn build_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     const SPECS: &[FlagSpec] = &[
         FlagSpec::switch("refresh", Some('r')),
         FlagSpec::value("scheme", Some('s')),
     ];
-    let parsed = Parsed::parse(args, SPECS, "build")?;
+    let parsed = Parsed::parse(args, SPECS, "dict build")?;
     if parsed.help {
-        print!("{}", help::subcommand("build"));
+        print!("{}", help::subcommand("dict"));
         return Ok(());
     }
-    parsed.ensure_max_positional(2, "build")?;
+    parsed.ensure_max_positional(2, "dict build")?;
 
     let mut kind = parsed.kind().to_string();
     let mut file = parsed.at(1).map(str::to_string);
@@ -152,15 +152,15 @@ pub fn build_command(args: &[String]) -> Result<(), Box<dyn std::error::Error>> 
         "wubi" => build_wubi(file.as_deref(), parsed.value("scheme")),
         "english" => english::build(file.as_deref()),
         "" => Err("要构建哪一种？\n\
-                   \x20     pliers build pinyin           拼音词库（下 rime-frost 语料，要 pliers-dict）\n\
-                   \x20     pliers build wubi <码表.txt>  码表库（五笔/郑码/仓颉，要 pliers-dict）\n\
-                   \x20     pliers build english [词表]   英文词表（不给词表就用二进制里那份兜底）"
+                   \x20     pliers dict build pinyin           拼音词库（下 rime-frost 语料，要 pliers-dict）\n\
+                   \x20     pliers dict build wubi <码表.txt>  码表库（五笔/郑码/仓颉，要 pliers-dict）\n\
+                   \x20     pliers dict build english [词表]   英文词表（不给词表就用二进制里那份兜底）"
             .into()),
-        other => Err(status::unknown_kind("build", other)),
+        other => Err(status::unknown_kind("dict build", other)),
     }
 }
 
-/// 下载语料 + 调 `pliers-dict` 构建一份词库（`pliers build pinyin [--refresh]`）
+/// 下载语料 + 调 `pliers-dict` 构建一份词库（`pliers dict build pinyin [--refresh]`）
 pub fn build(refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
     let dest = path();
     let corpus = corpus_dir();
@@ -213,13 +213,13 @@ pub fn build(refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// `pliers build wubi <码表.txt>`：用自己的码表构建**码表库**（`wubi.db`）
+/// `pliers dict build wubi <码表.txt>`：用自己的码表构建**码表库**（`wubi.db`）
 pub fn build_wubi(
     table: Option<&str>,
     scheme: Option<&str>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let Some(table) = table else {
-        return Err("要给码表文件：pliers build wubi <码表.txt>\n\
+        return Err("要给码表文件：pliers dict build wubi <码表.txt>\n\
                     \x20     码表每行是 `词<TAB>码[<TAB>权重]`，比如：\n\
                     \x20       你\tnin\n\
                     \x20       好\tvbg\t200\n\
@@ -268,7 +268,7 @@ pub fn report() -> Result<(), Box<dyn std::error::Error>> {
     if !dest.exists() {
         println!(
             "{}",
-            ui::note("还没有 —— pliers init 装一份，或 pliers build pinyin 自己构建")
+            ui::note("还没有 —— pliers dict 装词包，或 pliers dict build pinyin 自己构建")
         );
         return Ok(());
     }
@@ -315,7 +315,7 @@ pub fn wubi_report() -> Result<(), Box<dyn std::error::Error>> {
             "{}",
             ui::note("还没有 —— 用自己的码表构建一份（每行 `词<TAB>码[<TAB>权重]`）：")
         );
-        println!("{}", ui::note("pliers build wubi <码表.txt>"));
+        println!("{}", ui::note("pliers dict build wubi <码表.txt>"));
         if let Some(rows) = legacy_wubi_rows() {
             println!(
                 "{}",

@@ -275,11 +275,11 @@ pliers scheme use my-shorthand
 
 #### 方式 2：大型码表（如完整五笔 86 / 98 / 郑码 / 仓颉，数万至数十万条）—— 导入成 `.db`
 
-大型码表建议先用 `pliers build wubi` 导成 SQLite 索引库（查询更快、占内存更少）：
+大型码表建议先用 `pliers dict build wubi` 导成 SQLite 索引库（查询更快、占内存更少）：
 
 ```bash
 # 导入成 ~/.local/share/pliers/wubi.db（scheme 名填 cangjie）
-pliers build wubi 我的仓颉码表.txt --scheme cangjie
+pliers dict build wubi 我的仓颉码表.txt --scheme cangjie
 ```
 
 然后写 `~/.config/pliers/schemes/cangjie.toml`：

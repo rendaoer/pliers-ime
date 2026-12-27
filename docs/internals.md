@@ -32,7 +32,7 @@ pliers-engine  ←──┬──  pliers-popup  ──┐
 | `dict.rs` | SQLite 词库：建表、查词、记用户词频 |
 | `english.rs` | 英文候选：编译进二进制的词表 + 前缀补全 |
 | `config.rs` | 读 TOML 配置 |
-| `fetch.rs` | 下载 + 解压（`pliers --init` / `pliers build pinyin` 装词库用） |
+| `fetch.rs` | 下载 + 解压（`pliers init` / `pliers dict` 装词库用） |
 
 这么切的好处：**输入方案、词库、候选框长相都能脱离合成器跑测试**（272 个单测），
 协议层里剩下的全是"Wayland 要求这么做"的东西。想改哪块就只动哪块：
@@ -146,7 +146,7 @@ SELECT text FROM word WHERE code LIKE 'ni%' ORDER BY weight DESC LIMIT 9
 
 ### 每个库一个文件，用户数据再单独一个 + `ATTACH`
 
-拼音词库（86 MB、别人整理的数据、`pliers fetch pinyin --force` / `pliers build pinyin` 会整个换掉）、
+拼音词库（分类词包或 `pliers dict build pinyin` 构建的整库）、
 码表库（`wubi.db`，你自己那份码表导出来的）和用户数据（几十 KB、你自己选过的词和拼过的句子）
 **生命周期完全不一样**，所以各占一个文件。以前全混在一个文件里：换一次拼音词库，
 用户习惯和五笔条目一起没 —— 导入工具是先把输出文件删了重建的。
@@ -177,7 +177,7 @@ Rust 里重排 —— 那样"权重最高的前 N 个"就得先按语料权重�
 
 英文补全（`hel` → help/hello/hell）用的是自己一个 SQLite 库
 （`~/.local/share/pliers/english.db`，一张 `english(word, weight)` 表；跟词库一起挂在 Release 上，
-但可以 `pliers fetch english` 单独更新）。**关键是它只在启动时被读一次**：
+但可以 `pliers dict update en-common` 单独更新）。**关键是它只在启动时被读一次**：
 一次性把两万五千行读进内存，之后每次按键都在这份内存词表上扫（实测 57 µs）。
 二进制里还嵌着同一份文本（`include_str!`）**只当兜底**：库没装或读不了时用它，
 保证"装完就能用、离线也能用"。

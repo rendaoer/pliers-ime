@@ -1,6 +1,6 @@
 //! 遥控正在运行的输入法实例：Unix socket 通信、状态字段解析与展示。
 //!
-//! 涵盖 `mode` / `toggle` / `reload` 以及其他子命令复用到的 `ask()` / `Fields`。
+//! 涵盖 `mode`（含 `toggle`） / `reload` 以及其他子命令复用到的 `ask()` / `Fields`。
 
 use pliers_engine::{Config, Mode};
 
@@ -85,7 +85,7 @@ pub fn remote(command: &str, hint: &str) -> Result<()> {
     }
 }
 
-/// `pliers mode [chinese|english] [--quiet]`
+/// `pliers mode [chinese|english|toggle] [--quiet]`
 pub fn mode_command(args: &[String]) -> Result<()> {
     const SPECS: &[FlagSpec] = &[FlagSpec::switch("quiet", Some('q'))];
     let parsed = Parsed::parse(args, SPECS, "mode")?;
@@ -95,7 +95,13 @@ pub fn mode_command(args: &[String]) -> Result<()> {
     }
     parsed.ensure_max_positional(1, "mode")?;
     if let Some(target) = parsed.at(0) {
-        let req = if parsed.has("quiet") {
+        let req = if target == "toggle" {
+            if parsed.has("quiet") {
+                "toggle quiet".to_string()
+            } else {
+                "toggle".to_string()
+            }
+        } else if parsed.has("quiet") {
             format!("mode {target} quiet")
         } else {
             format!("mode {target}")
@@ -119,27 +125,6 @@ pub fn mode_command(args: &[String]) -> Result<()> {
         }
         Err(e) => Err(offline_hint(&e, "没在跑就没有模式可报 —— 先启动 pliers").into()),
     }
-}
-
-/// `pliers toggle [--quiet]`
-pub fn toggle_command(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::switch("quiet", Some('q'))];
-    let parsed = Parsed::parse(args, SPECS, "toggle")?;
-    if parsed.help {
-        print!("{}", help::subcommand("toggle"));
-        return Ok(());
-    }
-    parsed.ensure_max_positional(0, "toggle")?;
-    let req = if parsed.has("quiet") {
-        "toggle quiet"
-    } else {
-        "toggle"
-    };
-    remote(
-        req,
-        "没在跑就不用切 —— 启动时按 engine.start_mode 决定\
-         （pliers config set engine.start_mode chinese）",
-    )
 }
 
 /// `pliers reload`

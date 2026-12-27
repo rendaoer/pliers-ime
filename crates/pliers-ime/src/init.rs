@@ -1,4 +1,4 @@
-//! 统一的 `pliers init` 命令：取代此前割裂的 `init` / `--init` / `--init-config`。
+//! `pliers init`：初始化配置与词库。
 //!
 //! * 终端下无参运行 `pliers init` → 交互式向导（方案 → 键位 → 主题 → 候选数 → 切换键 → 词库）
 //! * 加 `-y` / `--yes` 或在非终端环境下 → 直接写默认配置并下载词库（支持 `--force`/`--build`/`--url`/`--mirror`）
@@ -41,21 +41,6 @@ pub fn command(args: &[String]) -> Result<()> {
         return run_wizard();
     }
 
-    dict::init_with(
-        parsed.has("force"),
-        parsed.has("build"),
-        parsed.value("url"),
-        parsed.value("mirror"),
-    )
-}
-
-/// 兼容老写法 `pliers --init [选项]`（始终非交互）
-pub fn legacy_init(args: &[String]) -> Result<()> {
-    let parsed = Parsed::parse(args, SPECS, "init")?;
-    if parsed.help {
-        print!("{}", help::subcommand("init"));
-        return Ok(());
-    }
     dict::init_with(
         parsed.has("force"),
         parsed.has("build"),
@@ -144,7 +129,7 @@ fn run_wizard() -> Result<()> {
     if scheme == "wubi" {
         println!(
             "\n五笔库没有现成的下载：{}",
-            ui::command("pliers build wubi <码表.txt>")
+            ui::command("pliers dict build wubi <码表.txt>")
         );
     } else {
         // 第一步：单选中文主词库（默认“大而全”万象，轻量用户可切换雾凇/白霜，避免误混多个主词库）
@@ -268,9 +253,8 @@ fn run_wizard() -> Result<()> {
         }
         if enabled_cn.is_empty() && !cfg.dict_path().is_file() {
             println!(
-                "\n未安装中文词包，之后随时可用：{} 或 {}",
-                ui::command("pliers dict"),
-                ui::command("pliers fetch pinyin")
+                "\n未安装中文词包，之后随时可用：{}",
+                ui::command("pliers dict")
             );
         }
     }

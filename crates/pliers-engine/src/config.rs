@@ -850,7 +850,7 @@ impl Config {
                 SchemeConfig::Wubi { .. } => format!(
                     "码表库不存在：{}\n\
                      装一份（用你自己的码表，每行 `词<TAB>码[<TAB>权重]`）：\n\
-                     \x20 pliers build wubi <码表.txt>\n\
+                     \x20 pliers dict build wubi <码表.txt>\n\
                      （拼音词库是另一个文件：{}，两者互不影响）",
                     path.display(),
                     self.dict_path().display()
@@ -859,8 +859,8 @@ impl Config {
                     "词库不存在：{}\n\
                      装一份（交互式选择分类词包并下载）：\n\
                      \x20 pliers init\n\
-                     也可以单独安装词包：pliers dict install cn-base cn-ext\n\
-                     或本地构建整库：pliers build pinyin\n\
+                     也可以单独安装词包：pliers dict\n\
+                     或本地构建整库：pliers dict build pinyin\n\
                      （五笔这类码表用的是另一个文件：{}）",
                     path.display(),
                     self.wubi_path().display()

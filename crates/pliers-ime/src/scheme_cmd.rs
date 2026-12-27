@@ -1,5 +1,7 @@
 //! `pliers scheme`：输入法方案管理（列出 / 一键切换 / 创建自定义方案 / 编辑 / 校验）。
 
+use std::io::Write;
+
 use pliers_engine::custom_scheme;
 use pliers_engine::{Config, Engine, SchemeConfig};
 
@@ -48,8 +50,7 @@ pub fn command(args: &[String]) -> Result<()> {
         if wizard::interactive() {
             return interactive_pick();
         }
-        print!("{}", help::subcommand("scheme"));
-        return Ok(());
+        return list_cmd(&[]);
     };
     if sub == "-h" || sub == "--help" {
         print!("{}", help::subcommand("scheme"));
@@ -83,6 +84,23 @@ pub fn command(args: &[String]) -> Result<()> {
 }
 
 fn current_scheme_id(config: &Config) -> String {
+    let path = pliers_engine::config::config_path();
+    if pliers_engine::config::config_is_read_only(&path)
+        && let Ok(Reply::Done(payload)) = client::ask("status")
+    {
+        let fields = client::Fields::parse(&payload);
+        match fields.get("kind") {
+            "full-pinyin" => return "full-pinyin".to_string(),
+            "double-pinyin" if !fields.get("layout").is_empty() => {
+                return fields.get("layout").to_string();
+            }
+            "wubi" => return "wubi".to_string(),
+            "custom" if !fields.get("name").is_empty() => {
+                return fields.get("name").to_string();
+            }
+            _ => {}
+        }
+    }
     match &config.scheme {
         SchemeConfig::FullPinyin { .. } => "full-pinyin".to_string(),
         SchemeConfig::DoublePinyin { layout, .. } => layout.clone(),
@@ -91,42 +109,91 @@ fn current_scheme_id(config: &Config) -> String {
     }
 }
 
-fn interactive_pick() -> Result<()> {
-    let config = config_cmd::read_config()?;
-    let current = current_scheme_id(&config);
-    let custom = custom_scheme::list_custom_schemes();
+fn target_hint() -> &'static str {
+    if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
+        "只读配置 → 正在跑的实例（内存，重启后恢复）"
+    } else {
+        "配置文件（落盘，运行中的实例自动重读）"
+    }
+}
 
-    let mut ids: Vec<String> = Vec::new();
-    let mut items: Vec<pick::Item> = Vec::new();
-    for b in BUILTIN_SCHEMES {
-        ids.push(b.id.to_string());
-        items.push(
-            pick::Item::new(b.label)
-                .detail("内置", b.desc)
-                .search_hint(b.id)
-                .marked(b.id == current),
-        );
-    }
-    for c in &custom {
-        ids.push(c.name.clone());
-        items.push(
-            pick::Item::new(&c.label)
-                .detail(format!("自定义 · {}", c.kind), &c.description)
-                .search_hint(&c.name)
-                .marked(c.name == current),
-        );
-    }
-    let mut picker = pick::Picker::new("选择输入方案", items).searchable(true);
-    if let Some(pos) = ids.iter().position(|id| id == &current) {
-        picker.focus(pos);
-    }
+fn interactive_pick() -> Result<()> {
     let _raw = pick::RawMode::enable()?;
-    let Some(idx) = picker.run()? else {
-        println!("已取消");
-        return Ok(());
-    };
-    drop(_raw);
-    apply_scheme(&ids[idx], false)
+    let mut focus = 0usize;
+    let mut first_render = true;
+    let mut feedback: Option<String> = None;
+
+    print!("\x1b[2J\x1b[H");
+    let _ = std::io::stdout().flush();
+
+    loop {
+        let config = config_cmd::read_config().unwrap_or_default();
+        let current = current_scheme_id(&config);
+        let custom = custom_scheme::list_custom_schemes();
+
+        let mut ids: Vec<String> = Vec::new();
+        let mut items: Vec<pick::Item> = Vec::new();
+        for b in BUILTIN_SCHEMES {
+            ids.push(b.id.to_string());
+            items.push(
+                pick::Item::new(b.label)
+                    .detail("内置", b.desc)
+                    .search_hint(b.id)
+                    .marked(b.id == current),
+            );
+        }
+        for c in &custom {
+            ids.push(c.name.clone());
+            items.push(
+                pick::Item::new(&c.label)
+                    .detail(format!("自定义 · {}", c.kind), &c.description)
+                    .search_hint(&c.name)
+                    .marked(c.name == current),
+            );
+        }
+        if first_render {
+            if let Some(pos) = ids.iter().position(|id| id == &current) {
+                focus = pos;
+            }
+            first_render = false;
+        }
+
+        let mut header = String::from("\x1b[?2026h\x1b[H");
+        header.push_str(&format!(
+            "{}  {}\x1b[K\r\n",
+            ui::heading("输入方案管理"),
+            ui::dim(target_hint())
+        ));
+        header.push_str(&format!(
+            "  {} {}\x1b[K\r\n",
+            ui::dim("当前生效："),
+            ui::bold(&current)
+        ));
+        if let Some(note) = &feedback {
+            header.push_str(&format!("  {note}\x1b[K\r\n"));
+        }
+        header.push_str("\x1b[2K\r\n");
+        let mut out = std::io::stdout();
+        let _ = out.write_all(header.as_bytes());
+
+        let mut picker = pick::Picker::new("选择输入方案", items)
+            .searchable(true)
+            .with_hotkey(' ', "立即切换")
+            .keep_on_exit(true);
+        picker.focus(focus.min(ids.len().saturating_sub(1)));
+        let idx = match picker.run_ex()? {
+            pick::PickEvent::Chosen(i) | pick::PickEvent::Hotkey(i) => i,
+            pick::PickEvent::Cancel => break,
+        };
+        focus = idx;
+        feedback = Some(match apply_scheme_message(&ids[idx], false) {
+            Ok(msg) => msg,
+            Err(e) => format!("{} {e}", ui::bad("✗")),
+        });
+    }
+    print!("\x1b[?2026l\x1b[?25h");
+    println!("好，就这样。");
+    Ok(())
 }
 
 fn list_cmd(args: &[String]) -> Result<()> {
@@ -231,6 +298,12 @@ fn use_cmd(args: &[String]) -> Result<()> {
 }
 
 fn apply_scheme(name: &str, temp: bool) -> Result<()> {
+    let msg = apply_scheme_message(name, temp)?;
+    println!("{msg}");
+    Ok(())
+}
+
+fn apply_scheme_message(name: &str, temp: bool) -> Result<String> {
     // 1. 内置快捷名
     let updates: Vec<(&str, String)> = match name {
         "full-pinyin" | "pinyin" => vec![("scheme.kind", "full-pinyin".into())],
@@ -249,38 +322,55 @@ fn apply_scheme(name: &str, temp: bool) -> Result<()> {
         }
     };
 
-    if temp {
+    let path = pliers_engine::config::config_path();
+    let read_only = pliers_engine::config::config_is_read_only(&path);
+    if temp || read_only {
         for (key, val) in &updates {
             let req = format!("set {key} {val}");
-            client::remote(
-                &req,
-                "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件",
-            )?;
+            match client::ask(&req) {
+                Ok(Reply::Done(_)) => {}
+                Ok(Reply::Failed(msg)) => return Err(msg.into()),
+                Err(_) => {
+                    return Err(if read_only && !temp {
+                        format!(
+                            "{} 是只读文件，无法落盘，且没有运行中的实例可改内存",
+                            path.display()
+                        )
+                    } else {
+                        "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件".to_string()
+                    }
+                    .into());
+                }
+            }
         }
-        return Ok(());
+        return Ok(if read_only && !temp {
+            format!(
+                "{} 已切换运行中实例方案为 {}（只读配置未落盘）",
+                ui::good("✓"),
+                ui::bold(name)
+            )
+        } else {
+            format!(
+                "{} 已临时切换输入方案为 {}",
+                ui::good("✓"),
+                ui::bold(name)
+            )
+        });
     }
 
-    let path = pliers_engine::config::config_path();
-    if pliers_engine::config::config_is_read_only(&path) {
-        return Err(format!(
-            "{} 是只读文件，无法写回。临时切换请用：`pliers scheme use {name} --temp`",
-            path.display()
-        )
-        .into());
-    }
     for (key, val) in &updates {
         pliers_engine::config::write_setting(&path, key, val)?;
     }
-    println!("{} 已切换输入方案为 {}", ui::good("✓"), ui::bold(name));
-    match client::ask("reload") {
-        Ok(Reply::Done(payload)) => {
-            let fields = client::Fields::parse(&payload);
-            println!("  正在跑的实例已重载：{}", client::status_summary(&fields));
-        }
-        Ok(Reply::Failed(msg)) => println!("  （配置已写入，但实例重载报错：{msg}）"),
-        Err(_) => println!("  （当前没有运行中的实例，下次启动生效）"),
-    }
-    Ok(())
+    let suffix = match client::ask("reload") {
+        Ok(Reply::Done(_)) => "（已热重载）".to_string(),
+        Ok(Reply::Failed(msg)) => format!("（已写入，但实例重载报错：{msg}）"),
+        Err(_) => "（当前没有运行中的实例，下次启动生效）".to_string(),
+    };
+    Ok(format!(
+        "{} 已切换输入方案为 {}{suffix}",
+        ui::good("✓"),
+        ui::bold(name)
+    ))
 }
 
 fn create_cmd(args: &[String]) -> Result<()> {

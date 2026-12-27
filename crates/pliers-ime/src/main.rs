@@ -87,39 +87,19 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Some("init") => init::command(&args[1..]),
-        // 兼容老写法，不破坏已有脚本与 CI
-        Some("--init") => init::legacy_init(&args[1..]),
-        Some("--init-config") => {
-            let parsed = Parsed::parse(
-                &args[1..],
-                &[FlagSpec::switch("force", Some('f'))],
-                "config init",
-            )?;
-            if parsed.help {
-                print!("{}", help::subcommand("config"));
-                return Ok(());
-            }
-            config_cmd::write_template(parsed.has("force"))
-        }
         Some("status") => status::status_command(&args[1..]),
         Some("path") => status::path_command(&args[1..]),
         Some("doctor") => doctor::command(&args[1..]),
-        Some("fetch") => fetch::command(&args[1..]),
-        Some("update") => fetch::update(&args[1..]),
-        Some("build") => dict::build_command(&args[1..]),
         Some("config") => config_cmd::config_command(&args[1..]),
-        Some("set") => config_cmd::set_command(&args[1..]),
         Some("scheme") => scheme_cmd::command(&args[1..]),
         Some("skin") => skin_cmd::command(&args[1..]),
         Some("mode") => client::mode_command(&args[1..]),
-        Some("toggle") => client::toggle_command(&args[1..]),
         Some("reload") => client::reload_command(&args[1..]),
         Some("lookup") => lookup::command(&args[1..]),
         Some("guide") => guide::command(&args[1..]),
         Some("user") => user_cmd::command(&args[1..]),
         Some("dict") => dict_cmd::command(&args[1..]),
         Some("completions") => completions::command(&args[1..]),
-        Some("english") => Err(retired("pliers english", &args[1..])),
         Some(other) => {
             let trimmed = other.trim_start_matches('-');
             let guess = ui::suggest(trimmed, help::VERBS, 2)
@@ -179,24 +159,4 @@ fn start_ime(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     pliers_wayland::run(config, engine, options)
-}
-
-/// 老写法（名词在前）统一成动词在前，给迁移提示
-fn retired(name: &str, rest: &[String]) -> Box<dyn std::error::Error> {
-    let sub = rest.first().map(String::as_str).unwrap_or("");
-    let hint = match (name, sub) {
-        ("pliers dict", "build") => "pliers build pinyin",
-        ("pliers dict", "path") => "pliers path pinyin",
-        ("pliers dict", "") | ("pliers dict", "status") => "pliers status pinyin",
-        ("pliers dict", _) => "pliers status pinyin / pliers fetch pinyin / pliers build pinyin",
-        ("pliers english", "build") => "pliers build english",
-        ("pliers english", "fetch") => "pliers fetch english",
-        ("pliers english", "path") => "pliers path english",
-        _ => "pliers status english",
-    };
-    format!(
-        "{name} … 改了：命令都是动词在前、种类在后，这条现在写成 `{hint}`\n\
-         \x20     看一眼全部：pliers --help"
-    )
-    .into()
 }

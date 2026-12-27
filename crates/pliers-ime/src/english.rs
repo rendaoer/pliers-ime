@@ -25,7 +25,7 @@ pub fn report() -> Result<(), Box<dyn std::error::Error>> {
         );
         println!(
             "{}",
-            ui::note("装成文件：pliers init（离线也行）或 pliers fetch english")
+            ui::note("装成文件：pliers init（离线也行）或 pliers dict install en-common")
         );
         return Ok(());
     }
@@ -37,13 +37,13 @@ pub fn report() -> Result<(), Box<dyn std::error::Error>> {
         "{}",
         ui::row(
             "来源",
-            "外部那个库（pliers fetch english 更新；pliers build english 自己构建）"
+            "外部那个库（pliers dict update en-common 更新；pliers dict build english 自己构建）"
         )
     );
     Ok(())
 }
 
-/// `pliers build english [词表.txt|目录]`：自己构建一份
+/// `pliers dict build english [词表.txt|目录]`：自己构建一份
 pub fn build(source: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
     let dest = path();
     match source {
@@ -72,7 +72,7 @@ pub fn build(source: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
             let words = parse_list(BUILTIN);
             println!("用二进制里那份兜底重建（{} 个词）", words.len());
             println!("  目标：{}", dest.display());
-            println!("  （想要 Release 上那份两万多词的：pliers fetch english）");
+            println!("  （想要 Release 上那份两万多词的：pliers dict install en-common --force）");
             pliers_engine::english::write_db(&dest, &words)?;
         }
     }
@@ -88,7 +88,7 @@ pub fn install_if_missing(force: bool) -> Result<(), Box<dyn std::error::Error>>
     let path = path();
     if path.exists() && !force {
         println!(
-            "英文词表：{}（已有，没动它；更新用 pliers fetch english）",
+            "英文词表：{}（已有，没动它；更新用 pliers dict update en-common）",
             path.display()
         );
         return Ok(());
@@ -99,7 +99,7 @@ pub fn install_if_missing(force: bool) -> Result<(), Box<dyn std::error::Error>>
             "  从 Release 拿不到：{}",
             why.lines().next().unwrap_or("（没说是为什么）")
         );
-        println!("  先把二进制里那份兜底写出来 —— 一样能用，想更新再 pliers fetch english");
+        println!("  先把二进制里那份兜底写出来 —— 一样能用，想更新再 pliers dict update en-common");
         let words = parse_list(BUILTIN);
         pliers_engine::english::write_db(&path, &words)?;
         println!("英文词表：{}（兜底 {} 个词）", path.display(), words.len());

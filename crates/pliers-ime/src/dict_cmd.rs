@@ -67,7 +67,7 @@ pub fn command(args: &[String]) -> Result<()> {
             println!("{}", config.packs_dir().display());
             Ok(())
         }
-        // 兼容老写法提示
+        // 本地构建与快捷查询
         Some("build") => crate::dict::build_command(&args[1..]),
         Some("status") => crate::status::status_command(&args[1..]),
         Some("path") => crate::status::path_command(&args[1..]),
@@ -76,7 +76,7 @@ pub fn command(args: &[String]) -> Result<()> {
             let guess = ui::suggest(
                 other,
                 &[
-                    "manage", "list", "install", "enable", "disable", "remove", "import", "update",
+                    "list", "install", "enable", "disable", "remove", "import", "update", "build",
                     "dir",
                 ],
                 2,
@@ -402,7 +402,7 @@ fn list(args: &[String]) -> Result<()> {
         (
             "wubi.db",
             config.wubi_path(),
-            "五笔/码表库（需 pliers build wubi 自建）",
+            "五笔/码表库（需 pliers dict build wubi 自建）",
         ),
     ] {
         let state = if path.is_file() {
@@ -1183,7 +1183,10 @@ fn import_cmd(args: &[String]) -> Result<()> {
 }
 
 fn update_cmd(args: &[String]) -> Result<()> {
-    const SPECS: &[FlagSpec] = &[FlagSpec::value("mirror", Some('m'))];
+    const SPECS: &[FlagSpec] = &[
+        FlagSpec::switch("force", Some('f')),
+        FlagSpec::value("mirror", Some('m')),
+    ];
     let parsed = Parsed::parse(args, SPECS, "dict update")?;
     if parsed.help {
         print!("{}", help::subcommand("dict"));
@@ -1193,30 +1196,87 @@ fn update_cmd(args: &[String]) -> Result<()> {
     let packs_dir = config.packs_dir();
     let targets: Vec<String> =
         if parsed.positional.is_empty() || parsed.positional.iter().any(|s| s == "all") {
-            CATALOG
+            let mut list: Vec<String> = CATALOG
                 .iter()
                 .filter(|spec| pack_path(&packs_dir, spec.kind, spec.id).is_file())
                 .map(|spec| spec.id.to_string())
-                .collect()
+                .collect();
+            if english::path().is_file() {
+                list.push("en-common".to_string());
+            }
+            list
         } else {
             expand_install_targets(&parsed.positional)?
         };
     if targets.is_empty() {
-        println!("本地尚未安装任何官方分类词包（运行 `pliers dict install cn-base en-os` 安装）");
+        println!("本地尚未安装任何官方分类词包（运行 `pliers dict` 安装）");
         return Ok(());
     }
+    let force = parsed.has("force");
     let mirror = parsed.value("mirror");
+    let mut updated = 0usize;
     for id in &targets {
         if id == "en-common" {
-            install_en_common(true, false, None, mirror)?;
+            if fetch::update_english(mirror, force)? {
+                updated += 1;
+            }
             continue;
         }
         let spec = find_spec(id).expect("目标已校验");
-        install_pack_spec(&config, spec, true, false, None, mirror)?;
+        if update_pack_spec(&config, spec, force, mirror)? {
+            updated += 1;
+        }
     }
-    reload_running_if_any();
-    println!("\n{} 更新完成", ui::good("✓"));
+    if updated > 0 {
+        reload_running_if_any();
+        println!("\n{} 更新了 {updated} 个词包", ui::good("✓"));
+    } else {
+        println!("\n{} 所有已安装词包均为最新，未做修改", ui::good("✓"));
+    }
     Ok(())
+}
+
+/// 更新单个官方词包：优先按 `.sha256` 比对远端指纹，无变化且未指定 `--force` 时跳过下载。
+fn update_pack_spec(
+    config: &Config,
+    spec: &PackSpec,
+    force: bool,
+    mirror: Option<&str>,
+) -> Result<bool> {
+    if spec.source == PackSource::PinyinBuiltin {
+        install_pack_spec(config, spec, true, false, None, mirror)?;
+        return Ok(true);
+    }
+    let dest = pack_path(&config.packs_dir(), spec.kind, spec.id);
+    let official = release_url(spec);
+    match fetch::download_url_if_changed(&official, &dest, None, mirror, force) {
+        Ok(false) => {
+            println!(
+                "{} {}（{}）已经是最新的，跳过",
+                ui::dim("·"),
+                spec.id,
+                spec.title
+            );
+            Ok(false)
+        }
+        Ok(true) => {
+            let cnt = count_entries(spec.kind, &dest);
+            println!(
+                "{} {}（{}）已更新（{} 词）→ {}",
+                ui::good("✓"),
+                spec.id,
+                spec.title,
+                cnt,
+                dest.display()
+            );
+            Ok(true)
+        }
+        Err(_) => {
+            // Release 资产不可用时回退到常规安装兜底（语料构建 / 内置英文词包）
+            install_pack_spec(config, spec, true, false, None, mirror)?;
+            Ok(true)
+        }
+    }
 }
 
 /// 直接写入指定类别的最终启用词包集合（若目录里仍有已装包但全部关闭，则写入 `["none"]` 防止被自动全开）

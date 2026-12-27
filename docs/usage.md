@@ -103,8 +103,8 @@ kuber      →  [kubernetes] …                 ← 词表里连开发词都有
 两万五千个词），跟拼音词库分开、也不绑在二进制上 —— 可以单独更新：
 
 ```nushell
-pliers --init            # 装一份（离线也行：先把二进制里那份兜底写出来）
-pliers fetch english     # 从 GitHub Release 更新到最新那份
+pliers init -y               # 装一份（离线也行：先把二进制里那份兜底写出来）
+pliers dict update en-common # 从 GitHub Release 增量更新到最新那份
 pliers status english    # 现在用的是哪个文件、多少词
 ```
 
@@ -134,7 +134,7 @@ limit = 5             # 一次最多给几个英文候选
 ```bash
 pliers-dict --english 词表.txt --out ~/.local/share/pliers/english.db
 ```
-运行中改：`pliers set english.enabled false`、`pliers config set english.limit 3`。
+运行中改：`pliers config set english.enabled false --temp`、`pliers config set english.limit 3`。
 候选框里对着某个英文词按 `Del`，它就**以后都不再出现**（按词记，不是按当前这串字母）。
 
 ## 托盘图标（自动）
@@ -234,7 +234,7 @@ chinese_punctuation = true
 ```
 
 关掉的话 `,` `.` 会退回"翻页键"的角色，标点原样转发给应用。运行中改：
-`pliers set engine.chinese_punctuation false`（临时）或 `pliers config set engine.chinese_punctuation false`（写进文件）。
+`pliers config set engine.chinese_punctuation false --temp`（临时）或 `pliers config set engine.chinese_punctuation false`（写进文件）。
 
 ## 分段上屏 + 记性
 
@@ -370,7 +370,7 @@ ganga   → [尴尬]  按 [  → 尴
 
 内置离线常用简→繁字表与一简多繁词组消歧（如 `后面→後面`、`皇后→皇后`、`头发→頭髮`、`发现→發現`、`里面→裡面`、`里程→里程`），无需外部 OpenCC 依赖：
 
-* 在托盘右键菜单勾选「繁体输出」，或执行 `pliers set engine.traditional true`（持久生效用 `pliers config set engine.traditional true`）；
+* 在托盘右键菜单勾选「繁体输出」，或执行 `pliers config set engine.traditional true --temp`（持久生效去掉 `--temp`）；
 * 开启后候选框与上屏文字实时转为繁体，但 `user.db` 学习记录仍按简体保存，切回简体时个人词频无缝互通。
 
 ### 中英文自动加空格（盘古之白，`engine.auto_space`）

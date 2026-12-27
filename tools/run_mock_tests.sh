@@ -57,7 +57,7 @@ if [ -z "$DICT" ]; then
 fi
 if [ -z "$DICT" ] || [ ! -f "$DICT" ]; then
     echo "找不到词库（试过 target/ 和 ~/.local/share/pliers/ 下的 pinyin.db、dict.db）"
-    echo "先装一份：pliers --init（或 pliers build pinyin 自己构建）"
+    echo "先装一份：pliers init -y（或 pliers dict build pinyin 自己构建）"
     exit 1
 fi
 # 测试用自己的一份词库副本：选词/记整句都会写进库里，别污染真库
@@ -120,11 +120,11 @@ run_control() {
     # 输出的排版在命令行这边：一项一行
     say "全拼（整句候选开）" status
 
-    # 状态栏那条路：mode 只回一行，toggle 切一下再切回来
+    # 状态栏那条路：mode 只回一行，mode toggle 切一下再切回来
     say "中" mode
-    say "切到英文" toggle
+    say "切到英文" mode toggle
     say "英" mode
-    say "切到中文" toggle
+    say "切到中文" mode toggle
     say "中" mode
     say "英" mode english
     say "中" mode chinese
@@ -134,9 +134,9 @@ run_control() {
     raw "changed=dict.max_candidates = 9" save dict.max_candidates 9
     say "一页 9 个" status
     say "重新读了配置文件" reload
-    say "改好了：scheme.kind = double-pinyin" set scheme.kind double-pinyin
-    say "改好了：scheme.layout = flypy" set scheme.layout flypy
-    say "scheme.layout 只认" set scheme.layout flpy   # 键位名写错：报错，而且不能改坏正在跑的
+    say "改好了：scheme.kind = double-pinyin" config set --temp scheme.kind double-pinyin
+    say "改好了：scheme.layout = flypy" config set --temp scheme.layout flypy
+    say "scheme.layout 只认" config set --temp scheme.layout flpy   # 键位名写错：报错，而且不能改坏正在跑的
     say "双拼（小鹤）" status
 
     # 交互模式（真终端才有上下选；这里用 script 开个 pty）
@@ -144,19 +144,19 @@ run_control() {
     # （值列表的光标先停在"现在这个值"上，所以从 9 往上/下挪一格就够）
     if command -v script >/dev/null 2>&1; then
         out=$(printf '\033[B\033[B\033[B\033[B\033[B\r\033[B\rq' |
-            timeout 15 script -qec "PLIERS_SOCKET=$ctl ./target/debug/pliers set" /dev/null 2>&1)
+            timeout 15 script -qec "PLIERS_SOCKET=$ctl ./target/debug/pliers config set --temp" /dev/null 2>&1)
         case "$out" in
-            *"❯"*) echo "        \$ pliers set（上下选）→ 列表带选中箭头 ✓" ;;
-            *) echo "        \$ pliers set（上下选）→ 没看到列表"; bad=1 ;;
+            *"❯"*) echo "        \$ pliers config set --temp（上下选）→ 列表带选中箭头 ✓" ;;
+            *) echo "        \$ pliers config set --temp（上下选）→ 没看到列表"; bad=1 ;;
         esac
         say "一页 1 个" status   # 9 往下挪一格 = 回到 1（值列表是绕圈的）
     fi
 
     # 管道（没终端）时退回行式：输编号、再输值
-    out=$(printf '3\nfalse\nq\n' | PLIERS_SOCKET="$ctl" ./target/debug/pliers set 2>&1)
+    out=$(printf '3\nfalse\nq\n' | PLIERS_SOCKET="$ctl" ./target/debug/pliers config set --temp 2>&1)
     case "$out" in
-        *"改好了：scheme.sentence = false"*) echo "        \$ pliers set（管道/行式）→ 改好了 scheme.sentence ✓" ;;
-        *) echo "        \$ pliers set（管道/行式）→ 没改成：$out"; bad=1 ;;
+        *"改好了：scheme.sentence = false"*) echo "        \$ pliers config set --temp（管道/行式）→ 改好了 scheme.sentence ✓" ;;
+        *) echo "        \$ pliers config set --temp（管道/行式）→ 没改成：$out"; bad=1 ;;
     esac
 
     wait "$ime" 2>/dev/null
@@ -330,7 +330,7 @@ run del_swallow    "n,i,h,a,o,m,a,del,del,del,space" "你好吗" script
 echo "== 高分屏 =="
 run hidpi          "nihao "  你好  hidpi  "PLIERS_SCALE=2"
 
-echo "== 在线改配置（pliers set / status / reload）=="
+echo "== 在线改配置（pliers config set --temp / status / reload）=="
 # 客户端跑着的时候把方案换成小鹤双拼，之后 mock 才喂 `nihc`：
 # 提交的必须还是「你好」—— 说明真的换了引擎，不只是回了一句话
 run_control

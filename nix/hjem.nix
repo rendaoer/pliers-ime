@@ -15,7 +15,7 @@
 # 差异：配置文件在这里是只读 symlink（声明式），托盘改动不落盘，所以没有
 # Home Manager 那个 `overwriteConfig` 选项。
 # 词库不在 Nix store 里（太大，而且输入法要往里写 WAL），第一次装完手动跑一次
-# `pliers init`（或 `pliers --init` / `pliers fetch all`）。
+# `pliers init`（或 `pliers dict`）。
 { self }:
 {
   config,

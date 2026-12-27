@@ -9,38 +9,33 @@
 pliers init            # 终端里运行交互向导；脚本里或加 -y/--yes 自动写配置 + 下载词库
 ```
 
-在终端里想一步步选，用向导：`pliers init`（选方案 / 双拼键位 / 候选数 → 写配置 → 问你要不要下载词库）。
-规则很简单：**命令没给够参数就问，给够了就直接执行**，所以 `pliers fetch` 会让你选种类，
-`pliers fetch pinyin` 直接下载；管道和脚本里（stdin/stdout 不是终端）从不弹问答，行为不变。
+在终端里直接运行 `pliers init` 进入交互向导，平时管理词库直接运行 `pliers dict`（空格启停，i 下载，u 更新，d 删除，大写=全部）；
+管道和脚本里（stdin/stdout 不是终端）从不弹问答，直接输出列表或执行指定参数。
 
-> 这篇讲的是**拼音词库**（SQLite 里的 word / syllable / meta 那几张表）。
-> 打英文单词时的补全**不在词库里** —— 它是另一个独立的库（`english.db`，
-> 跟词库一起挂在同一个 Release 上，但可以单独更新：`pliers fetch english`），
+> 这篇讲的是词库管理。英文主词表（`english.db`，在词包里对应 `en-common`）
+> 跟中文词包一起挂在 Release 上，统一通过 `pliers dict` 管理与更新，
 > 见[使用](usage.md#英文单词补全英文候选)。
 
 ## 几条命令
 
-命令行是**动词在前、种类在后**（种类：`pinyin` / `wubi` / `english` —— 字典是个总概念）：
+所有词库操作统一收口在 **`pliers dict`** 下：
 
 | 想干的事 | 命令 |
 | --- | --- |
 | 新机器装一份能用的 | `pliers init`（脚本/非交互用 `pliers init --yes`） |
-| 只装（或重装）拼音词库 | `pliers fetch pinyin [--force]` |
-| 直连 GitHub 慢，走镜像 | `pliers fetch pinyin --mirror ghproxy` |
-| 只更新英文词表 | `pliers fetch english` |
-| 两个预构建的都要 | `pliers fetch all`（也可以不写种类） |
-| 哪个旧更新哪个 | `pliers update [pinyin\|english\|all]`（先比 Release 上的 sha256，一样就跳过） |
-| 自己下语料、自己构建拼音词库 | `pliers build pinyin [--refresh]` |
-| 用自己的码表建五笔库 | `pliers build wubi <码表.txt>` |
-| 管理本地分类词包（中/英） | `pliers dict list\|install\|remove\|enable\|disable\|import` |
+| 交互式管理全部词包（推荐） | `pliers dict`（空格启停，i 下载，u 更新，d 删除，大写=全部） |
+| 非交互安装指定词包 | `pliers dict install <包名...> [--force] [--mirror ghproxy]` |
+| 按 sha256 增量更新已安装词包 | `pliers dict update [包名...\|all] [--force]` |
+| 自己下语料、自己构建拼音整库 | `pliers dict build pinyin [--refresh]` |
+| 用自己的码表建五笔库 | `pliers dict build wubi <码表.txt>` |
+| 导入本地自定义词包 | `pliers dict import <文件> --kind pinyin\|english --name <包名>` |
 | 看现在用的是哪个库、多少词、什么来源 | `pliers status pinyin`（不给种类 = 连实例和别的库一起看） |
-| 拿到某个库的路径（脚本用） | `pliers path pinyin` / `pliers path wubi` |
-| 手动下载一份放进去 | 放到 `pliers path pinyin` 打印的那个路径 |
+| 拿到某个库的路径（脚本用） | `pliers path pinyin` / `pliers path wubi` / `pliers dict dir` |
 
-`--init` 和 `pliers fetch pinyin` 是从**仓库 Release 的资产**拿的：
+Release 预构建词包从仓库 Release 资产自动拉取（如 `cn-wanxiang.db.zst`、`en-common` 对应的 `english.db.zst`）：
 
 ```
-https://github.com/rendaoer/pliers-ime/releases/latest/download/pinyin.db.zst
+https://github.com/rendaoer/pliers-ime/releases/latest/download/
 ```
 
 `releases/latest/download/` 永远指向最新 Release 里的同名文件，所以这个地址不用跟着版本号改。
@@ -51,10 +46,10 @@ https://github.com/rendaoer/pliers-ime/releases/latest/download/pinyin.db.zst
 想直接走镜像：
 
 ```bash
-pliers fetch pinyin --mirror ghproxy
-PLIERS_MIRROR=ghproxy pliers fetch pinyin       # 等价的写法（环境变量）
-pliers fetch pinyin --mirror https://你的加速前缀/
-pliers fetch pinyin --mirror official           # 只用 GitHub
+pliers dict install cn-wanxiang --mirror ghproxy
+PLIERS_MIRROR=ghproxy pliers dict install cn-wanxiang   # 等价的写法（环境变量）
+pliers dict install cn-wanxiang --mirror https://你的加速前缀/
+pliers dict install cn-wanxiang --mirror official       # 只用 GitHub
 ```
 
 走镜像也会校验：每个 Release 资产旁边有一个 `.sha256`（压缩包的指纹），下完先对指纹再解压，
@@ -64,8 +59,8 @@ pliers fetch pinyin --mirror official           # 只用 GitHub
 换源（公司镜像、自己搭的服务器、本地文件都行）：
 
 ```bash
-PLIERS_PINYIN_URL=https://内网镜像/pinyin.db.zst pliers fetch pinyin
-pliers fetch pinyin --url file:///mnt/u盘/pinyin.db.zst      # 离线装
+pliers dict install cn-wanxiang --url https://内网镜像/cn-wanxiang.db.zst
+pliers dict install cn-wanxiang --url file:///mnt/u盘/cn-wanxiang.db.zst  # 离线装
 ```
 
 `--url` 是"就试这一个"，不参与镜像兜底。
@@ -114,12 +109,12 @@ Release 上除了 `pinyin.db.zst`，还有一个 **`english.db.zst`**（约 500 
 它故意跟词库分开，好处是**能各自独立更新**：
 
 ```nushell
-pliers fetch english     # 只更新词表（约 500 KB），不用重装输入法、也不用重下 27 MB 词库
-pliers status english    # 现在用的是哪份、多少词
-pliers build english 词表.txt   # 用自己的一份词表重建（不给文件就是重建兜底那份）
+pliers dict update en-common         # 只更新词表（约 500 KB），按 sha256 增量更新
+pliers status english                # 现在用的是哪份、多少词
+pliers dict build english 词表.txt   # 用自己的一份词表重建（不给文件就是重建兜底那份）
 ```
 
-`pliers build english <文件|目录>` 把活交给 `pliers-dict --english`（格式解析跟引擎共用一份实现），
+`pliers dict build english <文件|目录>` 把活交给 `pliers-dict --english`（格式解析跟引擎共用一份实现），
 一行一个词、`#` 开头的行是注释、按词频从高到低排。不给文件的话就用二进制里那份兜底重建 ——
 那条路**不需要** `pliers-dict`，离线也能跑。
 
@@ -172,7 +167,7 @@ sort: by_weight
 跟 `--table-scheme wubi` 一起用 —— 这个名字就是库里的 `word.scheme`，配置里
 `[scheme] kind = "wubi"` + `name = "wubi"` 对得上它。
 
-**它写出来的是自己的一个库**（默认 `~/.local/share/pliers/wubi.db`，`pliers build wubi`
+**它写出来的是自己的一个库**（默认 `~/.local/share/pliers/wubi.db`，`pliers dict build wubi`
 就是调这个）。跟拼音词库分开是故意的：码是另一套东西，各建各的、各换各的 ——
 重导（或下载一份新的）拼音词库不会把五笔一起抹掉。结构跟拼音词库一样
 （`word` / `syllable` / `meta` 三张表），所以两边共用同一套读写代码。
@@ -209,15 +204,15 @@ pliers-dict --english 词表.txt --out ~/.local/share/pliers/english.db
 
 ## 自己构建
 
-（`pliers build pinyin` 会去调 `pliers-dict` 这个导入程序：`cargo install pliers-dict`，
+（`pliers dict build pinyin` 会去调 `pliers-dict` 这个导入程序：`cargo install pliers-dict`，
 或者在仓库里 `cargo build --release -p pliers-dict`。用发布版装的话它是单独一个包，
 不会跟着 `pliers-ime` 一起装。）
 
 不用等 Release，也不用信任何人的二进制：
 
 ```bash
-pliers build pinyin            # 下载语料（缓存在 ~/.cache/pliers/rime-frost）→ 构建
-pliers build pinyin --refresh  # 语料重新下一遍（上游更新了）
+pliers dict build pinyin            # 下载语料（缓存在 ~/.cache/pliers/rime-frost）→ 构建
+pliers dict build pinyin --refresh  # 语料重新下一遍（上游更新了）
 ```
 
 它做三件事：下六个 `.dict.yaml` → 调 `pliers-dict --rime <语料目录> --out <词库>` → 验一遍。
@@ -250,8 +245,8 @@ cargo run -p pliers-dict --release -- --rime cn_dicts/base.dict.yaml --rime cn_d
 一行 `词<TAB>码[<TAB>权重]`（rime 那种 .txt 码表就是这个格式），构建一条命令：
 
 ```bash
-pliers build wubi 我的五笔.txt                    # 默认 scheme 名字就叫 wubi
-pliers build wubi 我的郑码.txt --scheme zhengma   # 别的码表：名字跟配置里的 scheme.name 对上
+pliers dict build wubi 我的五笔.txt                    # 默认 scheme 名字就叫 wubi
+pliers dict build wubi 我的郑码.txt --scheme zhengma   # 别的码表：名字跟配置里的 scheme.name 对上
 ```
 
 然后切过去（`pliers config set scheme.kind wubi`，或者写文件）：
@@ -263,7 +258,7 @@ name = "wubi"             # 跟构建时的 --table-scheme 对上
 ```
 
 **为什么不是一个文件**：码和拼音是两套东西，谁也不用管谁 —— 重导拼音词库
-（或者 `pliers fetch pinyin --force` 下载一份新的）不会把五笔抹掉，反过来也一样；
+（或者 `pliers dict` 换词包）不会把五笔抹掉，反过来也一样；
 两个文件各自备份、各自重建。代价是"改一行码表也要重导整个 `wubi.db`"（几 MB 的码表，
 几秒的事）。
 
@@ -277,17 +272,17 @@ name = "wubi"             # 跟构建时的 --table-scheme 对上
 
 | 种类 | 存在哪 | 资产 | 怎么更新 |
 | --- | --- | --- | --- |
-| `pinyin` | `pinyin.db`（`word` 表里 `scheme='pinyin'`） | `pinyin.db.zst` | `pliers fetch pinyin` / `pliers build pinyin` |
-| `wubi` 等码表 | `wubi.db`（自己的库，行是 `scheme='wubi'` 这种） | 没有资产（各家码表不同） | `pliers build wubi <码表.txt>` |
-| `english` | `english.db`（一张 `english(word, weight)` 表） | `english.db.zst` | `pliers fetch english` / `pliers build english` |
+| `pinyin` | 分类词包 `packs/pinyin/*.db`（或整库 `pinyin.db`） | `cn-*.db.zst` | `pliers dict` / `pliers dict build pinyin` |
+| `wubi` 等码表 | `wubi.db`（自己的库，行是 `scheme='wubi'` 这种） | 没有资产（各家码表不同） | `pliers dict build wubi <码表.txt>` |
+| `english` | `english.db` + `packs/english/*.db` | `english.db.zst` + `en-*.db.zst` | `pliers dict` / `pliers dict build english` |
 
-所以 `pliers fetch all`（或不写种类）= 两个预构建的资产；`pliers update` = 看哪块不是最新的就更新哪块。
+日常安装与更新统一用 `pliers dict` 或 `pliers dict update`（按 `.sha256` 增量更新）。
 `pliers status` 不带种类 = 正在跑的实例 + 每个库的现状（码表库没建就不占地方，
 `pliers status wubi` 随时能单独看）。
 
 > 老版本里拼音词库叫 `dict.db`（`dict.db.zst`），现在跟 `wubi.db` / `english.db` 对齐成
 > `pinyin.db`。**不用手动搬**：第一次用新版本时会自动改名过去（`-wal`、下载到一半的 `.part`、
-> sha256 小抄一起搬，所以 `pliers update` 不会白下 27 MB）；改名失败就继续用老名字那份。
+> sha256 小抄一起搬，避免重复下载）；改名失败就继续用老名字那份。
 > 环境变量也从 `PLIERS_PINYIN` / `PLIERS_PINYIN_URL` 起算，老名字一样认。
 
 ## 表结构：每个库一个文件，用户数据单独一个
@@ -297,7 +292,7 @@ name = "wubi"             # 跟构建时的 --table-scheme 对上
 | `~/.local/share/pliers/pinyin.db`（86 MB） | 拼音：`word` 词条 + 权重、`syllable` 音节表、`meta` 来源 | 导入工具（`pliers-dict --rime`） |
 | `~/.local/share/pliers/wubi.db`（看码表多大） | 码表：同样的三张表，行是 `scheme='wubi'` 那种 | 导入工具（`pliers-dict --table`） |
 | `~/.local/share/pliers/user.db`（几十 KB） | `user_word` 选过多少次、`user_phrase` 你自己拼的整句、`user_hidden` 按 Del 拉黑的词 | 输入法运行时 |
-| `~/.local/share/pliers/english.db`（约 900 KB） | 英文候选词表（一张 `english(word, weight)` 表，25223 个词） | `pliers --init` 装，`pliers fetch english` 更新 |
+| `~/.local/share/pliers/english.db`（约 900 KB） | 英文候选词表（一张 `english(word, weight)` 表，25223 个词） | `pliers init` 装，`pliers dict update en-common` 更新 |
 
 ```sql
 -- pinyin.db / wubi.db：派生物，随时可以重新生成 / 下载覆盖。两张库结构一模一样
@@ -312,7 +307,7 @@ user_hidden(code, text)             -- 按 Del 删掉的词（黑名单，英文
 ```
 
 **为什么分成两个文件**：它们的生命周期完全不一样。词库 86 MB、是别人整理的数据、
-`pliers fetch pinyin --force` 和 `pliers build pinyin` 会把它整个换掉（导入工具是先把输出文件
+`pliers dict` 换词包和 `pliers dict build pinyin` 会替换词库文件（导入工具是先把输出文件
 删了重建的）；码表库是你自己那份码表导出来的，跟拼音无关；用户数据只有几十 KB，
 是你自己的东西 —— 混在一个文件里，换一次拼音词库就把"选过的词、自己拼的句子、
 拉黑的词"全丢了，五笔也会跟着没。分开之后**每个文件都随便删、随便换**。
@@ -340,7 +335,7 @@ ORDER BY score DESC LIMIT ?3
   终端上会打一句"把词库里的用户数据搬到了 …（N 条）"。两边都有数据的话不合并，
   免得替你乱做决定
 * **老布局的五笔不再读了**：以前 `scheme='wubi'` 的行是导在 `dict.db` 里的，
-  现在码表方案开的是 `wubi.db`。拿原来那份码表跑一次 `pliers build wubi <码表.txt>`
+  现在码表方案开的是 `wubi.db`。拿原来那份码表跑一次 `pliers dict build wubi <码表.txt>`
   就行（拼音词库不用动），`pliers status wubi` 会提醒你还有多少老数据留在 `dict.db` 里
 
 ## 维护
@@ -430,7 +425,7 @@ pliers dict import my-en ./words.txt --kind english        # 导入自定义英�
 上游仓库和构建脚本（`.github/workflows/dict.yml`）都是公开的，符合各上游许可对署名与相应源码的要求。
 `pliers` 自己的代码（MIT / Apache-2.0）不受影响。
 
-不想碰这个许可就用 `pliers build pinyin` 自己从上游构建 —— 那只是下载语料，不涉及再分发。
+不想碰这个许可就用 `pliers dict build pinyin` 自己从上游构建 —— 那只是下载语料，不涉及再分发。
 
 **英文词表数据**（`crates/pliers-engine/data/english.txt` 以及发布的 `english.db.zst`）的出处、许可与重新生成步骤见
 [`crates/pliers-engine/data/README.md`](../crates/pliers-engine/data/README.md)。

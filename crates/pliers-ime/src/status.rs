@@ -230,7 +230,7 @@ fn unknown_path_err(what: &str) -> Box<dyn std::error::Error> {
          \x20     wubi     码表库（wubi.db，五笔/郑码/仓颉）\n\
          \x20     user     用户数据（选过的词、自己拼的句子；几个库共用这一份）\n\
          \x20     english  英文词表（english.db）\n\
-         \x20     corpus   语料缓存（pliers build pinyin 下的那六个文件）\n\
+         \x20     corpus   语料缓存（pliers dict build pinyin 下的那六个文件）\n\
          \x20     socket   遥控正在跑的实例用的 socket"
     )
     .into()

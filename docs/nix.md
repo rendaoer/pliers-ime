@@ -15,12 +15,12 @@ nix profile install github:rendaoer/pliers-ime  # 装进 profile（pliers + plie
 装完先跑一次：
 
 ```bash
-pliers --init     # 下载拼音词库/英文词表到 ~/.local/share/pliers，写一份配置
+pliers init       # 交互式安装配置与词库（非交互用 pliers init -y）
 pliers doctor     # 检查字体、词库、Wayland、合成器协议
 ```
 
 词库是运行时下载的（几十 MB 的派生物，不进 Nix store；输入法还要往里写 WAL）。
-`pliers --init` 或者 `pliers fetch all` 只需要跑一次。
+`pliers init` 或者 `pliers dict` 只需要跑一次。
 
 ## Home Manager
 
@@ -72,7 +72,7 @@ pliers doctor     # 检查字体、词库、Wayland、合成器协议
 `home-manager switch` 之后：
 
 ```bash
-pliers --init                 # 装词库（配置已经有的话不会覆盖）
+pliers init -y                # 装词库（配置已经有的话不会覆盖）
 systemctl --user status pliers
 ```
 
@@ -145,7 +145,7 @@ pliers = {
 `~/.config/pliers/config.toml`。所以：
 
 - 想保留托盘菜单/`pliers config set` 里改的值 → `overwriteConfig = false`，
-  或者直接把 `settings` 留空、只用 `pliers --init` 生成的那份；
+  或者直接把 `settings` 留空、只用 `pliers init` 生成的那份；
 - 想让 Nix 里的配置永远生效 → 保持默认，运行时改的会在下次 switch 被覆盖。
 
 托盘图标是 SNI，Noctalia / waybar / KDE 的 tray 会自动发现，不需要额外配置。

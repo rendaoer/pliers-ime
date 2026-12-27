@@ -1,5 +1,7 @@
 //! `pliers skin`：候选框皮肤管理（列出 / 切换 / 创建 / 编辑 / 查看详情）。
 
+use std::io::Write;
+
 use pliers_engine::skin::{self, PopupLayout, SkinColors};
 
 use crate::args::{FlagSpec, Parsed};
@@ -13,8 +15,7 @@ pub fn command(args: &[String]) -> Result<()> {
         if wizard::interactive() {
             return interactive_pick();
         }
-        print!("{}", help::subcommand("skin"));
-        return Ok(());
+        return list_cmd(&[]);
     };
     if sub == "-h" || sub == "--help" {
         print!("{}", help::subcommand("skin"));
@@ -43,33 +44,96 @@ pub fn command(args: &[String]) -> Result<()> {
     }
 }
 
-fn interactive_pick() -> Result<()> {
-    let config = config_cmd::read_config()?;
-    let current = config.popup.theme.as_str();
-    let entries = skin::list_skins();
-    let items: Vec<pick::Item> = entries
-        .iter()
-        .map(|entry| {
-            let tag = if entry.builtin { "内置" } else { "自定义" };
-            pick::Item::new(&entry.name)
-                .detail(
-                    format!("{tag} · {}", entry.layout.as_str()),
-                    &entry.description,
-                )
-                .marked(entry.name == current)
-        })
-        .collect();
-    let mut picker = pick::Picker::new("选择候选框皮肤", items).searchable(true);
-    if let Some(pos) = entries.iter().position(|e| e.name == current) {
-        picker.focus(pos);
+fn current_skin_name(config: &pliers_engine::Config) -> String {
+    let path = pliers_engine::config::config_path();
+    if pliers_engine::config::config_is_read_only(&path)
+        && let Ok(Reply::Done(payload)) = client::ask("status")
+    {
+        let fields = Fields::parse(&payload);
+        let live = fields.get("popup_theme").trim();
+        if !live.is_empty() {
+            return live.to_string();
+        }
     }
+    config.popup.theme.trim().to_string()
+}
+
+fn target_hint() -> &'static str {
+    if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
+        "只读配置 → 正在跑的实例（内存，重启后恢复）"
+    } else {
+        "配置文件（落盘，运行中的实例自动重读）"
+    }
+}
+
+fn interactive_pick() -> Result<()> {
     let _raw = pick::RawMode::enable()?;
-    let Some(idx) = picker.run()? else {
-        println!("已取消");
-        return Ok(());
-    };
-    drop(_raw);
-    apply_skin(&entries[idx].name, false)
+    let mut focus = 0usize;
+    let mut first_render = true;
+    let mut feedback: Option<String> = None;
+
+    print!("\x1b[2J\x1b[H");
+    let _ = std::io::stdout().flush();
+
+    loop {
+        let config = config_cmd::read_config().unwrap_or_default();
+        let current = current_skin_name(&config);
+        let entries = skin::list_skins();
+        let items: Vec<pick::Item> = entries
+            .iter()
+            .map(|entry| {
+                let tag = if entry.builtin { "内置" } else { "自定义" };
+                pick::Item::new(&entry.name)
+                    .detail(
+                        format!("{tag} · {}", entry.layout.as_str()),
+                        &entry.description,
+                    )
+                    .marked(entry.name == current)
+            })
+            .collect();
+        if first_render {
+            if let Some(pos) = entries.iter().position(|e| e.name == current) {
+                focus = pos;
+            }
+            first_render = false;
+        }
+
+        let mut header = String::from("\x1b[?2026h\x1b[H");
+        header.push_str(&format!(
+            "{}  {}\x1b[K\r\n",
+            ui::heading("候选框皮肤管理"),
+            ui::dim(target_hint())
+        ));
+        header.push_str(&format!(
+            "  {} {}\x1b[K\r\n",
+            ui::dim("当前生效："),
+            ui::bold(&current)
+        ));
+        if let Some(note) = &feedback {
+            header.push_str(&format!("  {note}\x1b[K\r\n"));
+        }
+        header.push_str("\x1b[2K\r\n");
+        let mut out = std::io::stdout();
+        let _ = out.write_all(header.as_bytes());
+
+        let mut picker = pick::Picker::new("选择候选框皮肤", items)
+            .searchable(true)
+            .with_hotkey(' ', "立即切换")
+            .keep_on_exit(true);
+        picker.focus(focus.min(entries.len().saturating_sub(1)));
+        let idx = match picker.run_ex()? {
+            pick::PickEvent::Chosen(i) | pick::PickEvent::Hotkey(i) => i,
+            pick::PickEvent::Cancel => break,
+        };
+        focus = idx;
+        feedback = Some(match apply_skin_message(&entries[idx].name, false) {
+            Ok(msg) => msg,
+            Err(e) => format!("{} {e}", ui::bad("✗")),
+        });
+    }
+    print!("\x1b[?2026l\x1b[?25h");
+    println!("好，就这样。");
+    Ok(())
 }
 
 fn list_cmd(args: &[String]) -> Result<()> {
@@ -82,7 +146,7 @@ fn list_cmd(args: &[String]) -> Result<()> {
     parsed.ensure_max_positional(0, "skin list")?;
 
     let config = config_cmd::read_config().unwrap_or_default();
-    let current = config.popup.theme.trim().to_string();
+    let current = current_skin_name(&config);
     let entries = skin::list_skins();
 
     if parsed.has("json") {
@@ -156,6 +220,12 @@ fn use_cmd(args: &[String]) -> Result<()> {
 }
 
 fn apply_skin(name: &str, temp: bool) -> Result<()> {
+    let msg = apply_skin_message(name, temp)?;
+    println!("{msg}");
+    Ok(())
+}
+
+fn apply_skin_message(name: &str, temp: bool) -> Result<String> {
     if !skin::skin_exists(name) {
         let names: Vec<String> = skin::list_skins().into_iter().map(|e| e.name).collect();
         let refs: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -167,29 +237,47 @@ fn apply_skin(name: &str, temp: bool) -> Result<()> {
         )
         .into());
     }
-    if temp {
-        let req = format!("set popup.theme {name}");
-        return client::remote(
-            &req,
-            "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件",
-        );
-    }
     let path = pliers_engine::config::config_path();
-    if pliers_engine::config::config_is_read_only(&path) {
-        return Err(format!(
-            "{} 是只读文件，无法写回。临时预览请用：`pliers skin use {name} --temp`",
-            path.display()
-        )
-        .into());
+    let read_only = pliers_engine::config::config_is_read_only(&path);
+    if temp || read_only {
+        let req = format!("set popup.theme {name}");
+        return match client::ask(&req) {
+            Ok(Reply::Done(_)) => Ok(if read_only && !temp {
+                format!(
+                    "{} 已切换运行中实例皮肤为 {}（只读配置未落盘）",
+                    ui::good("✓"),
+                    ui::bold(name)
+                )
+            } else {
+                format!(
+                    "{} 已临时切换候选框皮肤为 {}",
+                    ui::good("✓"),
+                    ui::bold(name)
+                )
+            }),
+            Ok(Reply::Failed(msg)) => Err(msg.into()),
+            Err(_) => Err(if read_only && !temp {
+                format!(
+                    "{} 是只读文件，无法落盘，且没有运行中的实例可改内存",
+                    path.display()
+                )
+            } else {
+                "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件".to_string()
+            }
+            .into()),
+        };
     }
     pliers_engine::config::write_setting(&path, "popup.theme", name)?;
-    println!("{} 已切换皮肤为 {}", ui::good("✓"), ui::bold(name));
-    match client::ask("reload") {
-        Ok(Reply::Done(_)) => println!("  正在跑的实例已实时更新候选框皮肤"),
-        Ok(Reply::Failed(msg)) => println!("  （文件已写入，但实例重载报错：{msg}）"),
-        Err(_) => println!("  （当前没有运行中的实例，下次启动生效）"),
-    }
-    Ok(())
+    let suffix = match client::ask("reload") {
+        Ok(Reply::Done(_)) => "（已热更新候选框）".to_string(),
+        Ok(Reply::Failed(msg)) => format!("（文件已写入，但实例重载报错：{msg}）"),
+        Err(_) => "（当前没有运行中的实例，下次启动生效）".to_string(),
+    };
+    Ok(format!(
+        "{} 已切换皮肤为 {}{suffix}",
+        ui::good("✓"),
+        ui::bold(name)
+    ))
 }
 
 fn create_cmd(args: &[String]) -> Result<()> {

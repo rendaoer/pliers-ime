@@ -12,20 +12,15 @@ pub const VERBS: &[&str] = &[
     "doctor",
     "status",
     "config",
-    "set",
     "scheme",
     "skin",
-    "fetch",
-    "update",
-    "build",
     "dict",
+    "user",
     "path",
     "mode",
-    "toggle",
     "reload",
     "lookup",
     "guide",
-    "user",
     "completions",
     "version",
 ];
@@ -85,25 +80,20 @@ pub fn top() -> String {
     for (cmd, desc) in [
         (
             "pliers config",
-            "管理配置文件（set / get / list / show / edit / init）",
-        ),
-        (
-            "pliers set [项] [值]",
-            "改运行中实例的内存配置（加 --save 同步落盘）",
+            "交互式管理配置（只读配置自动改内存；支持 set / get / list / show / edit / init）",
         ),
         (
             "pliers scheme [子命令]",
-            "管理与切换输入法方案（内置 / 自定义码表、双拼、模糊音）",
+            "交互式管理与切换输入方案（内置 / 自定义码表、双拼、模糊音）",
         ),
         (
             "pliers skin [子命令]",
-            "管理与切换候选框皮肤（内置 / 自定义配色、竖排、字体）",
+            "交互式管理与切换候选框皮肤（内置 / 自定义配色、竖排、字体）",
         ),
         (
-            "pliers mode [chinese|english]",
-            "查询或切换中/英文模式（状态栏脚本友好）",
+            "pliers mode [chinese|english|toggle]",
+            "查询或切换中/英文模式（状态栏/快捷键友好）",
         ),
-        ("pliers toggle", "切换一次中英文"),
         ("pliers reload", "让运行中的实例重新加载配置文件"),
     ] {
         out.push_str(&line_cmd(cmd, desc));
@@ -114,21 +104,12 @@ pub fn top() -> String {
     out.push('\n');
     for (cmd, desc) in [
         (
-            "pliers fetch [种类|all]",
-            "下载预构建词库（pinyin / english / all）",
-        ),
-        ("pliers update [种类|all]", "按 sha256 增量更新词库"),
-        (
-            "pliers build <种类> [文件]",
-            "本地构建词库（pinyin / wubi / english）",
-        ),
-        (
             "pliers dict [子命令]",
-            "管理中英文分类词包（list / install / enable / disable / remove / import）",
+            "交互式管理词包（list / install / update / enable / disable / remove / import / build）",
         ),
         (
             "pliers user [子命令]",
-            "查看、裁剪或清理个人学习数据（stats / prune / clear）",
+            "交互式管理个人学习数据（stats / prune / clear）",
         ),
         (
             "pliers path [名字]",
@@ -329,14 +310,16 @@ pub fn subcommand(cmd: &str) -> String {
                 ui::bold("pliers config <子命令> [参数]")
             ));
             out.push_str(
-                "读写 `~/.config/pliers/config.toml`（保留原有注释，写完自动通知实例热重载）。\n\
-                          不带子命令直接运行 `pliers config` 会打开交互式配置面板。\n\n",
+                "读写 `~/.config/pliers/config.toml`（保留原有注释，写完自动通知实例热重载；\n\
+                          只读配置下自动改为修改运行中实例内存）。\n\
+                          终端直接运行 `pliers config` 进入交互面板（空格快切，Enter 进子页看说明，Esc 返回）；\n\
+                          管道/非终端下自动输出全部配置列表。\n\n",
             );
             out.push_str(&ui::heading("子命令"));
             out.push('\n');
             out.push_str(&line_cmd(
-                "config set [项] [值]",
-                "写入一项配置（缺值弹选择器，-t 仅改内存）",
+                "config set [项] [值] [-t]",
+                "写入一项配置（缺值弹选择器，-t/--temp 仅改运行中实例内存）",
             ));
             out.push_str(&line_cmd(
                 "config get [项]",
@@ -357,102 +340,18 @@ pub fn subcommand(cmd: &str) -> String {
             ));
             out.push_str(&format!(
                 "\n{}\n",
-                ui::dim("可配置项：运行 `pliers config list` 查看全部 20 项及当前值。")
-            ));
-        }
-        "set" => {
-            out.push_str(&format!("{}\n\n", ui::bold("pliers set [项] [值] [选项]")));
-            out.push_str("修改正在运行的输入法内存配置（实时生效，重启恢复；加 `--save` 同时写回配置文件）。\n\
-                          不带参数打开交互式面板；只给 `<项>` 时弹出该项的选择器或输入框。\n\n");
-            out.push_str(&ui::heading("选项"));
-            out.push('\n');
-            out.push_str(&line_opt(
-                "-s, --save",
-                "同时写回配置文件（等价于 `pliers config set`）",
-            ));
-            out.push_str(&format!("\n{}\n", ui::heading("可配置项")));
-            for spec in settings::SETTINGS {
-                out.push_str(&format!(
-                    "  {}  {}\n",
-                    ui::dim(pick::pad(spec.key, 28)),
-                    spec.desc
-                ));
-            }
-        }
-        "fetch" => {
-            out.push_str(&format!(
-                "{}\n\n",
-                ui::bold("pliers fetch [pinyin|english|all] [选项]")
-            ));
-            out.push_str("从 GitHub Release 下载预构建词库（支持断点续传、内置镜像兜底与 sha256 校验）。\n\n");
-            out.push_str(&ui::heading("选项"));
-            out.push('\n');
-            out.push_str(&line_opt("-f, --force", "强制重新下载覆盖已有文件"));
-            out.push_str(&line_opt(
-                "-m, --mirror <镜像>",
-                "ghproxy | gh-proxy | official | auto | 自定义前缀 URL",
-            ));
-            out.push_str(&line_opt(
-                "-u, --url <地址>",
-                "从指定 URL 或 file:// 下载（仅限单个种类）",
-            ));
-        }
-        "update" => {
-            out.push_str(&format!(
-                "{}\n\n",
-                ui::bold("pliers update [pinyin|english|all] [选项]")
-            ));
-            out.push_str("对比 Release 上的 `.sha256` 指纹，仅下载有更新的词库。\n\n");
-            out.push_str(&ui::heading("选项"));
-            out.push('\n');
-            out.push_str(&line_opt("-f, --force", "跳过指纹比对，强制更新"));
-            out.push_str(&line_opt(
-                "-m, --mirror <镜像>",
-                "ghproxy | gh-proxy | official | auto | 自定义前缀 URL",
-            ));
-        }
-        "build" => {
-            out.push_str(&format!(
-                "{}\n\n",
-                ui::bold("pliers build <pinyin|wubi|english> [文件] [选项]")
-            ));
-            out.push_str("在本地构建 SQLite 词库。\n\n");
-            out.push_str(&ui::heading("用法"));
-            out.push('\n');
-            out.push_str(&line_cmd(
-                "build pinyin [--refresh]",
-                "下载 rime-frost 语料并调 pliers-dict 构建",
-            ));
-            out.push_str(&line_cmd(
-                "build wubi <码表.txt>",
-                "从 `词<TAB>码[权重]` 构建五笔/郑码/仓颉码表库",
-            ));
-            out.push_str(&line_cmd(
-                "build english [词表]",
-                "从词表构建英文库（省略文件时用内置词表重建）",
-            ));
-            out.push('\n');
-            out.push_str(&ui::heading("选项"));
-            out.push('\n');
-            out.push_str(&line_opt("-r, --refresh", "构建 pinyin 时重新下载上游语料"));
-            out.push_str(&line_opt(
-                "-s, --scheme <名字>",
-                "构建 wubi 时指定库内方案名（默认读 scheme.name）",
+                ui::dim(format!(
+                    "可配置项：运行 `pliers config list` 查看全部 {} 项及当前值。",
+                    settings::SETTINGS.len()
+                ))
             ));
         }
         "mode" => {
             out.push_str(&format!(
                 "{}\n\n",
-                ui::bold("pliers mode [chinese|english] [选项]")
+                ui::bold("pliers mode [chinese|english|toggle] [选项]")
             ));
-            out.push_str("不带参数打印当前模式（「中」或「英」）；带参数则直接切换。\n\n");
-            out.push_str(&ui::heading("选项"));
-            out.push('\n');
-            out.push_str(&line_opt("-q, --quiet", "切换时不在光标处弹出提示小方块"));
-        }
-        "toggle" => {
-            out.push_str(&format!("{}\n\n", ui::bold("pliers toggle [选项]")));
-            out.push_str("切换运行中实例的中英文模式（等同于按切换快捷键）。\n\n");
+            out.push_str("不带参数打印当前模式（「中」或「英」）；带参数则切换到指定模式或翻转一次（toggle）。\n\n");
             out.push_str(&ui::heading("选项"));
             out.push('\n');
             out.push_str(&line_opt("-q, --quiet", "切换时不在光标处弹出提示小方块"));
@@ -522,11 +421,7 @@ pub fn subcommand(cmd: &str) -> String {
             out.push('\n');
             out.push_str(&line_cmd(
                 "pliers dict",
-                "终端下直接打开词包管理页（空格 启用/停用；i 下载 u 更新 d 删除，大写=全部；管道/脚本下打印列表）",
-            ));
-            out.push_str(&line_cmd(
-                "pliers dict manage",
-                "一键勾选全部词包（未装自动下载，已装直接开启/关闭）",
+                "终端下直接打开词包管理页（空格 启用/停用；i 下载 u 更新 d 删除，大写=全部；管道下打印列表）",
             ));
             out.push_str(&line_cmd(
                 "pliers dict list [--json]",
@@ -535,6 +430,10 @@ pub fn subcommand(cmd: &str) -> String {
             out.push_str(&line_cmd(
                 "pliers dict install [包名...]",
                 "下载安装词包并启用（省包名进入交互多选；支持 all / cn / en）",
+            ));
+            out.push_str(&line_cmd(
+                "pliers dict update [包名...|all]",
+                "按 .sha256 增量更新已安装的官方词包（-f/--force 强制重下）",
             ));
             out.push_str(&line_cmd(
                 "pliers dict enable [包名...]",
@@ -553,8 +452,8 @@ pub fn subcommand(cmd: &str) -> String {
                 "导入自定义词包（--kind pinyin|english --name <包名>）",
             ));
             out.push_str(&line_cmd(
-                "pliers dict update [包名...|all]",
-                "更新已安装的官方词包",
+                "pliers dict build <种类> [文件]",
+                "本地构建词库（pinyin [--refresh] | wubi <码表.txt> | english [词表]）",
             ));
             out.push_str(&line_cmd("pliers dict dir", "打印本地词包目录路径"));
             out.push('\n');

@@ -78,24 +78,26 @@ pub trait Scheme {
     }
 }
 
-/// 把好几个码的查询结果并起来：按分数排序、去重，并保留综合得分（词频 + 用户调频）。
+/// 把好几个码的查询结果并起来：按分数排序、去重，并保留综合得分（词频 + 用户调频）与命中的码。
 ///
 /// 为什么要并：一次输入可能对应好几个码 —— `xian` 既是「先」(xian) 也是「西安」(xi an)；
 /// `nih` 的尾巴 `h` 要补成 ha/hai/…/hao。每个码单独查都是一次精确命中（快），
 /// 但合起来才对用户有意义，而且必须按分数重排，不能让「妮好」压过「你好」
-fn merge(dict: &Dict, scheme: &str, codes: &[String], limit: usize) -> Vec<(String, i64)> {
+fn merge(dict: &Dict, scheme: &str, codes: &[String], limit: usize) -> Vec<(String, i64, String)> {
     // 每个码多取一点，合并去重之后才够 limit 个
     let per_code = limit.max(4);
-    let mut scored: Vec<(String, i64)> = Vec::new();
+    let mut scored: Vec<(String, i64, String)> = Vec::new();
     for code in codes {
-        scored.extend(dict.exact(scheme, code, per_code));
+        for (text, score) in dict.exact(scheme, code, per_code) {
+            scored.push((text, score, code.clone()));
+        }
     }
-    scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+    scored.sort_by_key(|(_, score, _)| std::cmp::Reverse(*score));
 
-    let mut out: Vec<(String, i64)> = Vec::with_capacity(limit);
-    for (text, score) in scored {
-        if !out.iter().any(|(old, _)| old == &text) {
-            out.push((text, score));
+    let mut out: Vec<(String, i64, String)> = Vec::with_capacity(limit);
+    for (text, score, code) in scored {
+        if !out.iter().any(|(old, _, _)| old == &text) {
+            out.push((text, score, code));
             if out.len() >= limit {
                 break;
             }
@@ -105,28 +107,25 @@ fn merge(dict: &Dict, scheme: &str, codes: &[String], limit: usize) -> Vec<(Stri
 }
 
 /// 整串匹配的那批候选。`dict_words` 是词库里真有的词，`built` 是整句拼出来的 ——
-/// 两者按统一权重尺度（词库得分 vs 整句纯语料等效权重 + 整句自身 `user_word` 调频）公平排序：
+/// 两者按统一权重尺度（词库得分 vs 整句纯语料等效权重 + 整句自身按码调频）公平排序：
 ///
 /// * 高频词库词（如「你好」「时候」「时间」）基础权重远高于两个单字拼出的非词组合，稳居首位；
 /// * 极冷门词库词（如权重仅 52 的「事妈」）不会压过高频自然整句（如「是吗」）；
 /// * 整句等效权重仅由纯语料基线 `base_score` 换算，不会因单字词频或个人 bigram 经 `exp()`
 ///   爆炸成 8000 万而把真实词库词锁死在后面；
-/// * 用户反复选中任意候选后，其 `user_word` 调频分能公平翻盘。
+/// * 用户反复选中任意候选后，其个人调频分能公平翻盘。
 fn whole(
     dict: &Dict,
     input: &str,
-    dict_words: Vec<(String, i64)>,
+    dict_words: Vec<(String, i64, String)>,
     built: Vec<sentence::SentenceCandidate>,
 ) -> Vec<Candidate> {
     if built.is_empty() {
         return dict_words
             .into_iter()
-            .map(|(text, _)| Candidate::whole(text, input).from_dict())
+            .map(|(text, _, code)| Candidate::whole(text, input).from_dict().with_code(code))
             .collect();
     }
-
-    let built_texts: Vec<String> = built.iter().map(|item| item.text.clone()).collect();
-    let built_boosts = dict.user_boost_scores(&built_texts);
 
     // 只有整句候选、没有词库整词时：先按用户整句调频排，同档保留 Viterbi 完整顺序
     //（含个人 bigram、静态语言模型与上文穿透）
@@ -134,10 +133,12 @@ fn whole(
         let mut ranked: Vec<(Candidate, i64, f64)> = built
             .into_iter()
             .map(|item| {
-                let boost = built_boosts.get(&item.text).copied().unwrap_or(0);
+                let boost = dict.user_boost_score_for(&item.code, &item.text);
                 let viterbi = item.score;
                 (
-                    Candidate::whole(item.text, input).with_segments(item.segments),
+                    Candidate::whole(item.text, input)
+                        .with_segments(item.segments)
+                        .with_code(item.code),
                     boost,
                     viterbi,
                 )
@@ -150,17 +151,17 @@ fn whole(
     // (候选, 统一尺度得分, 来源优先级：词库词同分略优, Viterbi 次级排序分)
     let mut combined: Vec<(Candidate, i64, bool, f64)> =
         Vec::with_capacity(dict_words.len() + built.len());
-    for (text, score) in dict_words {
+    for (text, score, code) in dict_words {
         combined.push((
-            Candidate::whole(text, input).from_dict(),
+            Candidate::whole(text, input).from_dict().with_code(code),
             score,
             true,
             f64::NEG_INFINITY,
         ));
     }
     for item in built {
-        // 已在词库整词中的候选保留其精确词库得分（含一次 user_word 调频），
-        // 不再用 Viterbi 分覆盖，避免 user_word 重复叠加
+        // 已在词库整词中的候选保留其精确词库得分（含一次个人调频），
+        // 不再用 Viterbi 分覆盖，避免调频重复叠加
         if let Some((existing, _, _, viterbi)) =
             combined.iter_mut().find(|(c, _, _, _)| c.text == item.text)
         {
@@ -172,10 +173,12 @@ fn whole(
             }
             continue;
         }
-        let boost = built_boosts.get(&item.text).copied().unwrap_or(0);
+        let boost = dict.user_boost_score_for(&item.code, &item.text);
         let score = sentence::equivalent_weight(&item.text, item.base_score).saturating_add(boost);
         combined.push((
-            Candidate::whole(item.text, input).with_segments(item.segments),
+            Candidate::whole(item.text, input)
+                .with_segments(item.segments)
+                .with_code(item.code),
             score,
             false,
             item.score,
@@ -187,6 +190,21 @@ fn whole(
             .then_with(|| b.2.cmp(&a.2))
             .then_with(|| b.3.total_cmp(&a.3))
     });
+    // 若第 1 位是无个人调频的纯表情/符号（例如词库里仅存在表情，而中文短语由整句拼出），
+    // 把最靠前的正常中文候选提到第 1 位，表情紧随其后便于速选
+    if let Some((first, _, _, _)) = combined.first()
+        && crate::dict::is_symbol_only_text(&first.text)
+        && first
+            .code
+            .as_deref()
+            .is_none_or(|c| dict.user_boost_score_for(c, &first.text) == 0)
+        && let Some(pos) = combined
+            .iter()
+            .position(|(c, _, _, _)| !crate::dict::is_symbol_only_text(&c.text))
+    {
+        let top_normal = combined.remove(pos);
+        combined.insert(0, top_normal);
+    }
     combined.into_iter().map(|(c, _, _, _)| c).collect()
 }
 
@@ -262,9 +280,13 @@ fn prefix_candidates(
         let words = merge(dict, scheme, std::slice::from_ref(code), per_tier);
         if !words.is_empty() {
             let mut added = false;
-            for (text, _) in words {
+            for (text, _, matched_code) in words {
                 if !out.iter().any(|old| old.text == text) {
-                    out.push(Candidate::partial(text, *consumed).from_dict());
+                    out.push(
+                        Candidate::partial(text, *consumed)
+                            .from_dict()
+                            .with_code(matched_code),
+                    );
                     added = true;
                 }
             }
@@ -280,9 +302,13 @@ fn prefix_candidates(
     // 2) 最短的那段（一个音节）：让用户能一个字一个字地走 ——
     //    不然长句子只能整词整词地选，细不到单字
     if let Some((code, consumed)) = prefix_codes.last() {
-        for (text, _) in merge(dict, scheme, std::slice::from_ref(code), per_prefix) {
+        for (text, _, matched_code) in merge(dict, scheme, std::slice::from_ref(code), per_prefix) {
             if !out.iter().any(|old| old.text == text) {
-                out.push(Candidate::partial(text, *consumed).from_dict());
+                out.push(
+                    Candidate::partial(text, *consumed)
+                        .from_dict()
+                        .with_code(matched_code),
+                );
             }
         }
     }
@@ -547,9 +573,9 @@ impl Scheme for FullPinyin {
         // 精确整词与精确整句按统一尺度排序 → 补全词 → 简拼词（去重），避免冷门词压过高频整句，
         // 也不让简拼抢走完整拼音（ni / xian / nihao）的位置
         let mut out = whole(dict, input, exact_words, built);
-        for (text, _) in extra_words {
+        for (text, _, code) in extra_words {
             if !out.iter().any(|c| c.text == text) {
-                out.push(Candidate::whole(text, input).from_dict());
+                out.push(Candidate::whole(text, input).from_dict().with_code(code));
             }
         }
 
@@ -564,9 +590,9 @@ impl Scheme for FullPinyin {
             && (2..=6).contains(&input.len())
             && input.bytes().all(|b| b.is_ascii_lowercase())
         {
-            for (text, _) in dict.abbreviations(input, limit) {
+            for (text, _, code) in dict.abbreviations_with_code(input, limit) {
                 if !out.iter().any(|c| c.text == text) {
-                    out.push(Candidate::whole(text, input).from_dict());
+                    out.push(Candidate::whole(text, input).from_dict().with_code(code));
                 }
             }
         }
@@ -1316,33 +1342,31 @@ impl Scheme for CodeTable {
 
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate> {
         // 1. 收集精确命中（内存词条 + SQLite 词库）
-        let mut exact_scored: Vec<(String, i64)> = dict.exact(&self.name, input, limit);
+        let mut exact_scored: Vec<(String, i64, String)> = dict
+            .exact(&self.name, input, limit)
+            .into_iter()
+            .map(|(text, score)| (text, score, input.to_string()))
+            .collect();
         if !self.memory_entries.is_empty() {
-            let mem_exact: Vec<(String, i64)> = self
-                .memory_entries
-                .iter()
-                .filter(|(code, _, _)| code == input)
-                .map(|(_, text, weight)| (text.clone(), *weight))
-                .collect();
-            if !mem_exact.is_empty() {
-                let texts: Vec<String> = mem_exact.iter().map(|(t, _)| t.clone()).collect();
-                let boosts = dict.boosts(&texts);
-                for (text, weight) in mem_exact {
-                    let count = boosts
-                        .get(&text)
-                        .copied()
-                        .unwrap_or(0)
+            for (code, text, weight) in &self.memory_entries {
+                if code == input {
+                    let count = dict
+                        .boost_count_for(code, text)
                         .min(crate::dict::USER_BOOST_CAP);
-                    exact_scored.push((text, weight + count * crate::dict::USER_BOOST));
+                    exact_scored.push((
+                        text.clone(),
+                        weight.saturating_add(count * crate::dict::USER_BOOST),
+                        code.clone(),
+                    ));
                 }
             }
         }
-        exact_scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        exact_scored.sort_by_key(|(_, score, _)| std::cmp::Reverse(*score));
 
-        let mut out: Vec<String> = Vec::new();
-        for (text, _) in exact_scored {
-            if !out.contains(&text) {
-                out.push(text);
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (text, _, code) in exact_scored {
+            if !out.iter().any(|(old, _)| old == &text) {
+                out.push((text, code));
                 if out.len() >= limit {
                     break;
                 }
@@ -1351,31 +1375,26 @@ impl Scheme for CodeTable {
 
         // 2. 前缀命中（开启 prefix_match 且还没凑满 limit）
         if self.prefix_match && out.len() < limit {
-            let mut prefix_scored: Vec<(String, i64)> = dict.prefix(&self.name, input, limit);
+            let mut prefix_scored: Vec<(String, i64, String)> =
+                dict.prefix_with_code(&self.name, input, limit);
             if !self.memory_entries.is_empty() {
-                let mem_prefix: Vec<(String, i64)> = self
-                    .memory_entries
-                    .iter()
-                    .filter(|(code, _, _)| code != input && code.starts_with(input))
-                    .map(|(_, text, weight)| (text.clone(), *weight))
-                    .collect();
-                if !mem_prefix.is_empty() {
-                    let texts: Vec<String> = mem_prefix.iter().map(|(t, _)| t.clone()).collect();
-                    let boosts = dict.boosts(&texts);
-                    for (text, weight) in mem_prefix {
-                        let count = boosts
-                            .get(&text)
-                            .copied()
-                            .unwrap_or(0)
+                for (code, text, weight) in &self.memory_entries {
+                    if code != input && code.starts_with(input) {
+                        let count = dict
+                            .boost_count_for(code, text)
                             .min(crate::dict::USER_BOOST_CAP);
-                        prefix_scored.push((text, weight + count * crate::dict::USER_BOOST));
+                        prefix_scored.push((
+                            text.clone(),
+                            weight.saturating_add(count * crate::dict::USER_BOOST),
+                            code.clone(),
+                        ));
                     }
                 }
             }
-            prefix_scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
-            for (text, _) in prefix_scored {
-                if !out.contains(&text) {
-                    out.push(text);
+            prefix_scored.sort_by_key(|(_, score, _)| std::cmp::Reverse(*score));
+            for (text, _, code) in prefix_scored {
+                if !out.iter().any(|(old, _)| old == &text) {
+                    out.push((text, code));
                     if out.len() >= limit {
                         break;
                     }
@@ -1385,7 +1404,7 @@ impl Scheme for CodeTable {
 
         // 码表方案没有"分段"这回事：码就是码，一次打完
         out.into_iter()
-            .map(|text| Candidate::whole(text, input).from_dict())
+            .map(|(text, code)| Candidate::whole(text, input).from_dict().with_code(code))
             .collect()
     }
 }

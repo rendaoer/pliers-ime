@@ -57,10 +57,11 @@ const MAX_SENTENCE_BASE_WEIGHT: i64 = 250_000;
 /// 每条边最多看几个同音词（第 1 个永远保留，第 2..=5 个在分数接近第 1 名或命中 bigram 时放行）
 const EDGE_WORDS: usize = 5;
 
-/// 整句候选（附带切出来的词段、完整 Viterbi 分与纯语料基线分）
+/// 整句候选（附带切出来的词段、完整拼音码、完整 Viterbi 分与纯语料基线分）
 #[derive(Debug, Clone)]
 pub struct SentenceCandidate {
     pub text: String,
+    pub code: String,
     pub segments: Vec<String>,
     /// 完整 Viterbi 得分（含个人词频、个人 bigram、静态语言模型与上文穿透）
     pub score: f64,
@@ -245,14 +246,15 @@ fn build_paths(
 }
 
 /// 收尾：按分数从高到低、按文字去重、最多 `limit` 条。
-fn finish_detailed(mut best: Vec<Path>, limit: usize) -> Vec<SentenceCandidate> {
-    best.sort_by(|a, b| b.score.total_cmp(&a.score));
+fn finish_detailed(mut best: Vec<(Path, String)>, limit: usize) -> Vec<SentenceCandidate> {
+    best.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
     let mut out: Vec<SentenceCandidate> = Vec::with_capacity(limit);
-    for path in best {
+    for (path, code) in best {
         let text = path.text();
         if !text.is_empty() && !out.iter().any(|old| old.text == text) {
             out.push(SentenceCandidate {
                 text,
+                code,
                 segments: path.words,
                 score: path.score,
                 base_score: path.base_score,
@@ -302,8 +304,13 @@ pub fn detailed_candidates(
     if syllables.len() < 2 || limit == 0 {
         return Vec::new();
     }
+    let full_code = syllables.join(" ");
     let mut paths = build_paths(dict, scheme, syllables, prev_word);
-    let mut out = finish_detailed(std::mem::take(&mut paths[syllables.len()]), limit);
+    let tagged: Vec<(Path, String)> = std::mem::take(&mut paths[syllables.len()])
+        .into_iter()
+        .map(|p| (p, full_code.clone()))
+        .collect();
+    let mut out = finish_detailed(tagged, limit);
     // 比第一名低太多的整句，多半是某个词被拆成两个高频单字凑出来的
     //（天气 → 天+其），列出来只会把有用的候选挤下去
     if let Some(best) = out.first().map(|item| item.score) {
@@ -411,8 +418,10 @@ pub fn detailed_candidates_with_tail(
     }
 
     let paths = build_paths(dict, scheme, prefix, prev_word);
-    let mut finals: Vec<Path> = Vec::new();
+    let prefix_joined = prefix.join(" ");
+    let mut finals: Vec<(Path, String)> = Vec::new();
     for tail in tails {
+        let full_code = format!("{prefix_joined} {tail}");
         // 句尾那个词必须含 tail，所以从 start 到句尾正好是「剩下几个前缀音节 + tail」
         for start in 0..=count {
             let len = count + 1 - start;
@@ -450,11 +459,14 @@ pub fn detailed_candidates_with_tail(
                     };
                     let mut words = path.words.clone();
                     words.push(word.clone());
-                    finals.push(Path {
-                        score: path.score + gain + bonus,
-                        base_score: path.base_score + base_gain + internal_static,
-                        words,
-                    });
+                    finals.push((
+                        Path {
+                            score: path.score + gain + bonus,
+                            base_score: path.base_score + base_gain + internal_static,
+                            words,
+                        },
+                        full_code.clone(),
+                    ));
                 }
             }
         }

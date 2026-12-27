@@ -66,6 +66,15 @@ pub const USER_SCHEMA: &[&str] = &[
         count INTEGER NOT NULL DEFAULT 0,
         last_used INTEGER NOT NULL DEFAULT 0
     )",
+    // 按「输入码 + 词」维度记录个人词频（如 `ne`→呢 与 `ni`→呢 严格隔离，
+    // 防止多音字/多码表情的高频读音跨读音污染冷门读音）
+    "CREATE TABLE IF NOT EXISTS user.user_code_word (
+        code      TEXT NOT NULL,
+        text      TEXT NOT NULL,
+        count     INTEGER NOT NULL DEFAULT 0,
+        last_used INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (code, text)
+    )",
     // 用户用"分段上屏"自己拼出来的句子：键是**他敲的那串原文**，
     // 下次敲同一串就直接把这句话给他。跟 user_word 分开是因为这里要带拼音（键）
     "CREATE TABLE IF NOT EXISTS user.user_phrase (
@@ -268,6 +277,12 @@ fn prune_tables(conn: &Connection, prefix: &str, now: i64) -> Result<usize> {
     )?;
     removed += conn.execute(
         &format!(
+            "DELETE FROM {prefix}user_code_word WHERE count <= 1 AND last_used > 0 AND last_used < ?1"
+        ),
+        rusqlite::params![cutoff],
+    )?;
+    removed += conn.execute(
+        &format!(
             "DELETE FROM {prefix}user_bigram WHERE count <= 1 AND last_used > 0 AND last_used < ?1"
         ),
         rusqlite::params![cutoff],
@@ -276,6 +291,16 @@ fn prune_tables(conn: &Connection, prefix: &str, now: i64) -> Result<usize> {
         &format!(
             "DELETE FROM {prefix}user_word WHERE rowid NOT IN (
                  SELECT rowid FROM {prefix}user_word
+                 ORDER BY count DESC, last_used DESC
+                 LIMIT ?1
+             )"
+        ),
+        rusqlite::params![MAX_USER_WORDS],
+    )?;
+    removed += conn.execute(
+        &format!(
+            "DELETE FROM {prefix}user_code_word WHERE rowid NOT IN (
+                 SELECT rowid FROM {prefix}user_code_word
                  ORDER BY count DESC, last_used DESC
                  LIMIT ?1
              )"
@@ -301,6 +326,13 @@ fn ensure_standalone_user_tables(conn: &Connection) -> Result<()> {
             text TEXT PRIMARY KEY,
             count INTEGER NOT NULL DEFAULT 0,
             last_used INTEGER NOT NULL DEFAULT 0
+        )",
+        "CREATE TABLE IF NOT EXISTS user_code_word (
+            code TEXT NOT NULL,
+            text TEXT NOT NULL,
+            count INTEGER NOT NULL DEFAULT 0,
+            last_used INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (code, text)
         )",
         "CREATE TABLE IF NOT EXISTS user_phrase (
             code TEXT NOT NULL,
@@ -342,7 +374,7 @@ pub fn user_stats_at(user_path: &Path) -> Result<UserStats> {
     };
     let file_bytes = std::fs::metadata(user_path).map(|m| m.len()).unwrap_or(0);
     Ok(UserStats {
-        words: count_of("user_word")?,
+        words: count_of("user_word")? + count_of("user_code_word")?,
         phrases: count_of("user_phrase")?,
         bigrams: count_of("user_bigram")?,
         hidden: count_of("user_hidden")?,
@@ -360,12 +392,16 @@ pub fn clear_user_data_at(user_path: &Path, scope: ClearScope) -> Result<usize> 
     let removed = match scope {
         ClearScope::All => {
             conn.execute("DELETE FROM user_word", ())?
+                + conn.execute("DELETE FROM user_code_word", ())?
                 + conn.execute("DELETE FROM user_phrase", ())?
                 + conn.execute("DELETE FROM user_bigram", ())?
                 + conn.execute("DELETE FROM user_hidden", ())?
         }
         ClearScope::Bigrams => conn.execute("DELETE FROM user_bigram", ())?,
-        ClearScope::Words => conn.execute("DELETE FROM user_word", ())?,
+        ClearScope::Words => {
+            conn.execute("DELETE FROM user_word", ())?
+                + conn.execute("DELETE FROM user_code_word", ())?
+        }
         ClearScope::Phrases => conn.execute("DELETE FROM user_phrase", ())?,
         ClearScope::Hidden => conn.execute("DELETE FROM user_hidden", ())?,
     };
@@ -423,8 +459,9 @@ pub const ENGLISH_HIDE_KEY: &str = "#english";
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-/// 判断词条是否为纯表情/符号（不含汉字与字母数字），用于避免 Emoji 混入整句 Viterbi 或简拼索引
-fn is_symbol_only_text(text: &str) -> bool {
+/// 判断词条是否为纯表情/符号（不含汉字与字母数字），用于避免 Emoji 混入整句 Viterbi、简拼索引，
+/// 以及避免无个人调频的表情抢占正常汉字词的第 1 位候选
+pub(crate) fn is_symbol_only_text(text: &str) -> bool {
     !text.is_empty()
         && !text.chars().any(|ch| {
             ch.is_ascii_alphanumeric()
@@ -436,6 +473,21 @@ fn is_symbol_only_text(text: &str) -> bool {
                         | 0x20000..=0x323AF
                 )
         })
+}
+
+/// 判断单个字符是否为 CJK 汉字（用于识别旧版无码 `user_word` 中的多音单字）
+fn is_single_cjk_char(text: &str) -> bool {
+    let mut chars = text.chars();
+    let Some(ch) = chars.next() else {
+        return false;
+    };
+    if chars.next().is_some() {
+        return false;
+    }
+    matches!(
+        ch as u32,
+        0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0x20000..=0x323AF
+    )
 }
 
 /// 兼容已下载的旧版万象词库：库里把「嗯」及其短语存成 `n` / `ng`（如 `ng ng` = 嗯嗯、`ng heng` = 嗯哼）。
@@ -505,6 +557,11 @@ fn detect_pack_weight_cap(pack: &Path, conn: &Connection) -> Option<i64> {
 }
 
 type ExactCache = std::collections::HashMap<(String, String), Vec<(String, i64)>>;
+type UserStat = (i64, i64);
+type UserCodeWords =
+    std::collections::HashMap<String, std::collections::HashMap<String, UserStat>>;
+type AbbrIndex = std::collections::HashMap<String, Vec<(String, i64, String)>>;
+type ExactCandidateRow = (String, i64, Option<UserStat>);
 
 /// 只读分类词包连接及运行时权重封顶
 struct ExtraDb {
@@ -528,14 +585,18 @@ pub struct Dict {
     /// 个人 bigram 缓存：prev -> (next -> count)，启动时从 user.user_bigram 读一次，
     /// 写入/删除同步更新。整句 Viterbi 内层循环查它不走 SQL（零延迟）
     bigrams: std::cell::RefCell<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
-    /// 个人词频缓存：text -> (count, last_used)，启动时从 user.user_word 读一次，
-    /// 写入/删除/淘汰同步更新。多词包查词与简拼调频直接走内存 O(1)（零 SQL 延迟）
-    user_words: std::cell::RefCell<std::collections::HashMap<String, (i64, i64)>>,
+    /// 个人词频缓存（无码兼容/英文词）：text -> (count, last_used)，启动时从 user.user_word 读一次，
+    /// 写入/删除/淘汰同步更新。多词包查词与英文调频直接走内存 O(1)（零 SQL 延迟）
+    user_words: std::cell::RefCell<std::collections::HashMap<String, UserStat>>,
+    /// 按码隔离的个人词频缓存：code -> (text -> (count, last_used))，启动时从 user.user_code_word 读一次，
+    /// 写入/删除/淘汰同步更新，杜绝多音字（如 `ne`→呢 污染 `ni`→你）与多码表情跨读音串频
+    user_code_words: std::cell::RefCell<UserCodeWords>,
     /// 只读词条基础权重缓存：`(scheme, code) -> 按权重降序的 top-N 词`。
     /// 连续打字时相邻按键反复查同一批音节/词段，命中后完全跳过 SQLite（零延迟）
     exact_cache: std::cell::RefCell<ExactCache>,
-    /// 全拼首字母简拼索引（懒加载）：首次查简拼时构建一次，双拼/码表方案完全不触发（零启动开销）
-    abbr_index: std::cell::OnceCell<std::collections::HashMap<String, Vec<(String, i64)>>>,
+    /// 全拼首字母简拼索引（懒加载）：`abbr -> Vec<(text, weight, code)>`，
+    /// 首次查简拼时构建一次，双拼/码表方案完全不触发（零启动开销）
+    abbr_index: std::cell::OnceCell<AbbrIndex>,
 }
 
 impl Dict {
@@ -578,6 +639,7 @@ impl Dict {
             complained: std::cell::Cell::new(false),
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
+            user_code_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             abbr_index: std::cell::OnceCell::new(),
         };
@@ -593,6 +655,7 @@ impl Dict {
         }
         dict.load_bigrams()?;
         dict.load_user_words()?;
+        let _ = dict.migrate_polyphone_user_words();
         Ok(dict)
     }
 
@@ -624,6 +687,7 @@ impl Dict {
             complained: std::cell::Cell::new(false),
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
+            user_code_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             abbr_index: std::cell::OnceCell::new(),
         };
@@ -683,6 +747,7 @@ impl Dict {
         if !syl_set.is_empty() {
             dict.syllables = syl_set.into_iter().collect();
         }
+        let _ = dict.migrate_polyphone_user_words();
         Ok(dict)
     }
 
@@ -772,20 +837,237 @@ impl Dict {
     }
 
     fn load_user_words(&self) -> Result<()> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT text, count, last_used FROM user.user_word")?;
-        let mut rows = stmt.query(())?;
-        let mut map = self.user_words.borrow_mut();
-        while let Some(row) = rows.next()? {
-            let text: String = row.get(0)?;
-            let count: i64 = row.get(1)?;
-            let last_used: i64 = row.get(2)?;
-            if count > 0 {
-                map.insert(text, (count, last_used));
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT text, count, last_used FROM user.user_word")?;
+            let mut rows = stmt.query(())?;
+            let mut map = self.user_words.borrow_mut();
+            map.clear();
+            while let Some(row) = rows.next()? {
+                let text: String = row.get(0)?;
+                let count: i64 = row.get(1)?;
+                let last_used: i64 = row.get(2)?;
+                if count > 0 {
+                    map.insert(text, (count, last_used));
+                }
+            }
+        }
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT code, text, count, last_used FROM user.user_code_word")?;
+            let mut rows = stmt.query(())?;
+            let mut map = self.user_code_words.borrow_mut();
+            map.clear();
+            while let Some(row) = rows.next()? {
+                let code: String = row.get(0)?;
+                let text: String = row.get(1)?;
+                let count: i64 = row.get(2)?;
+                let last_used: i64 = row.get(3)?;
+                if count > 0 {
+                    map.entry(code).or_default().insert(text, (count, last_used));
+                }
             }
         }
         Ok(())
+    }
+
+    /// 一次性升级迁移：把旧版无码 `user_word` 中的**多音汉字**迁到其主读音对应的
+    /// `user_code_word(code, text)`，并清理旧版无码表情记录，立刻修复老用户 `ni`→呢、
+    /// `di`→的、`hu`→和、`du`→都、`liao`→了、`kuai`→会、`mo`→没/无 等跨读音污染。
+    ///
+    /// 通过 `PRAGMA user.user_version = 1` 保证只执行一次（后续启动零开销）；
+    /// 单读音汉字与多字词保持原样，确保老数据与兼容性无损。
+    fn migrate_polyphone_user_words(&self) -> Result<()> {
+        let version: i64 = self
+            .conn
+            .query_row("PRAGMA user.user_version", (), |row| row.get(0))
+            .unwrap_or(0);
+        if version >= 1 {
+            return Ok(());
+        }
+
+        // 只有在确实挂载了拼音词库数据时才执行迁移并标记版本（避免 open_user_only 提前跳过）
+        let has_pinyin = std::iter::once(&self.conn)
+            .chain(self.extra_dbs.iter().map(|e| &e.conn))
+            .any(|conn| {
+                conn.query_row(
+                    "SELECT 1 FROM word WHERE scheme = 'pinyin' LIMIT 1",
+                    (),
+                    |row| row.get::<_, i64>(0),
+                )
+                .is_ok()
+            });
+        if !has_pinyin {
+            return Ok(());
+        }
+
+        let (legacy_singles, legacy_symbols): (Vec<(String, i64, i64)>, Vec<String>) = {
+            let uw = self.user_words.borrow();
+            let mut singles = Vec::new();
+            let mut symbols = Vec::new();
+            for (text, &(count, last_used)) in uw.iter() {
+                if is_symbol_only_text(text) {
+                    symbols.push(text.clone());
+                } else if is_single_cjk_char(text) {
+                    singles.push((text.clone(), count, last_used));
+                }
+            }
+            (singles, symbols)
+        };
+
+        if legacy_singles.is_empty() && legacy_symbols.is_empty() {
+            let _ = self.conn.execute("PRAGMA user.user_version = 1", ());
+            return Ok(());
+        }
+
+        let target_set: std::collections::HashSet<&str> =
+            legacy_singles.iter().map(|(t, _, _)| t.as_str()).collect();
+        // text -> (不同拼音读音集合, 最高权重读音, 最高权重)
+        let mut readings: std::collections::HashMap<
+            String,
+            (std::collections::HashSet<String>, String, i64),
+        > = std::collections::HashMap::new();
+
+        if !target_set.is_empty() {
+            let sql = "SELECT text, weight FROM word WHERE scheme = 'pinyin' AND code = ?1";
+            let dbs = std::iter::once((&self.conn, None))
+                .chain(self.extra_dbs.iter().map(|e| (&e.conn, e.weight_cap)));
+            for (conn, cap) in dbs {
+                if cap.is_some_and(|c| c <= 500) {
+                    continue;
+                }
+                let Ok(mut stmt) = conn.prepare_cached(sql) else {
+                    continue;
+                };
+                for syl in &self.syllables {
+                    let Ok(mut rows) = stmt.query(rusqlite::params![syl]) else {
+                        continue;
+                    };
+                    while let Ok(Some(row)) = rows.next() {
+                        let Ok(text) = row.get::<_, String>(0) else {
+                            continue;
+                        };
+                        if !target_set.contains(text.as_str()) {
+                            continue;
+                        }
+                        let Ok(raw_weight) = row.get::<_, i64>(1) else {
+                            continue;
+                        };
+                        let weight = cap.map_or(raw_weight, |c| raw_weight.min(c));
+                        readings
+                            .entry(text)
+                            .and_modify(|(codes, best_code, best_w)| {
+                                codes.insert(syl.clone());
+                                if weight > *best_w {
+                                    *best_w = weight;
+                                    *best_code = syl.clone();
+                                }
+                            })
+                            .or_insert_with(|| {
+                                let mut codes = std::collections::HashSet::new();
+                                codes.insert(syl.clone());
+                                (codes, syl.clone(), weight)
+                            });
+                    }
+                }
+            }
+        }
+
+        self.with_user_tx(|| {
+            for (text, count, last_used) in &legacy_singles {
+                if let Some((codes, best_code, _)) = readings.get(text)
+                    && codes.len() >= 2
+                {
+                    let _ = self.conn.execute(
+                        "INSERT INTO user.user_code_word (code, text, count, last_used)
+                         VALUES (?1, ?2, ?3, ?4)
+                         ON CONFLICT(code, text) DO UPDATE SET
+                             count = MAX(count, ?3),
+                             last_used = MAX(last_used, ?4)",
+                        rusqlite::params![best_code, text, count, last_used],
+                    );
+                    let _ = self.conn.execute(
+                        "DELETE FROM user.user_word WHERE text = ?1",
+                        rusqlite::params![text],
+                    );
+                }
+            }
+            for sym in &legacy_symbols {
+                let _ = self.conn.execute(
+                    "DELETE FROM user.user_word WHERE text = ?1",
+                    rusqlite::params![sym],
+                );
+            }
+        });
+
+        let _ = self.conn.execute("PRAGMA user.user_version = 1", ());
+        self.load_user_words()?;
+        Ok(())
+    }
+
+    /// 按 `(code, text)` 查个人词频 `(count, last_used)`：
+    /// 优先命中按码隔离的 `user_code_word`，未命中且非纯符号/表情时再回退兼容无码 `user_word`
+    fn lookup_user_stat(&self, code: &str, text: &str) -> Option<(i64, i64)> {
+        if let Some(&stat) = self
+            .user_code_words
+            .borrow()
+            .get(code)
+            .and_then(|m| m.get(text))
+        {
+            return Some(stat);
+        }
+        if is_symbol_only_text(text) {
+            return None;
+        }
+        self.user_words.borrow().get(text).copied()
+    }
+
+    /// 对同一 `code` 下的一组 `(text, base_weight, user_stat)` 叠加个人调频并排序：
+    /// 1. 优先按 `(code, text)` 命中 `user_code_word`，避免多音字跨读音串频；
+    /// 2. 未被用户显式选过的纯表情/符号候选绝不抢占非符号正常词的第 1 位（仍留在第一页便于速选）
+    fn rank_exact_with_stats(
+        candidates: Vec<ExactCandidateRow>,
+        limit: usize,
+    ) -> Vec<(String, i64)> {
+        if candidates.is_empty() || limit == 0 {
+            return Vec::new();
+        }
+        let now = now_unix_secs();
+        let mut scored: Vec<(String, i64, bool, bool)> = candidates
+            .into_iter()
+            .map(|(text, weight, stat)| {
+                let is_sym = is_symbol_only_text(&text);
+                let boost = stat.map_or(0, |(count, last_used)| {
+                    let c = count.min(USER_BOOST_CAP);
+                    let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                    c * USER_BOOST + rec
+                });
+                (text, weight.saturating_add(boost), is_sym, boost > 0)
+            })
+            .collect();
+
+        if let Some(top_normal) = scored
+            .iter()
+            .filter(|(_, _, is_sym, _)| !*is_sym)
+            .map(|(_, score, _, _)| *score)
+            .max()
+        {
+            let cap = top_normal.saturating_sub(1);
+            for (_, score, is_sym, has_boost) in &mut scored {
+                if *is_sym && !*has_boost && *score > cap {
+                    *score = cap;
+                }
+            }
+        }
+
+        scored.sort_by_key(|(_, score, _, _)| std::cmp::Reverse(*score));
+        scored.truncate(limit);
+        scored
+            .into_iter()
+            .map(|(text, score, _, _)| (text, score))
+            .collect()
     }
 
     /// 把一轮上屏触发的多笔 `user.db` 写入合并进单个事务，避免多次落盘开销
@@ -803,66 +1085,76 @@ impl Dict {
         }
     }
 
-    /// 一个**完整**的码对应哪些词，按权重从高到低（融合历史词频与近期活跃加分）。
+    /// 一个**完整**的码对应哪些词，按权重从高到低（融合按码隔离的历史词频与近期活跃加分）。
     /// 返回 `(词, 分数)`：一次输入可能对应好几个码（`xian` 既是「先」也是「西安」），
     /// 要把它们并起来重新排序，所以分数得一起带出来
     pub fn exact(&self, scheme: &str, code: &str, limit: usize) -> Vec<(String, i64)> {
-        if self.extra_dbs.is_empty() {
-            let now = now_unix_secs();
-            return self.query(
-                "SELECT w.text,
-                        w.weight
-                        + MIN(COALESCE(u.count, 0), ?3) * ?4
-                        + CASE
-                            WHEN COALESCE(u.count, 0) > 0 AND COALESCE(u.last_used, 0) > 0 THEN
-                                CASE
-                                    WHEN (?6 - u.last_used) BETWEEN 0 AND 600 THEN ?7
-                                    WHEN (?6 - u.last_used) BETWEEN 601 AND 3600 THEN ?8
-                                    WHEN (?6 - u.last_used) BETWEEN 3601 AND 86400 THEN ?9
-                                    ELSE 0
-                                END
-                            ELSE 0
-                          END AS score
-                 FROM word w LEFT JOIN user.user_word u ON u.text = w.text
-                 WHERE w.scheme = ?1 AND w.code = ?2
-                 ORDER BY score DESC
-                 LIMIT ?5",
-                &[
-                    scheme.to_string().into(),
-                    code.to_string().into(),
-                    USER_BOOST_CAP.into(),
-                    USER_BOOST.into(),
-                    (limit as i64).into(),
-                    now.into(),
-                    RECENCY_10M.into(),
-                    RECENCY_1H.into(),
-                    RECENCY_24H.into(),
-                ],
-            );
-        }
-
-        // 多词包模式：优先命中只读词条内存缓存，再直接从内存叠加 user_word 调频与近期分（零 SQL）
-        let per_db = (limit.saturating_mul(2) + 12) as i64;
-        let cached = self.collect_exact_weights(scheme, code, per_db);
-        if cached.is_empty() {
+        if limit == 0 {
             return Vec::new();
         }
-        let now = now_unix_secs();
-        let uw = self.user_words.borrow();
-        let mut out: Vec<(String, i64)> = cached
+        if self.extra_dbs.is_empty() {
+            let fetch_limit = (limit.saturating_mul(2) + 16).max(32) as i64;
+            let sql = "SELECT w.text, w.weight,
+                              uc.count, uc.last_used,
+                              u.count, u.last_used
+                       FROM word w
+                       LEFT JOIN user.user_code_word uc ON uc.code = w.code AND uc.text = w.text
+                       LEFT JOIN user.user_word u ON u.text = w.text
+                       WHERE w.scheme = ?1 AND w.code = ?2
+                       ORDER BY w.weight + MIN(COALESCE(uc.count, u.count, 0), ?3) * ?4 DESC
+                       LIMIT ?5";
+            let params: [rusqlite::types::Value; 5] = [
+                scheme.to_string().into(),
+                code.to_string().into(),
+                USER_BOOST_CAP.into(),
+                USER_BOOST.into(),
+                fetch_limit.into(),
+            ];
+            let result = (|| -> Result<Vec<ExactCandidateRow>> {
+                let mut stmt = self.conn.prepare_cached(sql)?;
+                let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+                let mut out = Vec::new();
+                while let Some(row) = rows.next()? {
+                    let text: String = row.get(0)?;
+                    let weight: i64 = row.get(1)?;
+                    let uc_count: Option<i64> = row.get(2)?;
+                    let uc_ts: Option<i64> = row.get(3)?;
+                    let u_count: Option<i64> = row.get(4)?;
+                    let u_ts: Option<i64> = row.get(5)?;
+                    let stat = if let Some(c) = uc_count.filter(|&c| c > 0) {
+                        Some((c, uc_ts.unwrap_or(0)))
+                    } else if !is_symbol_only_text(&text) {
+                        u_count.filter(|&c| c > 0).map(|c| (c, u_ts.unwrap_or(0)))
+                    } else {
+                        None
+                    };
+                    out.push((text, weight, stat));
+                }
+                Ok(out)
+            })();
+            let raw = match result {
+                Ok(rows) => rows,
+                Err(e) => {
+                    if !self.complained.replace(true) {
+                        eprintln!("pliers: 查词库失败：{e}");
+                    }
+                    Vec::new()
+                }
+            };
+            return Self::rank_exact_with_stats(raw, limit);
+        }
+
+        // 多词包模式：优先命中只读词条内存缓存，再直接从内存叠加按码隔离的调频与近期分（零 SQL）
+        let per_db = (limit.saturating_mul(2) + 12) as i64;
+        let cached = self.collect_exact_weights(scheme, code, per_db);
+        let with_stats: Vec<ExactCandidateRow> = cached
             .into_iter()
             .map(|(text, weight)| {
-                let boost = uw.get(&text).map_or(0, |&(count, last_used)| {
-                    let c = count.min(USER_BOOST_CAP);
-                    let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
-                    c * USER_BOOST + rec
-                });
-                (text, weight.saturating_add(boost))
+                let stat = self.lookup_user_stat(code, &text);
+                (text, weight, stat)
             })
             .collect();
-        out.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
-        out.truncate(limit);
-        out
+        Self::rank_exact_with_stats(with_stats, limit)
     }
 
     /// 跨主库 + 所有分类词包收集 `scheme/code` 命中的词及最大基础权重（带只读结果缓存 + 预编译语句）
@@ -933,6 +1225,18 @@ impl Dict {
     /// 仅支持 2..=6 个小写字母；索引首次被查询时懒加载一次，之后 O(1) 命中。
     /// 候选同样叠加用户词频与近期活跃加分。
     pub fn abbreviations(&self, abbr: &str, limit: usize) -> Vec<(String, i64)> {
+        self.abbreviations_with_code(abbr, limit)
+            .into_iter()
+            .map(|(text, score, _)| (text, score))
+            .collect()
+    }
+
+    /// 与 [`Dict::abbreviations`] 相同，同时带回每个候选对应的完整拼音码（供按码记录调频）
+    pub(crate) fn abbreviations_with_code(
+        &self,
+        abbr: &str,
+        limit: usize,
+    ) -> Vec<(String, i64, String)> {
         if limit == 0
             || !(2..=6).contains(&abbr.len())
             || !abbr.bytes().all(|b| b.is_ascii_lowercase())
@@ -946,22 +1250,20 @@ impl Dict {
         if entries.is_empty() {
             return Vec::new();
         }
-        let texts: Vec<String> = entries.iter().map(|(text, _)| text.clone()).collect();
-        let extras = self.user_boost_scores(&texts);
-        let mut scored: Vec<(String, i64)> = entries
+        let mut scored: Vec<(String, i64, String)> = entries
             .iter()
-            .map(|(text, weight)| {
-                let extra = extras.get(text).copied().unwrap_or(0);
-                (text.clone(), *weight + extra)
+            .map(|(text, weight, code)| {
+                let extra = self.user_boost_score_for(code, text);
+                (text.clone(), weight.saturating_add(extra), code.clone())
             })
             .collect();
-        scored.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
+        scored.sort_by_key(|(_, score, _)| std::cmp::Reverse(*score));
         scored.truncate(limit);
         scored
     }
 
     /// 批量计算 `user_word` 带来的调频加分（`min(count, USER_BOOST_CAP) * USER_BOOST + recency`），
-    /// 与 [`Dict::exact`] SQL 中的个人调频规则严格一致。
+    /// 与 [`Dict::exact`] 中的个人调频规则严格一致。
     pub fn user_boost_scores(&self, texts: &[String]) -> std::collections::HashMap<String, i64> {
         let stats = self.user_word_stats(texts);
         let now = now_unix_secs();
@@ -975,10 +1277,67 @@ impl Dict {
             .collect()
     }
 
+    /// 按 `(code, text)` 计算个人调频加分（优先 `user_code_word`，未命中再兼容 `user_word`）
+    pub fn user_boost_score_for(&self, code: &str, text: &str) -> i64 {
+        let now = now_unix_secs();
+        self.lookup_user_stat(code, text)
+            .map_or(0, |(count, last_used)| {
+                let c = count.min(USER_BOOST_CAP);
+                let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                c * USER_BOOST + rec
+            })
+    }
+
+    /// 按 `(code, text)` 查用户选中次数（优先 `user_code_word`，未命中再兼容 `user_word`）
+    pub fn boost_count_for(&self, code: &str, text: &str) -> i64 {
+        self.lookup_user_stat(code, text).map_or(0, |(c, _)| c)
+    }
+
+    /// 判断 `text` 在当前输入码 `code` 下是否疑似“走错读音”：
+    /// 若用户从未在 `code` 下选过 `text`，却在别的输入码下选过 `text`（例如只在 `ne` 下选过「呢」，
+    /// 从未在 `ni` 下选过「呢」），则上文 bigram 不应把它跨读音顶到 `code` 的首位。
+    pub fn has_only_other_code_usage(&self, code: &str, text: &str) -> bool {
+        let by_code = self.user_code_words.borrow();
+        if by_code
+            .get(code)
+            .and_then(|m| m.get(text))
+            .is_some_and(|&(c, _)| c > 0)
+        {
+            return false;
+        }
+        by_code
+            .iter()
+            .any(|(other, m)| other != code && m.get(text).is_some_and(|&(c, _)| c > 0))
+    }
+
+    /// 查 `(scheme, code, text)` 的纯词库基础权重（不含用户调频），用于上文 bigram 排序时避免
+    /// 把极冷门多音字读音（如 `ni`→呢、`di`→的、`hu`→和）强行顶到高频正音之前
+    pub fn base_weight(&self, scheme: &str, code: &str, text: &str) -> Option<i64> {
+        if !self.extra_dbs.is_empty() {
+            let cached = self.collect_exact_weights(scheme, code, 32);
+            if let Some((_, w)) = cached.into_iter().find(|(t, _)| t == text) {
+                return Some(w);
+            }
+        }
+        let dbs = std::iter::once((&self.conn, None))
+            .chain(self.extra_dbs.iter().map(|e| (&e.conn, e.weight_cap)));
+        let mut best: Option<i64> = None;
+        for (conn, cap) in dbs {
+            if let Ok(mut stmt) = conn.prepare_cached(
+                "SELECT weight FROM word WHERE scheme = ?1 AND code = ?2 AND text = ?3 LIMIT 1",
+            ) && let Ok(raw) = stmt.query_row(rusqlite::params![scheme, code, text], |r| {
+                r.get::<_, i64>(0)
+            }) {
+                let w = cap.map_or(raw, |c| raw.min(c));
+                best = Some(best.map_or(w, |old| old.max(w)));
+            }
+        }
+        best
+    }
+
     /// 扫描高频多音节拼音词，按每个音节首字母建立简拼倒排表（每个键仅留 top [`ABBR_PER_KEY`]）
-    fn build_abbr_index(&self) -> std::collections::HashMap<String, Vec<(String, i64)>> {
-        let mut map: std::collections::HashMap<String, Vec<(String, i64)>> =
-            std::collections::HashMap::new();
+    fn build_abbr_index(&self) -> AbbrIndex {
+        let mut map: AbbrIndex = std::collections::HashMap::new();
         let dbs = std::iter::once((&self.conn, None))
             .chain(self.extra_dbs.iter().map(|e| (&e.conn, e.weight_cap)));
         for (conn, cap) in dbs {
@@ -1031,17 +1390,18 @@ impl Dict {
                     continue;
                 }
                 let list = map.entry(key).or_default();
-                if let Some(existing) = list.iter_mut().find(|(old, _)| *old == text) {
+                if let Some(existing) = list.iter_mut().find(|(old, _, _)| *old == text) {
                     if weight > existing.1 {
                         existing.1 = weight;
+                        existing.2 = code;
                     }
                 } else {
-                    list.push((text, weight));
+                    list.push((text, weight, code));
                 }
             }
         }
         for list in map.values_mut() {
-            list.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+            list.sort_by_key(|(_, weight, _)| std::cmp::Reverse(*weight));
             list.truncate(ABBR_PER_KEY);
         }
         map
@@ -1070,8 +1430,10 @@ impl Dict {
         if self.extra_dbs.is_empty() {
             return self.query(
                 "SELECT w.text,
-                        w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?5 AS score
-                 FROM word w LEFT JOIN user.user_word u ON u.text = w.text
+                        w.weight + MAX(0, MIN(COALESCE(uc.count, u.count, 0), ?3) - ?4) * ?5 AS score
+                 FROM word w
+                 LEFT JOIN user.user_code_word uc ON uc.code = w.code AND uc.text = w.text
+                 LEFT JOIN user.user_word u ON u.text = w.text
                  WHERE w.scheme = ?1 AND w.code = ?2
                  ORDER BY score DESC
                  LIMIT ?6",
@@ -1090,11 +1452,11 @@ impl Dict {
         if merged.is_empty() {
             return Vec::new();
         }
-        let uw = self.user_words.borrow();
         let mut out: Vec<(String, i64)> = merged
             .into_iter()
+            .filter(|(text, _)| !is_symbol_only_text(text))
             .map(|(text, weight)| {
-                let count = uw.get(&text).map_or(0, |&(c, _)| c);
+                let count = self.lookup_user_stat(code, &text).map_or(0, |(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
                 (text, weight.saturating_add(excess.saturating_mul(USER_BOOST)))
             })
@@ -1116,14 +1478,16 @@ impl Dict {
         if self.extra_dbs.is_empty() {
             let sql = "SELECT w.text,
                               w.weight,
-                              COALESCE(u.count, 0) AS ucount
-                       FROM word w LEFT JOIN user.user_word u ON u.text = w.text
+                              COALESCE(uc.count, u.count, 0) AS ucount
+                       FROM word w
+                       LEFT JOIN user.user_code_word uc ON uc.code = w.code AND uc.text = w.text
+                       LEFT JOIN user.user_word u ON u.text = w.text
                        WHERE w.scheme = ?1 AND w.code = ?2
                        ORDER BY CASE
                                   WHEN length(w.text) = 1 THEN
-                                      w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?6
+                                      w.weight + MAX(0, MIN(COALESCE(uc.count, u.count, 0), ?3) - ?4) * ?6
                                   ELSE
-                                      w.weight + MAX(0, MIN(COALESCE(u.count, 0), ?3) - ?4) * ?5
+                                      w.weight + MAX(0, MIN(COALESCE(uc.count, u.count, 0), ?3) - ?4) * ?5
                                 END DESC
                        LIMIT ?7";
             let params: [rusqlite::types::Value; 7] = [
@@ -1140,7 +1504,11 @@ impl Dict {
                 let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
                 let mut out = Vec::new();
                 while let Some(row) = rows.next()? {
-                    out.push((row.get(0)?, row.get(1)?, row.get(2)?));
+                    let text: String = row.get(0)?;
+                    if is_symbol_only_text(&text) {
+                        continue;
+                    }
+                    out.push((text, row.get(1)?, row.get(2)?));
                 }
                 Ok(out)
             })();
@@ -1160,12 +1528,11 @@ impl Dict {
         if merged.is_empty() {
             return Vec::new();
         }
-        let uw = self.user_words.borrow();
         let mut scored: Vec<(String, i64, i64, i64)> = merged
             .into_iter()
             .filter(|(text, _)| !is_symbol_only_text(text))
             .map(|(text, weight)| {
-                let count = uw.get(&text).map_or(0, |&(c, _)| c);
+                let count = self.lookup_user_stat(code, &text).map_or(0, |(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
                 let unit = if text.chars().count() == 1 {
                     SINGLE_CHAR_SENTENCE_BOOST
@@ -1189,22 +1556,55 @@ impl Dict {
     /// 注意这是**唯一**会扫一大片的查询，码表很大时可能会慢 —— 见文件头的说明，
     /// 以后要提速就在导入时按前缀预算好 top-N
     pub fn prefix(&self, scheme: &str, prefix: &str, limit: usize) -> Vec<(String, i64)> {
+        self.prefix_with_code(scheme, prefix, limit)
+            .into_iter()
+            .map(|(text, score, _)| (text, score))
+            .collect()
+    }
+
+    /// 与 [`Dict::prefix`] 相同，同时返回命中的完整码（供码表方案按码记录个人调频）
+    pub(crate) fn prefix_with_code(
+        &self,
+        scheme: &str,
+        prefix: &str,
+        limit: usize,
+    ) -> Vec<(String, i64, String)> {
         let upper = format!("{prefix}\u{10ffff}"); // 排在所有以 prefix 开头的串之后
-        self.query(
-            "SELECT w.text, w.weight + MIN(COALESCE(u.count, 0), ?4) * ?5 AS score
-             FROM word w LEFT JOIN user.user_word u ON u.text = w.text
-             WHERE w.scheme = ?1 AND w.code >= ?2 AND w.code < ?3
-             ORDER BY w.weight + MIN(COALESCE(u.count, 0), ?4) * ?5 DESC
-             LIMIT ?6",
-            &[
-                scheme.to_string().into(),
-                prefix.to_string().into(),
-                upper.into(),
-                USER_BOOST_CAP.into(),
-                USER_BOOST.into(),
-                (limit as i64).into(),
-            ],
-        )
+        let sql = "SELECT w.text,
+                          w.weight + MIN(COALESCE(uc.count, u.count, 0), ?4) * ?5 AS score,
+                          w.code
+                   FROM word w
+                   LEFT JOIN user.user_code_word uc ON uc.code = w.code AND uc.text = w.text
+                   LEFT JOIN user.user_word u ON u.text = w.text
+                   WHERE w.scheme = ?1 AND w.code >= ?2 AND w.code < ?3
+                   ORDER BY score DESC
+                   LIMIT ?6";
+        let params: [rusqlite::types::Value; 6] = [
+            scheme.to_string().into(),
+            prefix.to_string().into(),
+            upper.into(),
+            USER_BOOST_CAP.into(),
+            USER_BOOST.into(),
+            (limit as i64).into(),
+        ];
+        let result = (|| -> Result<Vec<(String, i64, String)>> {
+            let mut stmt = self.conn.prepare_cached(sql)?;
+            let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
+            let mut out = Vec::new();
+            while let Some(row) = rows.next()? {
+                out.push((row.get(0)?, row.get(1)?, row.get(2)?));
+            }
+            Ok(out)
+        })();
+        match result {
+            Ok(rows) => rows,
+            Err(e) => {
+                if !self.complained.replace(true) {
+                    eprintln!("pliers: 查词库失败：{e}");
+                }
+                Vec::new()
+            }
+        }
     }
 
     fn query(&self, sql: &str, params: &[rusqlite::types::Value]) -> Vec<(String, i64)> {
@@ -1300,14 +1700,48 @@ impl Dict {
         Ok(changed > 0)
     }
 
-    /// 清掉"我用过这个词"的偏好（`user_word` 里那笔）。词条本身留着 ——
-    /// 词库里真有的词不该因为一次误操作就消失
+    /// 清掉"我用过这个词"的偏好（`user_word` 与 `user_code_word` 里所有相关记录）。
+    /// 词条本身留着 —— 词库里真有的词不该因为一次误操作就消失
     pub fn forget_boost(&self, text: &str) -> Result<bool> {
         let changed = self.conn.execute(
             "DELETE FROM user.user_word WHERE text = ?1",
             rusqlite::params![text],
+        )? + self.conn.execute(
+            "DELETE FROM user.user_code_word WHERE text = ?1",
+            rusqlite::params![text],
         )?;
         self.user_words.borrow_mut().remove(text);
+        let mut by_code = self.user_code_words.borrow_mut();
+        by_code.retain(|_, entries| {
+            entries.remove(text);
+            !entries.is_empty()
+        });
+        Ok(changed > 0)
+    }
+
+    /// 仅清掉某个读音/输入码 `code` 下对 `text` 的偏好（不误伤该词在其它读音下的词频）；
+    /// 若旧版无码 `user_word` 里也存在该词（兼容老数据），一并清掉确保 Del 立即见效
+    pub fn forget_boost_for(&self, code: &str, text: &str) -> Result<bool> {
+        let mut changed = self.conn.execute(
+            "DELETE FROM user.user_code_word WHERE code = ?1 AND text = ?2",
+            rusqlite::params![code, text],
+        )?;
+        let mut by_code = self.user_code_words.borrow_mut();
+        if let Some(entries) = by_code.get_mut(code) {
+            entries.remove(text);
+            if entries.is_empty() {
+                by_code.remove(code);
+            }
+        }
+        drop(by_code);
+
+        if self.user_words.borrow().contains_key(text) {
+            changed += self.conn.execute(
+                "DELETE FROM user.user_word WHERE text = ?1",
+                rusqlite::params![text],
+            )?;
+            self.user_words.borrow_mut().remove(text);
+        }
         Ok(changed > 0)
     }
 
@@ -1371,7 +1805,7 @@ impl Dict {
         Ok(changed > 0)
     }
 
-    /// 用户选了某个词：次数 +1。下次它就会排得更靠前
+    /// 用户选了某个词（无码版本，供英文词与向后兼容调用）：次数 +1
     pub fn note_used(&self, text: &str) -> Result<()> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
         let mut stmt = self.conn.prepare_cached(
@@ -1389,13 +1823,36 @@ impl Dict {
         Ok(())
     }
 
-    /// 自动淘汰陈旧一次性记录并按上限裁剪 `user_word` / `user_bigram`（保护隐私与库体积）。
+    /// 用户在指定输入码 `code`（如 `"ne"`、`"ni hao"`、`"wqiy"`）下选了某个词：
+    /// 仅增加该 `(code, text)` 的个人词频，绝不污染该词的其他读音/编码
+    pub fn note_used_for(&self, code: &str, text: &str) -> Result<()> {
+        if code.is_empty() {
+            return self.note_used(text);
+        }
+        let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+        let mut stmt = self.conn.prepare_cached(
+            "INSERT INTO user.user_code_word (code, text, count, last_used) VALUES (?1, ?2, 1, ?3)
+             ON CONFLICT(code, text) DO UPDATE SET count = count + 1, last_used = ?3",
+        )?;
+        stmt.execute(rusqlite::params![code, text, now])?;
+        let mut map = self.user_code_words.borrow_mut();
+        map.entry(code.to_string())
+            .or_default()
+            .entry(text.to_string())
+            .and_modify(|(c, ts)| {
+                *c += 1;
+                *ts = now;
+            })
+            .or_insert((1, now));
+        Ok(())
+    }
+
+    /// 自动淘汰陈旧一次性记录并按上限裁剪 `user_word` / `user_code_word` / `user_bigram`（保护隐私与库体积）。
     pub fn prune_stale(&self) -> Result<usize> {
         let removed = prune_tables(&self.conn, "user.", now_unix_secs())?;
         if removed > 0 {
             self.bigrams.borrow_mut().clear();
             self.load_bigrams()?;
-            self.user_words.borrow_mut().clear();
             self.load_user_words()?;
         }
         Ok(removed)
@@ -1407,7 +1864,7 @@ impl Dict {
             .map(|m| m.len())
             .unwrap_or(0);
         Ok(UserStats {
-            words: self.count("user.user_word")?,
+            words: self.count("user.user_word")? + self.count("user.user_code_word")?,
             phrases: self.count("user.user_phrase")?,
             bigrams: self.count("user.user_bigram")?,
             hidden: self.count("user.user_hidden")?,
@@ -2129,6 +2586,88 @@ mod tests {
         assert_eq!(words(dict.abbreviations("sj", 5)), ["时间"]);
         assert!(dict.abbreviations("n", 5).is_empty(), "单字母不走简拼");
         assert!(dict.abbreviations("zzzz", 5).is_empty());
+    }
+
+    #[test]
+    fn 按码隔离多音字调频且老库多音字自动迁移() {
+        let dir = temp_dir("polyphone-isolation");
+        let dict_path = dir.join("pinyin.db");
+        let user_path = dir.join("user.db");
+        {
+            let conn = Connection::open(&dict_path).unwrap();
+            create_schema(&conn).unwrap();
+            for (code, text, weight) in [
+                ("ne", "呢", 1_365_343),
+                ("ni", "你", 2_563_537),
+                ("ni", "呢", 881),
+                ("ni", "泥", 7_000),
+                ("de", "的", 80_000_000),
+                ("di", "地", 610_459),
+                ("di", "的", 712),
+                ("zan", "赞", 66_000),
+                ("zan", "👍", 4_600),
+                ("bang", "帮", 200_000),
+                ("bang", "👍", 4_500),
+            ] {
+                conn.execute(
+                    "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', ?1, ?2, ?3)",
+                    rusqlite::params![code, text, weight],
+                )
+                .unwrap();
+            }
+            for syl in ["ne", "ni", "de", "di", "zan", "bang"] {
+                conn.execute("INSERT INTO syllable (syl) VALUES (?1)", [syl])
+                    .unwrap();
+            }
+        }
+        // 模拟老版本 user.db：多音字「呢/的」与表情「👍」都存在无码 user_word 中
+        {
+            let uconn = Connection::open(&user_path).unwrap();
+            ensure_standalone_user_tables(&uconn).unwrap();
+            uconn
+                .execute(
+                    "INSERT INTO user_word (text, count, last_used)
+                     VALUES ('呢', 10, 0), ('的', 80, 0), ('👍', 3, 0)",
+                    (),
+                )
+                .unwrap();
+        }
+
+        // 首次打开即自动把多音字迁到主读音 user_code_word、清理无码表情
+        let dict = Dict::open(&dict_path, &user_path).unwrap();
+        assert_eq!(words(dict.exact("pinyin", "ni", 3))[0], "你");
+        assert_eq!(words(dict.exact("pinyin", "di", 3))[0], "地");
+        assert_eq!(words(dict.exact("pinyin", "bang", 3))[0], "帮");
+        // 主读音词频完整保留
+        assert_eq!(dict.boost_count_for("ne", "呢"), 10);
+        assert_eq!(dict.boost_count_for("de", "的"), 80);
+        assert_eq!(dict.boost_count_for("ni", "呢"), 0);
+
+        // 后续在 ne 下继续选「呢」、在 zan 下选 👍，均不污染 ni / bang
+        for _ in 0..5 {
+            dict.note_used_for("ne", "呢").unwrap();
+            dict.note_used_for("zan", "👍").unwrap();
+        }
+        assert_eq!(words(dict.exact("pinyin", "ni", 3))[0], "你");
+        assert_eq!(words(dict.exact("pinyin", "bang", 3))[0], "帮");
+        assert_eq!(words(dict.exact("pinyin", "zan", 3))[0], "👍");
+    }
+
+    #[test]
+    fn 未调频表情不抢占正常汉字首位() {
+        let dict = testing::sample_dict_with(&[
+            ("kun", "困", 4_115),
+            ("kun", "昆", 3_704),
+            ("kun", "😪", 4_200),
+            ("kun", "🥱", 4_000),
+        ]);
+        let rows = words(dict.exact("pinyin", "kun", 4));
+        assert_eq!(rows[0], "困", "未调频表情不能压过首位汉字：{rows:?}");
+        assert_eq!(rows[1], "😪", "表情应紧随首字方便速选：{rows:?}");
+
+        // 用户显式在 kun 下选中 😪 后，正常按码调频生效
+        dict.note_used_for("kun", "😪").unwrap();
+        assert_eq!(words(dict.exact("pinyin", "kun", 4))[0], "😪");
     }
 }
 

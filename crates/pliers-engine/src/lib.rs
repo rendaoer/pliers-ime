@@ -415,6 +415,9 @@ pub struct Candidate {
     pub predicted: bool,
     /// 整句候选切出来的词段（如 `["今天", "天气", "很好"]`），供引擎学习词段 bigram 与衔接尾词
     pub segments: Vec<String>,
+    /// 该候选对应的规范输入码（如 `"ne"`、`"ni hao"`、`"wqiy"`），用于按码隔离个人调频，
+    /// 避免多音字或表情跨读音串频
+    pub code: Option<String>,
 }
 
 impl Candidate {
@@ -429,6 +432,7 @@ impl Candidate {
             raw: false,
             predicted: false,
             segments: Vec::new(),
+            code: None,
         }
     }
 
@@ -443,6 +447,7 @@ impl Candidate {
             raw: false,
             predicted: false,
             segments: Vec::new(),
+            code: None,
         }
     }
 
@@ -457,12 +462,19 @@ impl Candidate {
             raw: false,
             predicted: true,
             segments: Vec::new(),
+            code: None,
         }
     }
 
     /// 给整句候选挂上 Viterbi 切分出的词段
     pub fn with_segments(mut self, segments: Vec<String>) -> Self {
         self.segments = segments;
+        self
+    }
+
+    /// 给候选挂上规范输入码（供按码记录/清除个人词频）
+    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+        self.code = Some(code.into());
         self
     }
 
@@ -957,7 +969,34 @@ impl Engine {
                 .iter()
                 .take_while(|c| c.consumed >= buffer_chars)
                 .count();
+            let top_base = chinese
+                .first()
+                .and_then(|c| {
+                    c.code
+                        .as_deref()
+                        .and_then(|code| self.dict.base_weight(self.scheme.name(), code, &c.text))
+                })
+                .unwrap_or(0);
             chinese[..whole_end].sort_by_key(|c| {
+                // 单字多音字保护：若该字从未在当前读音下被选过，且要么只在别的读音下用过
+                //（如 `ne`→呢 不该在「的 + ni」时顶掉「你」），要么当前读音基础权重极冷门
+                //（< 首位权重的 1/20），则不允许上文 bigram 把它跨读音提权到首位
+                if c.text.chars().count() == 1
+                    && let Some(code) = c.code.as_deref()
+                {
+                    if self.dict.has_only_other_code_usage(code, &c.text) {
+                        return std::cmp::Reverse(0);
+                    }
+                    if top_base > 0
+                        && self.dict.boost_count_for(code, &c.text) == 0
+                        && self
+                            .dict
+                            .base_weight(self.scheme.name(), code, &c.text)
+                            .is_some_and(|w| w.saturating_mul(20) < top_base)
+                    {
+                        return std::cmp::Reverse(0);
+                    }
+                }
                 let whole_cnt = self.dict.bigram_count(prev, &c.text);
                 let score = if whole_cnt > 0 {
                     10_000 + whole_cnt.min(dict::USER_BOOST_CAP) * 100
@@ -1168,7 +1207,9 @@ impl Engine {
                 if !out.iter().any(|old| old.text == emoji) {
                     out.insert(
                         insert_at + offset,
-                        Candidate::whole(emoji, &self.buffer).from_dict(),
+                        Candidate::whole(emoji, &self.buffer)
+                            .from_dict()
+                            .with_code(lower.clone()),
                     );
                 }
             }
@@ -1223,7 +1264,11 @@ impl Engine {
         // 大小写混合/全大写精确匹配英文表情词时（如 `OK`、`Fire`、`LOL`），把表情排在原文后第 2 位
         for (emoji, _) in self.dict.exact("english", &lower, 2) {
             if !out.iter().any(|old| old.text == emoji) {
-                out.push(Candidate::whole(emoji, &self.buffer).from_dict());
+                out.push(
+                    Candidate::whole(emoji, &self.buffer)
+                        .from_dict()
+                        .with_code(lower.clone()),
+                );
             }
         }
         for (word, _) in hits {
@@ -2177,7 +2222,11 @@ impl Engine {
             if let Err(e) = self.dict.forget_phrase(&self.buffer, &text) {
                 eprintln!("pliers: 删整句失败：{e}");
             }
-            if let Err(e) = self.dict.forget_boost(&text) {
+            let res = match candidate.code.as_deref() {
+                Some(code) => self.dict.forget_boost_for(code, &text),
+                None => self.dict.forget_boost(&text),
+            };
+            if let Err(e) = res {
                 eprintln!("pliers: 清偏好失败：{e}");
             }
             if let Some(prev) = self.prev_word.as_deref()
@@ -2190,10 +2239,14 @@ impl Engine {
             return Action::UpdatePreedit(self.preedit());
         }
         if candidate.from_dict {
-            // 词库词绝不删除或拉黑：仅清掉 user_word 个人调频、上文 bigram（以及同键自造句记录），
+            // 词库词绝不删除或拉黑：仅清掉个人调频、上文 bigram（以及同键自造句记录），
             // 立刻重排恢复词库默认权重
             let mut cleared = false;
-            match self.dict.forget_boost(&text) {
+            let res = match candidate.code.as_deref() {
+                Some(code) => self.dict.forget_boost_for(code, &text),
+                None => self.dict.forget_boost(&text),
+            };
+            match res {
                 Ok(removed) => cleared |= removed,
                 Err(e) => eprintln!("pliers: 清偏好失败：{e}"),
             }
@@ -2217,7 +2270,11 @@ impl Engine {
 
         // 非词库整句候选：不拉黑，仅清掉个人调频与内部词段 bigram，恢复默认权重排序
         let mut cleared = false;
-        match self.dict.forget_boost(&text) {
+        let res = match candidate.code.as_deref() {
+            Some(code) => self.dict.forget_boost_for(code, &text),
+            None => self.dict.forget_boost(&text),
+        };
+        match res {
             Ok(removed) => cleared |= removed,
             Err(e) => eprintln!("pliers: 清偏好失败：{e}"),
         }
@@ -2327,7 +2384,11 @@ impl Engine {
         let prev_owned = self.prev_word.clone();
         if can_learn {
             self.dict.with_user_tx(|| {
-                if let Err(e) = self.dict.note_used(word) {
+                let res = match candidate.code.as_deref() {
+                    Some(code) => self.dict.note_used_for(code, word),
+                    None => self.dict.note_used(word),
+                };
+                if let Err(e) = res {
                     eprintln!("pliers: 记用户词频失败：{e}");
                 }
                 if candidate.segments.len() >= 2 {
@@ -4538,6 +4599,57 @@ mod tests {
         type_letters(&mut engine, "en");
         let cands = engine.preedit().candidates.clone();
         assert_eq!(cands, ["恩", "摁"], "无字形生僻字应被过滤：{cands:?}");
+    }
+
+    #[test]
+    fn 多音字选词按读音隔离不跨读音污染() {
+        let dict = dict::testing::sample_dict_with(&[
+            ("ne", "呢", 1_365_343),
+            ("de", "的", 80_000_000),
+            ("di", "地", 610_459),
+            ("di", "的", 712),
+        ]);
+        let scheme = FullPinyin::new(dict.syllables(), true);
+        let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
+
+        // 连续在 ne 下选 10 次「呢」、在 de 下选 10 次「的」
+        for _ in 0..10 {
+            type_letters(&mut engine, "ne");
+            assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("呢".into()));
+            type_letters(&mut engine, "de");
+            assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("的".into()));
+        }
+
+        // 敲 ni 首位依然是「你」，敲 di 首位依然是「地」，不被「呢/的」污染
+        type_letters(&mut engine, "ni");
+        assert_eq!(
+            engine.preedit().candidates[0],
+            "你",
+            "{:?}",
+            engine.preedit().candidates
+        );
+        engine.on_key(key(KEY_ESCAPE));
+
+        type_letters(&mut engine, "di");
+        assert_eq!(
+            engine.preedit().candidates[0],
+            "地",
+            "{:?}",
+            engine.preedit().candidates
+        );
+        engine.on_key(key(KEY_ESCAPE));
+
+        // 显式在 ni 下选 3 次「泥」，ni 下正常调频；按 Del 清掉 ni 偏好后立刻恢复「你」，且不影响 ne 下的「呢」
+        for _ in 0..3 {
+            type_letters(&mut engine, "ni");
+            assert_eq!(pick(&mut engine, "泥"), Action::Commit("泥".into()));
+        }
+        type_letters(&mut engine, "ni");
+        assert_eq!(engine.preedit().candidates[0], "泥");
+        engine.on_key(key(KEY_DELETE));
+        assert_eq!(engine.preedit().candidates[0], "你");
+        engine.on_key(key(KEY_ESCAPE));
+        assert_eq!(engine.dict.boost_count_for("ne", "呢"), 10);
     }
 
     #[test]

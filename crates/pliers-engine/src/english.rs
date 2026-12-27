@@ -4,9 +4,9 @@
 //! （表就一张：`english(word, weight)`），跟拼音词库 `pinyin.db`、用户数据 `user.db`
 //! 各管各的、可以各自更新：
 //!
-//! 1. `english.db` —— 运行时用的就是它。`pliers --init` 装一份，
-//!    `pliers fetch english` 从 GitHub Release 更新（约 60 KB 的资产，能**单独更新**，
-//!    不用重装输入法、也不用重下 27 MB 的拼音词库）；
+//! 1. `english.db` —— 运行时用的就是它。`pliers init` 装一份，
+//!    `pliers dict update en-common` 从 GitHub Release 更新（能**单独更新**，
+//!    不用重装输入法、也不用重下中文词库）；
 //! 2. `[english] extra` 指的文件（**文本**，一行一个词）—— 你自己额外加的词，排在最前面；
 //! 3. `data/english.txt`（`include_str!` 编译进来那份文本）—— **只当兜底**：
 //!    `english.db` 没装/读不了的时候用它，保证"装完就能用、离线也能用"。
@@ -14,7 +14,7 @@
 //! 关键的一条：**只在启动时把 `english.db` 读进内存**（两万五千行，几十毫秒），
 //! 每次按键还是在这份内存词表上扫一遍（实测 57 µs）——
 //! 用 SQLite 当"存储和发布格式"，不等于把每次按键的查询交给 SQL。
-//! 那种"宽前缀 + 按权重排序"的查询正是这个项目一开始就绕开的坑（见 docs/internals.md）。
+//! 那种"宽前缀 + 按权重排序"的查询正是这个项目一开始就绕开的坑（见 docs/development.md）。
 //!
 //! **什么时候轮得到英文候选不归这里管**：引擎先问方案"这串字母还像不像在打拼音"
 //!（[`crate::Scheme::looks_pinyin`](crate::scheme::Scheme::looks_pinyin)），不像才来查这份词表。

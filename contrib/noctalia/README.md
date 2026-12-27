@@ -64,5 +64,3 @@ noctalia msg config-set bar.default.end "['media','tray','pliers','notifications
 * socket 位置：`$PLIERS_SOCKET` 优先，否则 `$XDG_RUNTIME_DIR/pliers.sock`（跟 pliers 的规则一样）。
 * 依赖系统里有 `nc`（NixOS 默认有，`/run/current-system/sw/bin/nc`）。没有的话把
   `widget.luau` 里的 `nc -U` 换成你喜欢的 Unix socket 客户端。
-* `toggle` 是新加的遥控命令：**旧版 pliers 实例只认 `status`/`reload`/`set`，要重启一次**
-  （`Ctrl+C` 再启动）才能点一下切换；在那之前状态显示还是正常的。

@@ -1,93 +1,79 @@
 # 安装与部署
 
-[← README](../README.md) · 相关：[词库](dictionary.md) · [Nix](nix.md) · [配置](config.md)
+[← 返回首页](../README.md) · 相关：[NixOS / Home Manager / Hjem](nix.md) · [日常使用](usage.md) · [词库管理](dictionary.md)
 
-## Nix / NixOS
+## 前置要求
 
-```bash
-nix run github:rendaoer/pliers-ime              # 直接跑
-nix profile install github:rendaoer/pliers-ime  # 装进 profile
-```
+* **Wayland 合成器**：需支持 `zwp_input_method_v2` 和 `zwp_virtual_keyboard_v1`（如 niri、Sway、Hyprland、River 等）。
+* **中文字体**：系统需安装任意矢量中文字体（推荐 `noto-fonts-cjk-sans`、思源黑体、霞鹜文楷等；安装 `noto-fonts-color-emoji` 后支持全彩 Emoji）。
 
-Home Manager 里：
+## 安装方式
 
-```nix
-imports = [ inputs.pliers.homeManagerModules.default ];
-services.pliers.enable = true;
-```
-
-细节（NixOS `/etc/nixos` 的改法、service、词库）见 [Nix 文档](nix.md)。
-Nix 只装程序；Home Manager 模块才会写配置。**词库要单独装一次**（见下）。
-
-## 源码 / crates.io
-
-需要 **libxkbcommon** 的开发包和 `pkg-config`（Debian/Ubuntu：`libxkbcommon-dev`；
-Arch：`libxkbcommon`；Fedora：`libxkbcommon-devel`）。少了它链接会报
-`unable to find library -lxkbcommon`。
+### 1. Nix / NixOS（推荐）
 
 ```bash
-cargo run -- init        # 写配置 + 下载词库（交互向导；脚本用 init --yes）
-cargo run                # 跑起来（支持 --debug / --no-tray）
+# 直接运行
+nix run github:rendaoer/pliers-ime
+
+# 安装到用户环境（包含 pliers 与 pliers-dict）
+nix profile install github:rendaoer/pliers-ime
 ```
 
-装完自检：
+如果使用 NixOS、Home Manager 或 Hjem 声明式管理配置与自启动服务，请直接查看 **[docs/nix.md](nix.md)**。
+
+### 2. crates.io
+
+需要先安装 `libxkbcommon` 开发包和 `pkg-config`：
+
+* **Debian / Ubuntu**：`sudo apt install libxkbcommon-dev pkg-config`
+* **Arch Linux**：`sudo pacman -S libxkbcommon pkgconf`
+* **Fedora**：`sudo dnf install libxkbcommon-devel pkgconf-pkg-config`
+
+然后安装：
 
 ```bash
-pliers doctor            # 字体、词库、Wayland、合成器协议、下载工具，一项一项告诉你缺什么
+cargo install pliers-ime
 ```
 
-（还在仓库里直接 `cargo run` 的话，把 `pliers` 换成 `cargo run --`，比如 `cargo run -- doctor`。）
-
-已发布到 crates.io（版本可能比仓库旧）：
+### 3. 从源码构建
 
 ```bash
-cargo install pliers-ime     # 命令叫 pliers；一样需要 libxkbcommon
-pliers init
-pliers
+git clone https://github.com/rendaoer/pliers-ime.git
+cd pliers-ime
+cargo build --release
+./target/release/pliers init
+./target/release/pliers
 ```
 
-生成 Shell 补全（支持 bash / zsh / fish / Nushell）：
+> NixOS 上请通过 Nix 包或 `nix develop` 运行，直接将 `target/release/pliers` 放入 `PATH` 会缺少 `libxkbcommon` 动态库路径。
+
+## 初始化配置与词库
+
+安装程序后，运行一次初始化向导即可完成方案选择、配置写入与词库下载：
 
 ```bash
+pliers init        # 交互式向导（脚本/自动化可加 -y 直接安装默认组合）
+pliers doctor      # 检查配置、词库、字体与 Wayland 环境
+pliers             # 启动输入法
+```
+
+平时随时运行 `pliers dict` 可管理词包，运行 `pliers config` 可调整配置。
+
+## Shell 自动补全（可选）
+
+支持 `bash`、`zsh`、`fish` 与 `nu`（Nushell）：
+
+```bash
+pliers completions bash > ~/.local/share/bash-completion/completions/pliers
+pliers completions zsh  > ~/.zfunc/_pliers
 pliers completions fish > ~/.config/fish/completions/pliers.fish
 pliers completions nu   > ~/.config/nushell/pliers-completions.nu
 ```
 
-从仓库构建发布版：
+## 常见排查
 
-```bash
-cargo build --release
-./target/release/pliers init -y
-./target/release/pliers
-```
+装好后无法输入或候选框异常，优先运行 `pliers doctor`，它会逐项检查并给出修复提示：
 
-> NixOS 上别把 `target/release/pliers` 直接放进 PATH：cargo 编出来的二进制没有 rpath，
-> 会报 `libxkbcommon.so.0: cannot open shared object file`。用 Nix 包或 `nix develop`。
-
-## 词库
-
-`pliers init` 会装拼音词库和英文词表；平时管理/更新词库统一用 `pliers dict`：
-
-```bash
-pliers dict              # 交互式词包管理（空格启停，i 下载，u 更新，d 删除，大写=全部）
-pliers dict install all  # 非交互安装全部默认词包
-pliers dict update       # 按 .sha256 增量更新已安装词包（已是最新自动跳过）
-```
-
-不想下载现成的、想自己从语料构建：`cargo install pliers-dict` 之后 `pliers dict build pinyin`；
-直连 GitHub 太慢可加镜像：`pliers dict install cn-wanxiang --mirror ghproxy`（自动在官方地址和内置镜像之间重试，
-断点续传，下完用 Release 上的 `.sha256` 校验）。词库资产按各自上游许可分发，代码本身不受影响。
-
-## 跑起来与排错
-
-把焦点放进输入框，敲 `n i h a o` 再按空格。合成器要支持 `zwp_input_method_v2` 和
-虚拟键盘（`pliers doctor` 会检查）；应用那边要自己实现 text-input 协议：
-Firefox / GTK / Qt 应用都行，alacritty 0.17（基于 winit）实测也可以。
-
-**装好了却打不出字？** 先跑 `pliers doctor`。两种最常见的情况它都会直接指出来：
-
-* **没有词库** —— `pliers init` 没跑成功（下载断了）。重跑 `pliers dict` 或 `pliers init` 会接着下；
-* **候选框弹出来但里面没字** —— 系统里没有中文字体，或者字体在 NixOS 的 `/nix/store`
-  这种非常规目录。候选框现在会读 fontconfig 的配置去找字体，找不到时用
-  `PLIERS_FONT=/path/to/font.ttc pliers` 手动指定。
-
+* **提示缺少词库**：运行 `pliers init` 或 `pliers dict` 安装中文词包；直连 GitHub 较慢时，下载器会自动回退内置镜像，也可指定 `pliers dict install cn-wanxiang --mirror ghproxy`。
+* **部分应用里打不出中文**：应用需要支持 Wayland `text-input-v3`（Firefox、GTK、Qt、Alacritty、Foot 等均支持；Chromium / Electron 需开启 Wayland IME 启动参数）。
+* **候选框无文字或字体不理想**：确认已安装中文字体，再运行 `pliers config` 选择「候选框字体」即可浏览并切换系统中的所有中文字体，或临时指定 `pliers --font /path/to/font.ttc`。

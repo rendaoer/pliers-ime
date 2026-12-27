@@ -1,0 +1,111 @@
+# 开发与架构说明
+
+[← 返回首页](../README.md) · 相关：[配置参考](config.md) · [词库管理](dictionary.md) · [NixOS 部署](nix.md)
+
+面向贡献者与折腾党：简明介绍代码组织、核心算法与渲染实现、本地调试技巧以及 Wayland 输入法协议踩坑要点。
+
+---
+
+## 1. Workspace 架构
+
+项目为 6 个 crate 组成的 Cargo workspace，职责严格分层，引擎、候选框与 CLI 均可在无合成器环境下独立运行单元测试：
+
+| Crate | 职责 | 核心依赖 |
+| --- | --- | --- |
+| `crates/pliers-engine` | 按键状态机、输入方案（全拼/双拼/码表/自定义）、整句 Viterbi、SQLite 词库与用户数据、简繁转换、纯 Rust 词库下载校验 | `rusqlite`, `toml`, `toml_edit`, `serde`, `zhconv`, `ureq`, `rustls`, `zstd`, `sha2` |
+| `crates/pliers-popup` | 候选框排版与光栅化：字体发现、HarfBuzz 整形、可变字体 `wght` 插值、彩色 Emoji 与抗锯齿软件渲染 | `cosmic-text`, `swash`, `tiny-skia` |
+| `crates/pliers-wayland` | Wayland 输入法协议、XKB 键位、客户端长按重复、候选框 `wl_shm` 双缓冲、SNI 托盘、`inotify` 文件热监听与控制 socket | `wayland-client`, `wayland-protocols-*`, `xkbcommon`, `ksni`, `zbus`, `notify` |
+| `crates/pliers-cli` | 命令行解析、Shell 补全与全屏双栏终端交互管理界面（`dict` / `config` / `scheme` / `skin` / `user` / `init`） | `clap`, `clap_complete`, `ratatui`, `crossterm`, `serde_json` |
+| `crates/pliers-ime` | 薄入口 `main()`：挂接 `pliers-cli` 与 `pliers-wayland`，处理 `-r/--replace` 实例接管（二进制名 `pliers`） | `pliers-cli`, `pliers-engine`, `pliers-wayland` |
+| `crates/pliers-dict` | 词库构建工具：将 Rime `.dict.yaml`、码表或英文词表导入为 SQLite 数据库 | `clap`, `rusqlite` |
+
+```text
+pliers-engine  ←──┬──  pliers-popup  ──┐
+                  ├────────────────────┼──  pliers-wayland  ←──┐
+                  └──  pliers-cli  ────┴───────────────────────┴──  pliers (bin)
+     ▲
+     └──  pliers-dict (bin)
+```
+
+---
+
+## 2. 核心设计要点
+
+### 拼音查询与分类词包（`pliers-engine/src/{pinyin,dict,packs}.rs`）
+
+* **内存切词 + SQLite 精确查词**：宽前缀 `LIKE 'ni%'` 在百万词库上会触发慢扫描；因此由 `pinyin.rs` 在内存中基于 412 个合法音节切分并展开补全码，`dict.rs` 仅执行命中 `(scheme, code, weight DESC)` 索引的精确查询，并附带只读基础权重缓存 `exact_cache`。
+* **只读多词包 + 独立用户库**：分类词包以只读模式并挂并动态限权（防止无权重百科词包压垮主词库）；用户数据独立存放在 `user.db`（WAL + `0600` 权限），通过 SQLite `ATTACH` 联合查询并做内存缓存。
+
+### 选词排序、整句 Viterbi 与多音字隔离（`dict.rs` / `sentence.rs` / `lm.rs`）
+
+1. **按输入码隔离个人词频（`user_code_word`）**：记录 `(code, text, count, last_used)`，确保在 `ne` 下选「呢」、`de` 下选「的」、`he` 下选「和」绝不污染冷门读音 `ni` / `di` / `hu` / `huo`；首次打开旧版 `user.db` 时自动将历史无码多音字一次性迁移至主读音。未调频纯表情绝不抢占同码首位正常词。
+2. **单词调频公式**：`score = base_weight + min(count, 50) × 1_000_000 + recency_bonus(10m: 1.2M / 1h: 600k / 24h: 250k)`。
+3. **整句 Viterbi**：边权 `ln(weight) + CHAR_BONUS(22) × (字数 - 1) + bigram_bonus(prev, word)`，融合个人 `user_bigram`（对数增长封顶 `4.5`）与 `lm.rs` 静态中文二元搭配；整句与词库整词通过纯语料基线换算到同一权重尺度公平竞争。
+4. **上文消歧保护**：`prev_word` bigram 提权时会检查单字多音字是否仅在其他读音下使用过或属于极冷门读音，防止「的 + ni → 呢」这类跨读音误提权。
+
+### 候选框渲染与可变字体（`pliers-popup/src/{font,paint,lib}.rs`）
+
+* 使用 `cosmic-text` 负责系统/fontconfig 字体发现、HarfBuzz 整形与多字体回退，`tiny-skia` 负责圆角矩形、描边与高亮胶囊抗锯齿绘制，输出预乘 BGRA 写入 `wl_shm` 双缓冲。
+* **CFF2 可变字体修复**：NixOS 等发行版自带的 `NotoSansCJK-VF.otf.ttc` 在 `OS/2` 表中登记字重为 `100 (Thin)`。`font.rs` 匹配主字体时自动对齐其登记字重以绕过 `cosmic-text 0.14` 的 `font_weight_diff == 0` 限制，并在 `swash` 光栅化时对含 `wght` 轴的字体显式插值到 `400.0 (Regular)`。
+* 注入 `Painter::glyph_checker()` 到引擎，自动跳过当前字体集无法渲染的极生僻字（过滤私用区与 `.notdef`），避免候选框出现豆腐块。
+
+### 事件驱动热重载与无阻塞主循环（`pliers-wayland`）
+
+* 主循环使用单 `poll(2)` 同时监听 Wayland socket、控制 Unix socket（`$XDG_RUNTIME_DIR/pliers.sock`）、`notify`（`inotify`）文件变更唤醒管道、系统浅/深色主题监听器与 SIGINT/SIGTERM 信号自管道，零忙等轮询。
+* Wayland `zwp_input_method_keyboard_grab_v2` 不自动重复按键，由 `repeat.rs` 依据合成器下发的 `repeat_info` 在主循环中自实现长按重复，并对修饰键与切换键禁用重复。
+
+---
+
+## 3. 本地开发、调试与测试
+
+### 进入开发环境
+
+```bash
+nix develop
+```
+
+根目录 `Cargo.toml` 为开发构建开启了 `opt-level = 2`，`cargo run` 的按键响应与 release 基本一致。
+
+### 不中断日常使用地调试本地版本
+
+已开启 `pliers.service` 时，无需手动停服务，直接带 `-r` / `--replace` 启动本地版本：
+
+```bash
+cargo run -- -r              # 自动暂停 pliers.service 并接管 seat，Ctrl+C 退出后自动恢复服务
+cargo run -- -r --debug      # 同时输出每个按键的判定过程到 stderr
+```
+
+### 常用测试与调试命令
+
+```bash
+# 全量 Lint 与单元测试（无需 Wayland 合成器与本地词库）
+cargo clippy --workspace --all-targets -- -D warnings
+cargo test --workspace
+
+# 不启输入法直接模拟敲击，查看候选与耗时（使用 user.db 临时副本）
+cargo run -- lookup uihz -l flypy
+
+# 离线渲染候选框与全部 7 套内置主题预览 PNG
+cargo run -p pliers-popup --example dump_popup
+cargo run -p pliers-popup --example dump_popup -- --themes target/themes.png
+
+# 选词排序回归测试（基于真实词库副本，验证核心高频句与噪声过滤）
+cp ~/.local/share/pliers/packs/pinyin/cn-wanxiang.db /tmp/cn-wanxiang.db
+PLIERS_RANKING_DICT=/tmp/cn-wanxiang.db cargo test -p pliers-engine --test ranking --release
+
+# Mock Wayland 合成器端到端协议测试（无需真合成器）
+./tools/run_mock_tests.sh
+```
+
+---
+
+## 4. Wayland 输入法协议关键踩坑备忘
+
+修改 `crates/pliers-wayland` 时务必注意以下协议实测约束：
+
+1. **必须独立维护 `xkb::State`**：部分合成器（如 smithay 系）仅在修饰键变化时发 `Modifiers` 事件；应由 `keyboard.rs` 对每个按键喂 `update_key` 自行维护修饰键与 Caps Lock 状态，并将变化同步发给 `zwp_virtual_keyboard_v1.modifiers`。
+2. **`key_get_one_sym` 不做 Control 变换**：按住 `Ctrl+A` 时 keysym 仍是 `'a'`，必须结合修饰键状态优先转发快捷键，避免吃掉应用快捷键。
+3. **预编辑期间不可直接转发字符键**：处于预编辑状态时直接通过虚拟键盘转发字符键会导致应用内顺序错乱或丢字；结束组词并发送符号必须走 `Action::CommitAndForward`（先 `commit_string` 再转发按键）。
+4. **按下与抬起账本必须按“最后一次判定”同步**：长按退格删空预编辑后转为转发时，若抬起事件仍按首次按下时被吃掉而吞掉，GTK/XWayland 会误以为退格一直未松手而无限连删。
+5. **焦点离开即会话终止**：合成器发 `deactivate` 的同时即关闭 `text_input` 会话，此时无法再向旧输入框提交半截预编辑（协议固有限制）；因此切中英文与敲符号前会主动先上屏。
+6. **`input_popup` 角色不可复用通用 GUI 窗口**：Wayland 规定 surface 角色终身唯一，不能套用自带 `xdg_toplevel` 的 GUI 框架，必须直接向 `wl_shm` 绘制像素并遵循 `wl_buffer.release` 双缓冲轮换。

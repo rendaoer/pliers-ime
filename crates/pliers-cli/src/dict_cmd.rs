@@ -917,14 +917,8 @@ fn build_pinyin_pack_from_rime(packs_dir: &Path, spec: &PackSpec) -> Result<()> 
 }
 
 fn resolve_zhwiki_yaml_url() -> Result<String> {
-    let out = std::process::Command::new("curl")
-        .args(["-fsSL", "--max-time", "15", ZHWIKI_API_URL])
-        .output()
-        .map_err(|e| format!("无法调用 curl 查询 zhwiki Release：{e}"))?;
-    if !out.status.success() {
-        return Err("查询 felixonmars/fcitx5-pinyin-zhwiki 最新 Release 失败".into());
-    }
-    let body = String::from_utf8_lossy(&out.stdout);
+    let body = pliers_engine::fetch::get_text(ZHWIKI_API_URL)
+        .map_err(|e| format!("查询 felixonmars/fcitx5-pinyin-zhwiki 最新 Release 失败：{e}"))?;
     for token in body.split('"') {
         if token.starts_with("https://")
             && token.contains("/zhwiki-")

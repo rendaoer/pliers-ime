@@ -1,28 +1,58 @@
-//! 下载 + 解压：只给"装词库"用（`pliers --init` / `pliers build pinyin`）。
+//! 纯 Rust 下载、断点续传、`.zst` 流式解压与 SHA-256 校验（基于 `ureq` + `zstd` + `sha2`）。
 //!
-//! 故意不引 HTTP 库：命令行工具本来就是靠 `curl` 下载的（文档里让人手动下的命令也是它），
-//! 解压 `.zst` 靠 `zstd`。少两个依赖，而且现成的好处一堆 ——
-//! 进度条、断点续传、代理（`https_proxy` 这些环境变量 curl 自己认）。
-//!
-//! 下载和安装是分开的两件事：下到 `<目标>.part` 再改名过去，
-//! 中途失败/断网不会把已经装好的词库弄坏。
+//! 彻底不依赖宿主机安装 `curl` / `wget` / `zstd` / `sha256sum` 等外部命令；
+//! 下载先写入 `<目标>.part`，校验与解压完成后再原子改名，断网不破坏现有词库。
 
-use std::io::IsTerminal;
+use std::fs::{File, OpenOptions};
+use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::time::{Duration, Instant};
 
-/// 把 `url` 下到 `dest`（父目录自动建）。
-///
-/// `file://` 和普通本地路径也认 —— 离线安装、自己构建完从别处拷过来、跑测试都用得上
+use sha2::{Digest, Sha256};
+
+const USER_AGENT: &str = concat!("pliers-ime/", env!("CARGO_PKG_VERSION"));
+
+fn build_agent(total_timeout_secs: u64) -> ureq::Agent {
+    // 选用 ring provider 避免引入 aws-lc-sys + cmake 构建依赖
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let config = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(15)))
+        .timeout_recv_response(Some(Duration::from_secs(30)))
+        .timeout_recv_body(Some(Duration::from_secs(total_timeout_secs)))
+        .max_redirects(10)
+        .http_status_as_error(false)
+        .build();
+    ureq::Agent::new_with_config(config)
+}
+
+/// 发起一次轻量的 HTTP GET 并返回 UTF-8 文本（用于查询 Release 元数据等）
+pub fn get_text(url: &str) -> Result<String, String> {
+    if let Some(local) = local_path(url) {
+        return std::fs::read_to_string(&local)
+            .map_err(|e| format!("读不了 {}：{e}", local.display()));
+    }
+    let agent = build_agent(30);
+    let mut resp = agent
+        .get(url)
+        .header("User-Agent", USER_AGENT)
+        .call()
+        .map_err(|e| format!("请求失败（{url}）：{e}"))?;
+    let status = resp.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(format!("HTTP {status}（{url}）"));
+    }
+    resp.body_mut()
+        .read_to_string()
+        .map_err(|e| format!("读取响应失败（{url}）：{e}"))
+}
+
+/// 把 `url` 下载到 `dest`（父目录自动建；支持 `file://` 与本地路径复制，以及 HTTP Range 断点续传）。
 pub fn download(url: &str, dest: &Path) -> Result<(), String> {
     fetch(url, dest, false)
 }
 
-/// 跟 [`download`] 一样，但**不画进度条**。
-///
-/// 给"顺手拿一下"的小文件用（比如资产旁边那个 `.sha256`，一百来个字节）：
-/// 那种文件也画一条进度条的话，终端上看起来像"下个词库却出现两条进度"，
-/// 甚至以为下了两遍 —— 其实第一条是指纹、第二条才是词库本体
+/// 跟 [`download`] 一样，但不输出进度条（适合 `.sha256` 等小文件）。
 pub fn download_quiet(url: &str, dest: &Path) -> Result<(), String> {
     fetch(url, dest, true)
 }
@@ -36,110 +66,153 @@ fn fetch(url: &str, dest: &Path, quiet: bool) -> Result<(), String> {
             .map_err(|e| format!("拷不了 {} → {}：{e}", local.display(), dest.display()))?;
         return Ok(());
     }
-    // 上次断在半截的 `.part` 还能接着下（GitHub 的 release 支持 Range）。
-    // 先试续传；服务器不认 Range 的话，把半截删掉从头来一次
-    let partial = dest.metadata().map(|meta| meta.len() > 0).unwrap_or(false);
-    let mut last_error = String::new();
-    let attempts: &[bool] = if partial { &[true, false] } else { &[false] };
-    for &resume in attempts {
-        if !resume && partial && dest.exists() {
+
+    let agent = build_agent(600);
+    let mut last_err = String::new();
+
+    for attempt in 0..3 {
+        if attempt > 0 {
+            std::thread::sleep(Duration::from_secs(2));
+        }
+        let existing = dest.metadata().map(|m| m.len()).unwrap_or(0);
+        let mut req = agent.get(url).header("User-Agent", USER_AGENT);
+        if existing > 0 {
+            req = req.header("Range", format!("bytes={existing}-"));
+        }
+
+        let resp = match req.call() {
+            Ok(r) => r,
+            Err(e) => {
+                last_err = format!("下载失败：{e}");
+                continue;
+            }
+        };
+
+        let status = resp.status().as_u16();
+        // 416 Range Not Satisfiable：本地半截文件比远端大或远端不认 Range，删掉重下
+        if status == 416 && existing > 0 {
             let _ = std::fs::remove_file(dest);
+            last_err = "远端不支持续传，正在重下".to_string();
+            continue;
         }
-        match try_curl(url, dest, quiet, resume) {
-            Ok(true) => return Ok(()),
-            // curl 不在：别在这儿报错，下面还有 wget
-            Ok(false) => break,
-            Err(e) => last_error = e,
+        if status != 200 && status != 206 {
+            last_err = format!("HTTP {status}（{url}）");
+            if (400..500).contains(&status) && status != 429 {
+                return Err(last_err);
+            }
+            continue;
         }
+
+        let resuming = status == 206 && existing > 0;
+        let content_len = resp
+            .headers()
+            .get("content-length")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.parse::<u64>().ok());
+        let total = content_len.map(|n| if resuming { existing + n } else { n });
+
+        let file = if resuming {
+            OpenOptions::new()
+                .append(true)
+                .open(dest)
+                .map_err(|e| format!("打不开续传文件 {}：{e}", dest.display()))?
+        } else {
+            File::create(dest).map_err(|e| format!("建不了文件 {}：{e}", dest.display()))?
+        };
+
+        let mut writer = BufWriter::new(file);
+        let mut reader = resp.into_body().into_reader();
+        let mut downloaded = if resuming { existing } else { 0 };
+        let show_progress = !quiet && io::stderr().is_terminal();
+        let mut last_tick = Instant::now();
+        let mut buf = [0u8; 64 * 1024];
+
+        let mut io_err = None;
+        loop {
+            match reader.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    if let Err(e) = writer.write_all(&buf[..n]) {
+                        io_err = Some(format!("写入文件失败：{e}"));
+                        break;
+                    }
+                    downloaded += n as u64;
+                    if show_progress && last_tick.elapsed() >= Duration::from_millis(120) {
+                        print_progress(downloaded, total);
+                        last_tick = Instant::now();
+                    }
+                }
+                Err(e) => {
+                    io_err = Some(format!("读取网络流失败：{e}"));
+                    break;
+                }
+            }
+        }
+        let _ = writer.flush();
+        if show_progress {
+            eprint!("\r\x1b[K");
+            let _ = io::stderr().flush();
+        }
+
+        if let Some(err) = io_err {
+            last_err = err;
+            continue;
+        }
+        if let Some(expected_total) = total
+            && downloaded < expected_total
+        {
+            last_err = format!("下载未完整（已收 {downloaded} / {expected_total} 字节）");
+            continue;
+        }
+        return Ok(());
     }
 
-    let mut wget = Command::new("wget");
-    if quiet {
-        wget.arg("-nv"); // 安静：只留错误
-    }
-    // wget 的续传是 `-c`（配合 `-O` 用），半截文件在就接着下
-    if dest.metadata().map(|meta| meta.len() > 0).unwrap_or(false) {
-        wget.arg("-c");
-    }
-    wget.args(["--timeout=15", "-O"]).arg(dest).arg(url);
-    match try_run(&mut wget, "wget 下载")? {
-        true => Ok(()),
-        false if last_error.is_empty() => {
-            Err("下载失败：curl 和 wget 都没装（Arch: sudo pacman -S curl）".into())
-        }
-        false => Err(last_error),
-    }
-}
-
-/// 用 curl 下一遍。`resume` 时带 `-C -`（断点续传）。
-/// `Ok(false)` = curl 没装，交给 wget
-fn try_curl(url: &str, dest: &Path, quiet: bool, resume: bool) -> Result<bool, String> {
-    let mut curl = Command::new("curl");
-    // 连接超时是必须的：国内直连 raw.githubusercontent 常常是"包被丢掉"而不是
-    // 立刻报错，不给超时就会一直挂着，连换镜像的机会都没有。
-    // --retry 管的是"连上了但中途断了"，几十 MB 的文件最怕下到 90% 断掉。
-    // --retry-max-time 别让一个坏镜像把人拖在这儿（有的会回 502 + 很长的 Retry-After）；
-    // 速度低于 1 KB/s 持续 60 秒也当它不行，换下一个源
-    curl.args([
-        "-L",
-        "--fail",
-        "--connect-timeout",
-        "15",
-        "--retry",
-        "3",
-        "--retry-delay",
-        "2",
-        "--retry-max-time",
-        "60",
-        "--retry-connrefused",
-        "--speed-time",
-        "60",
-        "--speed-limit",
-        "1024",
-    ]);
-    // 终端里给个进度条（几十 MB 呢），被脚本调用或者 quiet 时安静点、只要错误信息
-    if std::io::stderr().is_terminal() && !quiet {
-        curl.arg("-#");
+    Err(if last_err.is_empty() {
+        format!("下载失败（{url}）")
     } else {
-        curl.arg("-sS");
-    }
-    if resume {
-        curl.args(["-C", "-"]);
-    }
-    curl.arg("-o").arg(dest).arg(url);
-    try_run(&mut curl, "curl 下载")
+        last_err
+    })
 }
 
-/// 下载 `url` 并装到 `dest`。`.zst` 会自动解压。
-///
-/// 下来的东西先落在 `<dest>.part`，解压到 `<dest>.unpacked`，最后一步才改名 ——
-/// 所以不会出现"装到一半的坏词库"。改名是同一个目录内的操作，是原子的
+fn print_progress(done: u64, total: Option<u64>) {
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    match total {
+        Some(t) if t > 0 => {
+            let pct = (done as f64 / t as f64 * 100.0).min(100.0);
+            eprint!(
+                "\r\x1b[K  下载中：{:.1} / {:.1} MB ({:.0}%)",
+                mb(done),
+                mb(t),
+                pct
+            );
+        }
+        _ => {
+            eprint!("\r\x1b[K  下载中：{:.1} MB", mb(done));
+        }
+    }
+    let _ = io::stderr().flush();
+}
+
+/// 下载 `url` 并装到 `dest`。`.zst` 会自动流式解压。
 pub fn install(url: &str, dest: &Path) -> Result<(), String> {
     install_checked(url, dest, None)
 }
 
-/// 跟 [`install`] 一样，但下完先拿 `sha256` 校验压缩包。
-///
-/// 校验尤其重要：走镜像时文件是第三方转发的，Release 上那个 `.sha256` 是唯一的
-/// 防篡改/防下坏的凭据。没装 `sha256sum`/`shasum` 就跳过（说一声），不因为
-/// 少了校验工具就装不了
+/// 下载 `url`，校验 SHA-256（若提供），必要时解压 `.zst`，最后原子替换 `dest`。
 pub fn install_checked(url: &str, dest: &Path, sha256: Option<&str>) -> Result<(), String> {
     let part = suffix(dest, ".part");
     download(url, &part)?;
     if let Some(expected) = sha256.map(str::trim).filter(|sha| !sha.is_empty()) {
-        match sha256_of(&part) {
-            Some(actual) if actual.eq_ignore_ascii_case(expected) => {}
-            Some(actual) => {
-                let _ = std::fs::remove_file(&part);
-                let short = |sha: &str| sha.chars().take(16).collect::<String>();
-                return Err(format!(
-                    "校验不过：下载到的指纹是 {}，Release 上是 {}\n\
-                     可能是下坏了，也可能是镜像换了包 —— 再试一次，或者用 --url 换个源",
-                    short(&actual),
-                    short(expected)
-                ));
-            }
-            None => eprintln!("pliers: 没装 sha256sum / shasum，跳过下载校验"),
+        let actual = sha256_of(&part)?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            let _ = std::fs::remove_file(&part);
+            let short = |sha: &str| sha.chars().take(16).collect::<String>();
+            return Err(format!(
+                "校验不过：下载到的指纹是 {}，Release 上是 {}\n\
+                 可能是下坏了，也可能是镜像换了包 —— 再试一次，或者用 --url 换个源",
+                short(&actual),
+                short(expected)
+            ));
         }
     }
     if url.ends_with(".zst") {
@@ -155,56 +228,46 @@ pub fn install_checked(url: &str, dest: &Path, sha256: Option<&str>) -> Result<(
     Ok(())
 }
 
-/// 算文件的 sha256（用系统的 `sha256sum` / `shasum`；都没有就返回 None）
-fn sha256_of(path: &Path) -> Option<String> {
-    for (program, args) in [
-        ("sha256sum", Vec::<&str>::new()),
-        ("shasum", vec!["-a", "256"]),
-    ] {
-        let Ok(output) = Command::new(program).args(&args).arg(path).output() else {
-            continue;
-        };
-        if !output.status.success() {
-            continue;
+/// 使用纯 Rust `sha2` 流式计算文件 SHA-256 十六进制指纹
+pub fn sha256_of(path: &Path) -> Result<String, String> {
+    let file = File::open(path).map_err(|e| format!("打不开校验文件 {}：{e}", path.display()))?;
+    let mut reader = BufReader::new(file);
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|e| format!("读取校验文件失败：{e}"))?;
+        if n == 0 {
+            break;
         }
-        let text = String::from_utf8_lossy(&output.stdout);
-        if let Some(sha) = text.split_whitespace().next() {
-            return Some(sha.to_ascii_lowercase());
-        }
+        hasher.update(&buf[..n]);
     }
-    None
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
-/// 解压 `.zst`。`zstd` 不在就报错，并给出两条路（装包 / 手动解压）
+/// 使用内嵌 `zstd` 库流式解压 `.zst` 文件（不依赖外部 `zstd` 命令）
 pub fn decompress_zstd(src: &Path, dest: &Path) -> Result<(), String> {
-    let mut zstd = Command::new("zstd");
-    zstd.args(["-d", "-f", "-q", "-o"]).arg(dest).arg(src);
-    if try_run(&mut zstd, "zstd 解压")? {
-        return Ok(());
-    }
-    Err(format!(
-        "解压失败：没装 zstd（Arch: sudo pacman -S zstd）\n\
-         也可以手动解压：zstd -d {} -o {}",
-        src.display(),
-        dest.display()
-    ))
+    let input =
+        File::open(src).map_err(|e| format!("打不开压缩包 {}：{e}", src.display()))?;
+    let output =
+        File::create(dest).map_err(|e| format!("创建解压目标 {} 失败：{e}", dest.display()))?;
+    let reader = BufReader::new(input);
+    let mut writer = BufWriter::new(output);
+    zstd::stream::copy_decode(reader, &mut writer)
+        .map_err(|e| format!("zstd 解压失败（{}）：{e}", src.display()))?;
+    writer
+        .flush()
+        .map_err(|e| format!("写入解压结果失败：{e}"))?;
+    Ok(())
 }
 
-/// 跑一条命令。`Ok(true)` 成功，`Ok(false)` 是这个命令不存在（让调用方试下一个工具），
-/// `Err` 是命令在、但跑失败了（这时不该再试别的工具）
-fn try_run(command: &mut Command, what: &str) -> Result<bool, String> {
-    match command.status() {
-        Ok(status) if status.success() => Ok(true),
-        Ok(status) => Err(format!(
-            "{what}失败（退出码 {}）",
-            status.code().unwrap_or(-1)
-        )),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(e) => Err(format!("{what}起不来：{e}")),
-    }
-}
-
-/// `file://...` 或者干脆一个本地路径（没有 `://`）
 fn local_path(url: &str) -> Option<PathBuf> {
     if let Some(rest) = url.strip_prefix("file://") {
         return Some(PathBuf::from(rest));
@@ -244,11 +307,9 @@ mod tests {
 
         install(&format!("file://{}", src.display()), &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
-        // 中间文件不留下
         assert!(!suffix(&dest, ".part").exists());
         assert!(!suffix(&dest, ".unpacked").exists());
 
-        // 再装一次（覆盖）也不炸
         std::fs::write(&src, b"world").unwrap();
         install(&format!("file://{}", src.display()), &dest).unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"world");
@@ -270,22 +331,18 @@ mod tests {
     }
 
     #[test]
-    fn 指纹不对就不装() {
-        let dir = std::env::temp_dir().join("pliers-fetch-test-sha");
+    fn 指纹不对就不装_且支持内置_zst_解压() {
+        let dir = std::env::temp_dir().join("pliers-fetch-test-sha-zst");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("来源.db");
-        std::fs::write(&src, b"hello").unwrap();
-        let dest = dir.join("装好.db");
+        let src = dir.join("sample.db.zst");
+        let payload = b"pliers pure rust zstd payload test";
+        let compressed = zstd::stream::encode_all(&payload[..], 3).unwrap();
+        std::fs::write(&src, &compressed).unwrap();
+        let dest = dir.join("sample.db");
         std::fs::write(&dest, b"old").unwrap();
 
-        // 没装 sha256sum 的机器跳过（拿不到真指纹就没法验证）
-        let Some(real) = sha256_of(&src) else {
-            let _ = std::fs::remove_dir_all(&dir);
-            return;
-        };
-
-        // 错的指纹：报错、目标文件不变、半截文件不留下
+        let real = sha256_of(&src).unwrap();
         let err = install_checked(
             &format!("file://{}", src.display()),
             &dest,
@@ -296,14 +353,13 @@ mod tests {
         assert_eq!(std::fs::read(&dest).unwrap(), b"old");
         assert!(!suffix(&dest, ".part").exists());
 
-        // 对的指纹（大小写不敏感）：装成功
         install_checked(
             &format!("file://{}", src.display()),
             &dest,
             Some(&real.to_uppercase()),
         )
         .unwrap();
-        assert_eq!(std::fs::read(&dest).unwrap(), b"hello");
+        assert_eq!(std::fs::read(&dest).unwrap(), payload);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

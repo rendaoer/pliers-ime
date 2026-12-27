@@ -417,44 +417,13 @@ fn collect() -> Report {
         ),
     }
 
-    // ---- 下载 / 解压工具 ----
-    let curl = tool_exists("curl");
-    let wget = tool_exists("wget");
-    if curl || wget {
-        let mut tools = Vec::new();
-        if curl {
-            tools.push("curl");
-        }
-        if wget {
-            tools.push("wget");
-        }
-        push(Level::Ok, "下载工具", tools.join("、"), None);
-    } else {
-        push(
-            Level::Fail,
-            "下载工具",
-            "curl 和 wget 都没有，装不了词库".to_string(),
-            Some(format!(
-                "Arch: {}  Debian: {}",
-                ui::command("sudo pacman -S curl"),
-                ui::command("sudo apt install curl")
-            )),
-        );
-    }
-    if tool_exists("zstd") {
-        push(Level::Ok, "解压工具", "zstd".to_string(), None);
-    } else {
-        push(
-            Level::Warn,
-            "解压工具",
-            "没装 zstd，下载的 .zst 词库解不开".to_string(),
-            Some(format!(
-                "Arch: {}  Debian: {}",
-                ui::command("sudo pacman -S zstd"),
-                ui::command("sudo apt install zstd")
-            )),
-        );
-    }
+    // ---- 内置下载 / 解压引擎 ----
+    push(
+        Level::Ok,
+        "下载与解压",
+        "内置纯 Rust 引擎（ureq + zstd + sha2，无需外部 curl/zstd）".to_string(),
+        None,
+    );
 
     // ---- 实例 ----
     match &running {
@@ -557,9 +526,4 @@ fn scheme_label(config: &Config) -> &'static str {
         pliers_engine::SchemeConfig::Wubi { .. } => "码表",
         pliers_engine::SchemeConfig::Custom { .. } => "自定义",
     }
-}
-
-fn tool_exists(name: &str) -> bool {
-    std::env::var_os("PATH")
-        .is_some_and(|paths| std::env::split_paths(&paths).any(|dir| dir.join(name).is_file()))
 }

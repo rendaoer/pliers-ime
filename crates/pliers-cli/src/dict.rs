@@ -34,7 +34,7 @@ pub fn init_with(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let config = pliers_engine::config::config_path();
     if config.exists() && !force {
-        println!("配置：{}（已有，没动它）", config.display());
+        println!("配置已存在（未覆盖）：{}", config.display());
     } else if !pliers_engine::config::config_is_read_only(&config) {
         config_cmd::write_template(force)?;
     }
@@ -46,15 +46,12 @@ pub fn init_with(
     }
     if url.is_some() {
         let dest = path();
-        println!("拼音词库下载中 … 断了就重跑同一条命令，会接着下");
+        println!("正在下载拼音词库（支持断点续传）…");
         crate::fetch::install("pinyin", url, mirror, true)?;
         println!();
         describe_path(&dest)?;
         println!();
-        println!(
-            "搞定 —— 现在跑 {} 就能开始打字（词库是启动时打开的）",
-            ui::bold("pliers")
-        );
+        println!("{} 初始化完成，运行 {} 启动输入法", ui::good("✓"), ui::bold("pliers"));
         return Ok(());
     }
 
@@ -95,15 +92,10 @@ pub fn init_with(
     }
     println!();
     println!(
-        "搞定 —— 现在跑 {} 就能开始打字（想换轻量词库随时跑 {} 切换 `cn-ice` 或 `cn-base`）",
+        "{} 初始化完成，运行 {} 启动输入法（随时可用 {} 管理词包）",
+        ui::good("✓"),
         ui::bold("pliers"),
         ui::command("pliers dict")
-    );
-    println!(
-        "{}",
-        ui::dim(
-            "  想让它在登录后自动启动，就把这条命令放进合成器的启动项（niri/sway/hyprland 都是 exec = pliers）"
-        )
     );
     Ok(())
 }
@@ -233,7 +225,7 @@ pub fn build(refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     describe_path(&dest)?;
     println!();
-    println!("搞定 —— 重启输入法就生效");
+    println!("{} 构建完成，重启输入法或运行 `pliers reload` 生效", ui::good("✓"));
     Ok(())
 }
 
@@ -276,15 +268,35 @@ pub fn build_wubi(
     println!();
     describe_path(&dest)?;
     println!();
-    println!("搞定 —— 重启输入法就生效；方案里要写 kind = \"wubi\"（码表名 {scheme:?}）");
+    println!(
+        "{} 构建完成（请在配置中设置 scheme.kind = \"wubi\"、scheme.name = {scheme:?}）",
+        ui::good("✓")
+    );
     Ok(())
 }
 
 /// `pliers status pinyin`：拼音词库状态
 pub fn report() -> Result<(), Box<dyn std::error::Error>> {
+    let config = Config::load().unwrap_or_default();
+    let packs = config.active_pinyin_packs();
+    if !packs.is_empty() {
+        let names: Vec<String> = packs
+            .iter()
+            .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+            .collect();
+        println!(
+            "{}",
+            ui::row(
+                "拼音词包",
+                format!("已启用 {} 个（{}）", names.len(), names.join("、"))
+            )
+        );
+        println!("{}", user_row(&user_path(), None));
+        return Ok(());
+    }
     let dest = path();
     let user = user_path();
-    let how_big = ui::size(&dest).unwrap_or_else(|| "还没有".to_string());
+    let how_big = ui::size(&dest).unwrap_or_else(|| "未安装".to_string());
     println!(
         "{}",
         ui::row("拼音词库", format!("{}（{how_big}）", dest.display()))
@@ -292,25 +304,19 @@ pub fn report() -> Result<(), Box<dyn std::error::Error>> {
     if !dest.exists() {
         println!(
             "{}",
-            ui::note("还没有 —— pliers dict 装词包，或 pliers dict build pinyin 自己构建")
+            ui::note("未安装词库，请运行 `pliers dict` 安装词包或 `pliers dict build pinyin` 本地构建")
         );
         return Ok(());
     }
     if let Err(e) = contents(&dest, true) {
-        println!("{}", ui::row("内容", format!("读不了：{e}")));
-        println!(
-            "{}",
-            ui::note(
-                "输入法正开着的话词库被它独占着，退掉再看；实例自己报的现状在 pliers status 最上面"
-            )
-        );
+        println!("{}", ui::row("状态", format!("读取失败：{e}")));
         println!("{}", user_row(&user, None));
     }
     if let Some((legacy, how_big)) = leftover_legacy(&dest) {
         println!(
             "{}",
             ui::note(format!(
-                "注意：{}（{how_big}）是老名字那份，已经不读了 —— 确认没用了可以删掉",
+                "发现旧版遗留文件 {}（{how_big}），当前已不再使用，可按需清理",
                 legacy.display()
             ))
         );
@@ -329,7 +335,7 @@ fn leftover_legacy(path: &Path) -> Option<(PathBuf, String)> {
 /// `pliers status wubi`：码表库状态
 pub fn wubi_report() -> Result<(), Box<dyn std::error::Error>> {
     let dest = wubi_path();
-    let how_big = ui::size(&dest).unwrap_or_else(|| "还没有".to_string());
+    let how_big = ui::size(&dest).unwrap_or_else(|| "未安装".to_string());
     println!(
         "{}",
         ui::row("码表库", format!("{}（{how_big}）", dest.display()))
@@ -337,22 +343,8 @@ pub fn wubi_report() -> Result<(), Box<dyn std::error::Error>> {
     if !dest.exists() {
         println!(
             "{}",
-            ui::note("还没有 —— 用自己的码表构建一份（每行 `词<TAB>码[<TAB>权重]`）：")
+            ui::note("未安装码表库，构建命令：pliers dict build wubi <码表.txt>")
         );
-        println!("{}", ui::note("pliers dict build wubi <码表.txt>"));
-        if let Some(rows) = legacy_wubi_rows() {
-            println!(
-                "{}",
-                ui::note(format!(
-                    "注意：{} 里还有 {rows} 条 scheme = \"wubi\" 的老数据，现在**不再读它**了 ——",
-                    path().display()
-                ))
-            );
-            println!(
-                "{}",
-                ui::note("拿原来那份码表重新构建一次就有 wubi.db 了（拼音词库不用动）")
-            );
-        }
         return Ok(());
     }
     match contents(&dest, false) {
@@ -385,17 +377,6 @@ pub fn wubi_scheme_name() -> String {
         Ok(pliers_engine::SchemeConfig::Wubi { name, .. }) => name,
         _ => "wubi".to_string(),
     }
-}
-
-fn legacy_wubi_rows() -> Option<i64> {
-    let dict = Dict::open(&path(), &user_path()).ok()?;
-    let stats = dict.stats().ok()?;
-    stats
-        .schemes
-        .iter()
-        .find(|(name, _)| name == "wubi")
-        .map(|(_, rows)| *rows)
-        .filter(|rows| *rows > 0)
 }
 
 fn describe_path(path: &Path) -> Result<(), Box<dyn std::error::Error>> {
@@ -440,7 +421,7 @@ fn contents(
 }
 
 fn user_row(user: &Path, counts: Option<(i64, i64)>) -> String {
-    let how_big = ui::size(user).unwrap_or_else(|| "还没有，用着会自动建".to_string());
+    let how_big = ui::size(user).unwrap_or_else(|| "尚未创建".to_string());
     match counts {
         Some((words, phrases)) => ui::row(
             "用户数据",

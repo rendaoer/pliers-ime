@@ -112,9 +112,9 @@ fn role_tag(row: &PackRow) -> &'static str {
 
 fn target_hint() -> &'static str {
     if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
-        "只读配置 → 运行中实例热同步（重启需同步 Nix 配置）"
+        "只读配置 · 实时热同步到运行中实例"
     } else {
-        "词包目录与配置自动同步并热重载"
+        "配置与词包目录自动同步并热重载"
     }
 }
 
@@ -159,7 +159,7 @@ fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
         let enabled_cnt = rows.iter().filter(|r| r.enabled).count();
         let installed_cnt = rows.iter().filter(|r| r.installed).count();
         let status = format!(
-            "已启用 {enabled_cnt} / 已安装 {installed_cnt} / 共 {} 个词包（中文建议只留 1 个 [主词库] + 按需 [扩展]）",
+            "已启用 {enabled_cnt} · 已安装 {installed_cnt} · 共 {} 个词包（中文建议保留 1 个主词库）",
             rows.len()
         );
 
@@ -197,20 +197,6 @@ fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
                 detail_lines.push(DetailLine::Blank);
                 detail_lines.push(DetailLine::section("词包说明"));
                 detail_lines.push(DetailLine::text(&row.desc));
-                detail_lines.push(DetailLine::Blank);
-                if row.enabled {
-                    detail_lines.push(DetailLine::text(
-                        "按 Space 停用（保留本地文件），按 u 更新，按 d 删除。",
-                    ));
-                } else if row.installed {
-                    detail_lines.push(DetailLine::text(
-                        "按 Space 启用并热重载，按 u 更新，按 d 删除。",
-                    ));
-                } else {
-                    detail_lines.push(DetailLine::text(
-                        "尚未下载：按 Space 或 i 下载并自动启用。",
-                    ));
-                }
 
                 ListEntry {
                     label: display_id(&row.id),
@@ -229,7 +215,7 @@ fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
             title: "词包管理",
             subtitle: target_hint(),
             status_line: &status,
-            list_title: "官方与本地词包（空格启停，未装自动下载）",
+            list_title: "词包列表",
             detail_panel_title: "词包详情",
             feedback: feedback.as_ref(),
             entries: &entries,
@@ -429,39 +415,33 @@ fn list(as_json: bool) -> Result<()> {
         return Ok(());
     }
 
-    println!("{}", ui::heading("基础词库文件"));
-    for (label, path, desc) in [
-        (
-            "pinyin.db",
-            config.dict_path(),
-            "全量拼音整库（可选，与分类词包互补）",
-        ),
-        (
-            "english.db",
-            config.english_path(),
-            "通用英语词表（约 2.5 万高频词）",
-        ),
-        (
-            "wubi.db",
-            config.wubi_path(),
-            "五笔/码表库（需 pliers dict build wubi 自建）",
-        ),
-    ] {
-        let state = if path.is_file() {
-            format!(
-                "{} {}",
-                ui::good("已安装"),
-                ui::size(&path).unwrap_or_default()
-            )
-        } else {
-            ui::dim("未安装")
-        };
-        println!(
-            "  {}  {}  {}",
-            ui::bold(ui::pad(label, 14)),
-            ui::pad(&state, 18),
-            ui::dim(desc)
-        );
+    let base_files: Vec<(&str, PathBuf, &str)> = [
+        ("english.db", config.english_path(), "通用英语主词表"),
+        ("pinyin.db", config.dict_path(), "全量拼音整库（可选）"),
+        ("wubi.db", config.wubi_path(), "五笔 / 码表库"),
+    ]
+    .into_iter()
+    .filter(|(label, path, _)| *label == "english.db" || path.is_file())
+    .collect();
+    if !base_files.is_empty() {
+        println!("{}", ui::heading("基础词库文件"));
+        for (label, path, desc) in base_files {
+            let state = if path.is_file() {
+                format!(
+                    "{} {}",
+                    ui::good("已安装"),
+                    ui::size(&path).unwrap_or_default()
+                )
+            } else {
+                ui::dim("未安装")
+            };
+            println!(
+                "  {}  {}  {}",
+                ui::bold(ui::pad(label, 14)),
+                ui::pad(&state, 18),
+                ui::dim(desc)
+            );
+        }
     }
 
     for (kind, heading) in [
@@ -675,7 +655,7 @@ fn install_cmd(
     if !synced_via_set {
         reload_running_if_any(false);
     }
-    println!("\n{} 完成（若输入法正在运行已自动热重载）", ui::good("✓"));
+    println!("{} 词包安装完成", ui::good("✓"));
     Ok(())
 }
 

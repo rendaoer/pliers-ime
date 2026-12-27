@@ -63,8 +63,8 @@ pub fn ask(command: &str) -> std::result::Result<Reply, String> {
                 .to_string(),
         )),
         Err(e) => Err(format!(
-            "连不上正在跑的输入法（{}：{e}）\n\
-             \x20     它在跑吗？socket 路径可以用 `--socket` 或 PLIERS_SOCKET 指定",
+            "无法连接到运行中的 pliers 实例（{}：{e}）\n\
+             \x20     请确认输入法已启动，或通过 `--socket` / PLIERS_SOCKET 指定 socket 路径",
             path.display()
         )),
     }
@@ -104,14 +104,14 @@ pub fn mode_command(args: &ModeArgs) -> Result<()> {
                 }
             }
         };
-        return remote(&req, "没在跑就没法切 —— 先启动 pliers");
+        return remote(&req, "输入法未运行，请先启动 pliers");
     }
     match ask("status") {
         Ok(Reply::Done(payload)) => {
             let fields = Fields::parse(&payload);
             let mode = fields.get("mode");
             if mode.is_empty() {
-                return Err("实例没报模式（status 里没有 mode=…）".into());
+                return Err("实例未返回当前模式".into());
             }
             println!("{mode}");
             Ok(())
@@ -120,7 +120,7 @@ pub fn mode_command(args: &ModeArgs) -> Result<()> {
             eprintln!("{message}");
             std::process::exit(1)
         }
-        Err(e) => Err(offline_hint(&e, "没在跑就没有模式可报 —— 先启动 pliers").into()),
+        Err(e) => Err(offline_hint(&e, "输入法未运行，请先启动 pliers").into()),
     }
 }
 
@@ -128,7 +128,7 @@ pub fn mode_command(args: &ModeArgs) -> Result<()> {
 pub fn reload_command() -> Result<()> {
     remote(
         "reload",
-        "没在跑就不用 reload —— 它启动时自然读配置（想改配置用 pliers config set）",
+        "输入法未运行，下次启动将自动加载最新配置",
     )
 }
 
@@ -300,10 +300,21 @@ pub fn fields_from_config(config: &Config) -> Fields {
         }
     };
     let resolved_skin = config.resolve_skin().unwrap_or_default();
-    let dict = config.active_dict_path();
-    let dict_str = match std::fs::metadata(&dict) {
-        Ok(meta) => format!("{}（{}）", dict.display(), ui::human_size(meta.len())),
-        Err(_) => format!("{}（未安装整库）", dict.display()),
+    let dict_str = {
+        let packs = config.active_pinyin_packs();
+        if !packs.is_empty() {
+            let names: Vec<String> = packs
+                .iter()
+                .filter_map(|p| p.file_stem().and_then(|s| s.to_str()).map(str::to_string))
+                .collect();
+            format!("分类词包（{}）", names.join("、"))
+        } else {
+            let dict = config.active_dict_path();
+            match std::fs::metadata(&dict) {
+                Ok(meta) => format!("{}（{}）", dict.display(), ui::human_size(meta.len())),
+                Err(_) => format!("{}（未安装）", dict.display()),
+            }
+        }
     };
     let fields = [
         format!("kind={kind}"),
@@ -323,7 +334,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
                     config.user_path().display(),
                     ui::human_size(meta.len())
                 ),
-                Err(_) => format!("{}（还没有，用着会自动建）", config.user_path().display()),
+                Err(_) => format!("{}（尚未创建）", config.user_path().display()),
             }
         ),
         format!("user_path={}", config.user_path().display()),

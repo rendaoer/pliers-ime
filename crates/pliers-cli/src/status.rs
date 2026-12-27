@@ -21,11 +21,6 @@ pub fn status_command(args: &StatusArgs) -> Result<()> {
         None => {
             let running = instance_section();
             if running.is_some() {
-                println!();
-                println!(
-                    "{}",
-                    ui::note("更细的词库体检：先停掉实例，再 pliers status pinyin / english")
-                );
                 return Ok(());
             }
             println!();
@@ -60,24 +55,18 @@ fn instance_section() -> Option<Fields> {
                 "{}",
                 ui::row(
                     "实例",
-                    format!("{}（socket {}）", ui::good("正在跑"), fields.get("socket"))
+                    format!("{}（socket {}）", ui::good("运行中"), fields.get("socket"))
                 )
             );
             client::print_status(&fields);
             Some(fields)
         }
         Ok(Reply::Failed(message)) => {
-            println!("{}", ui::row("实例", format!("问不动它：{message}")));
+            println!("{}", ui::row("实例", format!("查询失败：{message}")));
             None
         }
         Err(_) => {
-            println!(
-                "{}",
-                ui::row(
-                    "实例",
-                    format!("{}（配置本身：pliers config show）", ui::dim("没在跑"))
-                )
-            );
+            println!("{}", ui::row("实例", ui::dim("未运行")));
             None
         }
     }

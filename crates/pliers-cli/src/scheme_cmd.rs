@@ -100,9 +100,9 @@ fn current_scheme_id(config: &Config) -> String {
 
 fn target_hint() -> &'static str {
     if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
-        "只读配置 → 正在跑的实例（内存，重启后恢复）"
+        "只读配置 · 修改运行中实例内存（重启恢复）"
     } else {
-        "配置文件（落盘，运行中的实例自动重读）"
+        "配置文件（自动热重载）"
     }
 }
 
@@ -148,8 +148,6 @@ fn interactive_pick() -> Result<()> {
                     DetailLine::Blank,
                     DetailLine::section("方案说明"),
                     DetailLine::text(b.desc),
-                    DetailLine::Blank,
-                    DetailLine::text("按 Enter 或 Space 立即切换并热重载运行中的输入法。"),
                 ],
             });
         }

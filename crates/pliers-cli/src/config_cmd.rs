@@ -23,8 +23,8 @@ pub enum Target {
 impl Target {
     fn label(self) -> &'static str {
         match self {
-            Self::Runtime => "正在跑的实例（内存，重启后恢复）",
-            Self::File => "配置文件（落盘，运行中的实例自动重读）",
+            Self::Runtime => "运行中实例内存（重启恢复）",
+            Self::File => "配置文件（自动热重载）",
         }
     }
 }
@@ -60,7 +60,7 @@ pub fn command(args: &ConfigArgs) -> Result<()> {
                     Target::File => write_config_setting(k, v),
                     Target::Runtime => {
                         let request = format!("set {k} {v}");
-                        let hint = "没在跑时不能使用 `--temp`，请去掉 `--temp` 直接写配置文件";
+                        let hint = "输入法未运行，不能使用 `--temp`（去掉 `--temp` 可直接写配置文件）";
                         client::remote(&request, hint)
                     }
                 },
@@ -159,13 +159,12 @@ fn config_show() -> Result<()> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             println!(
-                "{} 尚不存在（当前全部使用内置默认值）。\n生成一份带注释的模板：{}",
-                path.display(),
+                "配置文件尚不存在（当前全部使用内置默认值）。\n生成模板：{}",
                 ui::command("pliers config init")
             );
             Ok(())
         }
-        Err(e) => Err(format!("读不了 {}：{e}", path.display()).into()),
+        Err(e) => Err(format!("读取 {} 失败：{e}", path.display()).into()),
     }
 }
 
@@ -228,15 +227,14 @@ pub fn pick_editor() -> String {
 pub fn write_template(force: bool) -> Result<()> {
     let path = pliers_engine::config::config_path();
     if path.exists() && !force {
-        println!("{} 已经在了（要覆盖就加 --force）", path.display());
+        println!("配置文件已存在：{}（加 --force 可覆盖）", path.display());
         return Ok(());
     }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(&path, pliers_engine::EXAMPLE_CONFIG)?;
-    println!("写到 {}", path.display());
-    println!("编辑它，然后 `pliers reload` 让它生效（不用重启）");
+    println!("{} 已生成配置模板：{}", ui::good("✓"), path.display());
     Ok(())
 }
 
@@ -269,15 +267,14 @@ fn write_config_setting(key: &str, value: &str) -> Result<()> {
     }
     pliers_engine::config::write_setting(&path, key, value)
         .map_err(|e| settings::with_key_hint(e, key))?;
-    println!("{} 写到 {}", ui::good("✓"), path.display());
-    println!("  {key} = {value}");
+    println!("{} 已写入：{} = {}", ui::good("✓"), key, value);
     match client::ask("reload") {
         Ok(Reply::Done(payload)) => {
             let fields = Fields::parse(&payload);
-            println!("正在跑的实例已经重读：{}", client::status_summary(&fields));
+            println!("  已热重载：{}", client::status_summary(&fields));
         }
-        Ok(Reply::Failed(message)) => println!("（文件写了，但实例说：{message}）"),
-        Err(_) => println!("（现在没有实例在跑，下次启动就用它）"),
+        Ok(Reply::Failed(message)) => println!("  {} 热重载失败：{message}", ui::warn("!")),
+        Err(_) => {}
     }
     Ok(())
 }
@@ -384,7 +381,7 @@ pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
             match spec.kind {
                 ValueKind::Choice(allowed) => {
                     detail_lines.push(DetailLine::Blank);
-                    detail_lines.push(DetailLine::section("可选值（按 Space 快速切换，Enter 进子页选择）"));
+                    detail_lines.push(DetailLine::section("可选值"));
                     for &val in allowed {
                         detail_lines.push(DetailLine::option(
                             spec.choice_label(val),
@@ -395,7 +392,7 @@ pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
                 }
                 ValueKind::Text => {
                     detail_lines.push(DetailLine::Blank);
-                    detail_lines.push(DetailLine::text("自由文本项：按 Enter 打开输入框修改。"));
+                    detail_lines.push(DetailLine::text("自由文本项，按 Enter 编辑。"));
                 }
             }
             ListEntry {
@@ -457,7 +454,7 @@ fn target_label(target: Target) -> &'static str {
     if target == Target::File
         && pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path())
     {
-        "只读配置 → 正在跑的实例（内存，重启后恢复）"
+        "只读配置 · 修改运行中实例内存（重启恢复）"
     } else {
         target.label()
     }
@@ -486,17 +483,17 @@ fn fancy(target: Target) -> Result<()> {
         let entries = build_entries(&fields);
         let summary = client::status_summary(&fields);
         let spec = ListPageSpec {
-            title: "交互式设置",
+            title: "配置管理",
             subtitle: target_label(target),
             status_line: &summary,
-            list_title: "配置项（/ 搜索中文或英文键名）",
-            detail_panel_title: "配置项详情与选项作用",
+            list_title: "配置项",
+            detail_panel_title: "详情与选项说明",
             feedback: feedback.as_ref(),
             entries: &entries,
             hotkeys: &hotkeys,
             searchable: true,
             checkbox_style: false,
-            enter_label: Some("修改/子页"),
+            enter_label: Some("编辑"),
         };
 
         let (choice, quick) = match session.run_list_page(&spec, &mut cursor)? {

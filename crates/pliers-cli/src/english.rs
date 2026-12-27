@@ -10,7 +10,7 @@ use crate::ui;
 /// `pliers status english`：这块字典现在用的是哪份、多大、多少个词
 pub fn report() -> Result<(), Box<dyn std::error::Error>> {
     let path = path();
-    let how_big = ui::size(&path).unwrap_or_else(|| "还没装".to_string());
+    let how_big = ui::size(&path).unwrap_or_else(|| "未安装".to_string());
     println!(
         "{}",
         ui::row("英文词表", format!("{}（{how_big}）", path.display()))
@@ -19,25 +19,21 @@ pub fn report() -> Result<(), Box<dyn std::error::Error>> {
         println!(
             "{}",
             ui::note(format!(
-                "用二进制里那份兜底顶着（{} 个词，英文候选照常能用）",
+                "当前使用内置词表（{} 词），运行 `pliers dict install en-common` 可安装完整词表",
                 parse_list(BUILTIN).len()
             ))
-        );
-        println!(
-            "{}",
-            ui::note("装成文件：pliers init（离线也行）或 pliers dict install en-common")
         );
         return Ok(());
     }
     match read_db(&path) {
         Ok(words) => println!("{}", ui::row("词数", words.len())),
-        Err(e) => println!("{}", ui::row("词数", format!("读不了：{e}"))),
+        Err(e) => println!("{}", ui::row("词数", format!("读取失败：{e}"))),
     }
     println!(
         "{}",
         ui::row(
-            "来源",
-            "外部那个库（pliers dict update en-common 更新；pliers dict build english 自己构建）"
+            "更新方式",
+            "pliers dict update en-common / pliers dict build english"
         )
     );
     Ok(())
@@ -70,16 +66,14 @@ pub fn build(source: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
         }
         None => {
             let words = parse_list(BUILTIN);
-            println!("用二进制里那份兜底重建（{} 个词）", words.len());
-            println!("  目标：{}", dest.display());
-            println!("  （想要 Release 上那份两万多词的：pliers dict install en-common --force）");
+            println!("正在使用内置词表重建（{} 词）→ {}", words.len(), dest.display());
             pliers_engine::english::write_db(&dest, &words)?;
         }
     }
     println!();
     report()?;
     println!();
-    println!("搞定 —— 起着的实例 `pliers reload` 就会用上新的（词表是启动时读进内存的）");
+    println!("{} 构建完成，运行 `pliers reload` 生效", ui::good("✓"));
     Ok(())
 }
 
@@ -87,22 +81,18 @@ pub fn build(source: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
 pub fn install_if_missing(force: bool) -> Result<(), Box<dyn std::error::Error>> {
     let path = path();
     if path.exists() && !force {
-        println!(
-            "英文词表：{}（已有，没动它；更新用 pliers dict update en-common）",
-            path.display()
-        );
+        println!("英文主词表已存在（跳过）：{}", path.display());
         return Ok(());
     }
     if let Err(e) = crate::fetch::install("english", None, None, true) {
         let why = e.to_string();
         println!(
-            "  从 Release 拿不到：{}",
-            why.lines().next().unwrap_or("（没说是为什么）")
+            "  在线下载失败（{}），已写入内置英文词表",
+            why.lines().next().unwrap_or("网络不可用")
         );
-        println!("  先把二进制里那份兜底写出来 —— 一样能用，想更新再 pliers dict update en-common");
         let words = parse_list(BUILTIN);
         pliers_engine::english::write_db(&path, &words)?;
-        println!("英文词表：{}（兜底 {} 个词）", path.display(), words.len());
+        println!("英文主词表已就绪（内置 {} 词）：{}", words.len(), path.display());
     }
     Ok(())
 }

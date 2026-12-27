@@ -217,19 +217,14 @@ fn fetch_one(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let dest = (asset.dest)(config);
     if dest.exists() && !force {
-        println!("{}：{}（已有，没动它）", asset.label, dest.display());
-        println!("  想更新请用：pliers dict update");
+        println!("{}已存在（跳过）：{}", asset.label, dest.display());
         return Ok(());
     }
     let urls = candidate_urls(asset, explicit, mirror);
-    println!("{}：", asset.label);
-    println!("  目标：{}", dest.display());
-    if urls.len() > 1 && asset.name == "pinyin" {
-        println!("  （直连慢会自动换镜像；想直接走镜像加 --mirror ghproxy，断了重跑会接着下）");
-    }
+    println!("正在下载 {} → {}", asset.label, dest.display());
     let sha = remote_sha_any(&urls);
     if sha.is_none() && urls.iter().any(|url| url.starts_with("http")) {
-        eprintln!("pliers: 拿不到 Release 上的 .sha256，这次没法校验下载内容");
+        eprintln!("pliers: 未获取到 .sha256 校验文件，跳过完整性校验");
     }
 
     let mut last_error = String::new();
@@ -244,13 +239,13 @@ fn fetch_one(
                 if let Some(sha) = &sha {
                     write_marker(&dest, sha);
                 }
-                println!("  {} 装好了（{}）", asset.label, describe(&dest));
+                println!("  {} 安装完成（{}）", asset.label, describe(&dest));
                 return Ok(());
             }
             Err(e) => {
                 let first = e.lines().next().unwrap_or("下载失败");
                 if urls.len() > 1 {
-                    println!("  这个源不行：{first}");
+                    println!("  下载失败，尝试下一个源：{first}");
                 }
                 last_error = e;
             }

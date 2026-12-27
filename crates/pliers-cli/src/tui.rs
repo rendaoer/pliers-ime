@@ -264,7 +264,7 @@ impl Session {
         let result = f();
         if pause_before_resume {
             use std::io::Write;
-            print!("\n{}", ui::dim("按任意键返回交互管理页…"));
+            print!("\n{}", ui::dim("按任意键返回…"));
             let _ = io::stdout().flush();
             let _ = enable_raw_mode();
             let _ = wait_key();
@@ -464,7 +464,7 @@ impl Session {
                 let list_block = Block::default()
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
-                    .title(" 请选择目标值（● 为当前生效） ");
+                    .title(" 可选值（● 当前生效） ");
 
                 let list = List::new(items)
                     .block(list_block)
@@ -555,7 +555,7 @@ impl Session {
                     .borders(Borders::ALL)
                     .border_type(BorderType::Rounded)
                     .border_style(Style::default().fg(Color::Yellow))
-                    .title(" 输入新值（留空可清空该项） ");
+                    .title(" 新值 ");
                 let input_para = Paragraph::new(value).block(input_block);
                 frame.render_widget(input_para, chunks[2]);
 

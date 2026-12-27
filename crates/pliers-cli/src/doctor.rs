@@ -54,9 +54,15 @@ pub fn command(args: &DoctorArgs) -> Result<()> {
         return Err(format!("自检发现 {} 个问题（上面标 ✗ 的）", report.hard).into());
     }
     if report.soft > 0 {
-        println!("{}", ui::good("能用 —— 标 ! 的只是提醒，不影响打字。"));
+        println!(
+            "{}",
+            ui::good(format!(
+                "自检通过（另有 {} 项非阻塞提醒）",
+                report.soft
+            ))
+        );
     } else {
-        println!("{}", ui::good("都好，直接 pliers 就能开始打字。"));
+        println!("{}", ui::good("自检通过"));
     }
     Ok(())
 }
@@ -109,12 +115,7 @@ fn collect() -> Report {
     let running = match client::ask("status") {
         Ok(Reply::Done(payload)) => Some(Fields::parse(&payload)),
         Ok(Reply::Failed(message)) => {
-            push(
-                Level::Fail,
-                "实例",
-                format!("回话了，但说不行：{message}"),
-                None,
-            );
+            push(Level::Fail, "实例", format!("查询失败：{message}"), None);
             None
         }
         Err(_) => None,
@@ -139,9 +140,9 @@ fn collect() -> Report {
             push(
                 Level::Fail,
                 "配置文件",
-                format!("读不了：{e}"),
+                format!("解析失败：{e}"),
                 Some(format!(
-                    "用默认值也能跑，或者 {} 重写一份模板",
+                    "可使用 {} 重新生成默认配置",
                     ui::command("pliers config init --force")
                 )),
             );
@@ -232,9 +233,9 @@ fn collect() -> Report {
                 Err(_) => push(
                     Level::Fail,
                     dict_label,
-                    format!("{}（还没有）", dict_path.display()),
+                    format!("{}（未安装）", dict_path.display()),
                     Some(format!(
-                        "装一份：{}",
+                        "安装命令：{}",
                         ui::command(if is_wubi { dict_install } else { "pliers init" })
                     )),
                 ),
@@ -244,7 +245,7 @@ fn collect() -> Report {
                         push(
                             Level::Ok,
                             dict_label,
-                            format!("{}（{size}，实例正在用）", dict_path.display()),
+                            format!("{}（{size}，实例占用中）", dict_path.display()),
                             None,
                         );
                     } else {
@@ -264,8 +265,8 @@ fn collect() -> Report {
                             Err(e) => push(
                                 Level::Fail,
                                 dict_label,
-                                format!("{}（{size}，但打不开：{e}）", dict_path.display()),
-                                Some(format!("重新装：{}", ui::command(dict_install))),
+                                format!("{}（{size}，打开失败：{e}）", dict_path.display()),
+                                Some(format!("重新安装：{}", ui::command(dict_install))),
                             ),
                         }
                     }
@@ -290,7 +291,7 @@ fn collect() -> Report {
             Err(e) => push(
                 Level::Warn,
                 "英文词表",
-                format!("{}（读不了：{e}；会用内置那份兜底）", english.display()),
+                format!("{}（读取失败：{e}，已回退至内置词表）", english.display()),
                 None,
             ),
         }
@@ -299,8 +300,7 @@ fn collect() -> Report {
             Level::Warn,
             "英文词表",
             format!(
-                "{}（还没装，先用内置兜底；{} 可以装一份）",
-                english.display(),
+                "未安装外部词表（使用内置兜底，可运行 {} 安装）",
                 ui::command("pliers dict install en-common")
             ),
             None,
@@ -314,18 +314,18 @@ fn collect() -> Report {
         (Some(name), false) => push(
             Level::Fail,
             "候选框字体",
-            format!("{name}（没有中文字形）"),
+            format!("{name}（缺少中文字形）"),
             Some(format!(
-                "装个中文字体（如 noto-fonts-cjk），或者用 {} 指定一套",
+                "请安装中文字体（如 noto-fonts-cjk），或使用 {} 指定字体文件",
                 ui::command("pliers --font /path/to/font.ttc")
             )),
         ),
         (None, _) => push(
             Level::Fail,
             "候选框字体",
-            "一套都没找到，候选框会是空框".to_string(),
+            "未找到可用字体".to_string(),
             Some(format!(
-                "装个中文字体（如 noto-fonts-cjk），或者用 {} 指定一套",
+                "请安装中文字体（如 noto-fonts-cjk），或使用 {} 指定字体文件",
                 ui::command("pliers --font /path/to/font.ttc")
             )),
         ),
@@ -354,19 +354,19 @@ fn collect() -> Report {
                     Level::Fail,
                     "Wayland",
                     format!(
-                        "WAYLAND_DISPLAY={}，但 socket 不在：{}",
+                        "WAYLAND_DISPLAY={}，但 socket 不存在：{}",
                         display.display(),
                         socket.display()
                     ),
-                    Some("不在 Wayland 会话里？".to_string()),
+                    Some("请确认当前处于 Wayland 图形会话中".to_string()),
                 );
             }
         }
         None => push(
             Level::Fail,
             "Wayland",
-            "没有 WAYLAND_DISPLAY —— 这个输入法只跑在 Wayland 下".to_string(),
-            Some("在图形会话的终端里运行它".to_string()),
+            "未设置 WAYLAND_DISPLAY".to_string(),
+            Some("pliers 仅支持 Wayland 会话，请在图形会话终端中运行".to_string()),
         ),
     }
 
@@ -392,7 +392,7 @@ fn collect() -> Report {
                         if protocols.text_input {
                             ""
                         } else {
-                            "（没有 text-input，应用那边可能收不到焦点）"
+                            "（缺少 text-input 协议，部分应用可能无法触发输入焦点）"
                         }
                     ),
                     None,
@@ -401,19 +401,16 @@ fn collect() -> Report {
                 push(
                     Level::Fail,
                     "合成器协议",
-                    format!("缺 {} —— 这个合成器不支持外挂式输入法", missing.join("、")),
-                    Some(
-                        "换 niri / sway / hyprland 这类支持 zwp_input_method_v2 的合成器"
-                            .to_string(),
-                    ),
+                    format!("缺少协议：{}", missing.join("、")),
+                    Some("需要支持 zwp_input_method_v2 的合成器（如 niri / sway / hyprland）".to_string()),
                 );
             }
         }
         Err(e) => push(
             Level::Warn,
             "合成器协议",
-            format!("探测失败，跳过：{e}"),
-            Some("（现在没在 Wayland 会话里，或者合成器不让连）".to_string()),
+            format!("探测跳过：{e}"),
+            None,
         ),
     }
 
@@ -421,7 +418,7 @@ fn collect() -> Report {
     push(
         Level::Ok,
         "下载与解压",
-        "内置纯 Rust 引擎（ureq + zstd + sha2，无需外部 curl/zstd）".to_string(),
+        "内置纯 Rust 引擎（ureq + zstd + sha2）".to_string(),
         None,
     );
 
@@ -429,14 +426,14 @@ fn collect() -> Report {
     match &running {
         Some(fields) => push(
             Level::Ok,
-            "实例",
-            format!("正在跑（socket {}）", fields.get("socket")),
+            "运行实例",
+            format!("运行中（socket {}）", fields.get("socket")),
             None,
         ),
         None => push(
-            Level::Warn,
-            "实例",
-            format!("没在跑（正常，用的时候再起：{}）", ui::command("pliers")),
+            Level::Ok,
+            "运行实例",
+            format!("未运行（运行 {} 启动）", ui::command("pliers")),
             None,
         ),
     }

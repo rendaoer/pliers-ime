@@ -2114,7 +2114,7 @@ impl Engine {
         let Some(candidate) = self.pool.get(self.cursor).cloned() else {
             // 组词当中 Del 一律吃掉，**绝不转发**：不然它会漏给应用，
             // 在终端里就是一串 `^[[3~`（Del 的转义序列）
-            return Action::Notice("没有能删的候选".to_string());
+            return Action::Notice("无可删候选".to_string());
         };
         let text = candidate.text.clone();
         // 英文词库词：绝不删除或拉黑，仅清掉个人调频与上文搭配，恢复词库默认权重
@@ -2134,7 +2134,7 @@ impl Engine {
                 }
             }
             if !cleared {
-                return Action::Notice(format!("「{text}」是词库词且无个人调频，删不了"));
+                return Action::Notice(format!("词库词「{text}」无调频，删不了"));
             }
             self.refresh_pool();
             self.cursor = 0;
@@ -2170,7 +2170,7 @@ impl Engine {
             return Action::UpdatePreedit(self.preedit());
         }
         if candidate.raw {
-            return Action::Notice("没有能删的候选".to_string());
+            return Action::Notice("无可删候选".to_string());
         }
         // 用户自己分段拼出来记住的词/句（user_phrase）：直接删掉用户记忆并清调频，不写黑名单
         if candidate.learned {
@@ -2208,7 +2208,7 @@ impl Engine {
                 Err(e) => eprintln!("pliers: 删整句失败：{e}"),
             }
             if !cleared {
-                return Action::Notice(format!("「{text}」是词库词且无个人调频，删不了"));
+                return Action::Notice(format!("词库词「{text}」无调频，删不了"));
             }
             self.refresh_pool();
             self.cursor = 0;
@@ -2239,7 +2239,7 @@ impl Engine {
             }
         }
         if !cleared {
-            return Action::Notice(format!("「{text}」无个人调频，已保持默认权重"));
+            return Action::Notice(format!("「{text}」已是默认权重"));
         }
 
         // 列表按新的库重排，选中回到第一个，然后**把候选框贴回来**

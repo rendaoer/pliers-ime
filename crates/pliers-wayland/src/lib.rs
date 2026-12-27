@@ -487,12 +487,8 @@ impl State {
                 if let Err(e) = pliers_engine::config::write_setting(&path, key, value) {
                     return format!("ERR {e}");
                 }
-                // 纯界面项（菜单样式、候选框皮肤/布局/字体）不影响引擎，别为它重开词库
+                // 纯界面项（候选框皮肤/布局/字体）不影响引擎，别为它重开词库
                 let applied = match Config::load() {
-                    Ok(config) if key == "tray.menu" => {
-                        self.config.tray.menu = config.tray.menu;
-                        Ok(())
-                    }
                     Ok(config) if key.starts_with("popup.") => {
                         match config.resolve_skin_for(self.system_theme) {
                             Ok(skin) => {
@@ -671,9 +667,7 @@ impl State {
         if let Err(e) = self.config.set(key, value) {
             return format!("ERR {e}");
         }
-        let applied: Result<(), Box<dyn Error>> = if key == "tray.menu" {
-            Ok(())
-        } else if key.starts_with("popup.") {
+        let applied: Result<(), Box<dyn Error>> = if key.starts_with("popup.") {
             match self.config.resolve_skin_for(self.system_theme) {
                 Ok(skin) => {
                     if let Some(painter) = self.painter.as_mut() {
@@ -838,7 +832,6 @@ impl State {
             "packs_reported=true".to_string(),
             format!("dict_packs={}", config.dict.packs.join(",")),
             format!("english_packs={}", config.english.packs.join(",")),
-            format!("tray_menu={}", config.tray.menu),
             format!("popup_theme={}", config.popup.theme),
             format!("system_theme={}", self.system_theme.as_str()),
             format!("effective_theme={}", resolved_skin.name),

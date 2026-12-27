@@ -116,7 +116,6 @@ in
           };
           engine.toggle_keys = [ "ctrl+space" ];
           dict.max_candidates = 7;
-          tray.menu = "grouped";
           popup.theme = "auto";
         }
       '';

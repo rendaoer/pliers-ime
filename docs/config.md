@@ -207,21 +207,6 @@ pliers-dict --english 词表.txt --out ~/.local/share/pliers/english.db
 词表的来历（上游 FrequencyWords + 我们那份开发词）和重新生成的办法见
 [`crates/pliers-engine/data/README.md`](../crates/pliers-engine/data/README.md)。
 
-## 托盘菜单样式
-
-右键菜单默认是分组子菜单（`grouped`），包含中英快捷切换、输入方案、外观主题（含跟随系统）、候选布局、快捷键、候选数与常用开关。Noctalia 的二级菜单是向下展开的独立弹层，没有“返回上一级”；想一次改多项可以切成一层平铺（`flat`）：
-
-```toml
-[tray]
-menu = "grouped"          # grouped（分组子菜单，紧凑）| flat（一层平铺，好翻）
-```
-
-也可以不改文件，直接点菜单底部的「切换为平铺菜单」，或者：
-
-```bash
-pliers config set tray.menu flat      # 写进配置文件，跑着的实例会自己重读
-```
-
 ## 候选框皮肤与外观（`pliers skin`）
 
 默认主题为 `auto`（跟随系统配色：默认浅色 `light`，系统切换到深色时通过 XDG Desktop Portal 自动切换为 `dark`，托盘图标也会同步适配浅/深色状态栏）。同时内置 7 套配色主题（`light` / `dark` / `catppuccin-mocha` / `catppuccin-latte` / `nord` / `tokyo-night` / `gruvbox-dark`），并支持**自定义皮肤文件**（`~/.config/pliers/skins/<name>.toml`）与 `config.toml` 内联覆盖（配色、横/竖排布局、字号、字体、圆角、描边、框内编码栏）：

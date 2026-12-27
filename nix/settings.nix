@@ -267,17 +267,6 @@ let
         };
       };
 
-      tray = mkSection "托盘图标与右键菜单偏好。" {
-        menu = mkOpt {
-          type = lib.types.enum [
-            "grouped"
-            "flat"
-          ];
-          example = "grouped";
-          description = "托盘右键菜单样式：`grouped`（分组子菜单）或 `flat`（一层平铺）。";
-        };
-      };
-
       popup = mkSection "候选框外观与自定义皮肤设置。" {
         theme = mkOpt {
           type = lib.types.either (lib.types.enum [

@@ -87,8 +87,6 @@ struct Snapshot {
     toggle: String,
     page_keys: String,
     wubi_ready: bool,
-    /// 右键菜单样式：`grouped`（分组子菜单）/ `flat`（一层平铺）
-    menu: String,
     /// 配置中的主题名（`auto` / `light` / `dark` / 内置名 / 自定义皮肤）
     popup_theme: String,
     /// 候选框排列方向：`horizontal` / `vertical`
@@ -122,7 +120,6 @@ impl Default for Snapshot {
             toggle: String::new(),
             page_keys: "arrows,page".into(),
             wubi_ready: false,
-            menu: "grouped".into(),
             popup_theme: skin::THEME_AUTO.into(),
             popup_layout: "horizontal".into(),
             popup_font: String::new(),
@@ -158,7 +155,6 @@ impl Snapshot {
                 "toggle" => snapshot.toggle = value.to_string(),
                 "page_keys" => snapshot.page_keys = value.to_string(),
                 "wubi_ready" => snapshot.wubi_ready = value == "true",
-                "tray_menu" => snapshot.menu = value.to_string(),
                 "popup_theme" => snapshot.popup_theme = value.to_string(),
                 "popup_layout" => snapshot.popup_layout = value.to_string(),
                 "popup_font" => snapshot.popup_font = value.to_string(),
@@ -253,15 +249,11 @@ impl Tray for PliersTray {
             mode_toggle_item(s),
             MenuItem::Separator,
         ];
-        if s.menu == "flat" {
-            items.extend(flat_items(s));
-        } else {
-            items.extend(grouped_items(s, &self.font_choices));
-        }
+        items.extend(grouped_items(s, &self.font_choices));
         items.push(MenuItem::Separator);
         items.extend(switch_items(s));
         items.push(MenuItem::Separator);
-        items.extend(footer_items(s));
+        items.extend(footer_items());
         items
     }
 }
@@ -327,7 +319,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
     items.push(
         SubMenu {
             label: format!("外观主题：{}", theme_summary(s)),
-            submenu: vec![theme_radio(s, false)],
+            submenu: vec![theme_radio(s)],
             ..Default::default()
         }
         .into(),
@@ -374,43 +366,6 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
         }
         .into(),
     );
-
-    items
-}
-
-/// 一层平铺：每组一个灰色标题 + 直接的选项，点一下就能选，不会被盖住
-fn flat_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
-    let mut items: Vec<MenuItem<PliersTray>> = Vec::new();
-
-    items.push(section(format!("输入方案：{}", scheme_label(s))));
-    items.push(scheme_radio(s));
-
-    if s.kind == "double-pinyin" {
-        items.push(section(format!("双拼键位：{}", layout_label(&s.layout))));
-        items.push(layout_radio(s));
-    }
-
-    // 平铺模式只铺开最常用的 3 项（跟随系统 / 浅色 / 深色），避免菜单过长
-    items.push(section(format!("外观主题：{}", theme_summary(s))));
-    items.push(theme_radio(s, true));
-
-    items.push(section(format!(
-        "候选布局：{}",
-        popup_layout_label(&s.popup_layout)
-    )));
-    items.push(popup_layout_radio(s));
-
-    items.push(section(format!("中英切换键：{}", toggle_label(&s.toggle))));
-    items.push(toggle_radio(s));
-
-    items.push(section(format!(
-        "候选翻页键：{}",
-        page_keys_label(&s.page_keys)
-    )));
-    items.push(page_keys_radio(s));
-
-    items.push(section(format!("候选个数：{} 个", s.candidates)));
-    items.push(candidates_radio(s));
 
     items
 }
@@ -492,16 +447,9 @@ const FULL_THEME_KEYS: &[&str] = &[
     "gruvbox-dark",
 ];
 
-/// 平铺模式精简主题列表（高频三项，避免平铺过长）
-const COMPACT_THEME_KEYS: &[&str] = &["auto", "light", "dark"];
-
-/// 外观主题单选组（`compact = true` 仅展示跟随系统 / 浅色 / 深色）
-fn theme_radio(s: &Snapshot, compact: bool) -> MenuItem<PliersTray> {
-    let keys = if compact {
-        COMPACT_THEME_KEYS
-    } else {
-        FULL_THEME_KEYS
-    };
+/// 外观主题单选组
+fn theme_radio(s: &Snapshot) -> MenuItem<PliersTray> {
+    let keys = FULL_THEME_KEYS;
     let options = keys
         .iter()
         .map(|&key| RadioItem {
@@ -688,7 +636,7 @@ fn candidates_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     .into()
 }
 
-/// 常用功能开关区（分组与平铺共用）
+/// 常用功能开关区
 fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
     vec![
         CheckmarkItem {
@@ -783,10 +731,9 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
     ]
 }
 
-/// 底部工具区：菜单样式切换 + 重新读配置（不抢占顶部常用操作视线）
-fn footer_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
+/// 底部工具区：重新读配置
+fn footer_items() -> Vec<MenuItem<PliersTray>> {
     vec![
-        style_item(s),
         StandardItem {
             label: "重新读配置".into(),
             activate: Box::new(|tray: &mut PliersTray| {
@@ -796,34 +743,6 @@ fn footer_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         }
         .into(),
     ]
-}
-
-/// 菜单样式开关：分组（紧凑）/ 平铺（好翻）
-fn style_item(s: &Snapshot) -> MenuItem<PliersTray> {
-    let (label, next) = if s.menu == "flat" {
-        ("切换为分组菜单", "grouped")
-    } else {
-        ("切换为平铺菜单", "flat")
-    };
-    StandardItem {
-        label: label.into(),
-        activate: Box::new(move |tray: &mut PliersTray| {
-            tray.snapshot.menu = next.into();
-            save(tray, format!("tray.menu {next}"));
-        }),
-        ..Default::default()
-    }
-    .into()
-}
-
-/// 菜单里的分组标题：灰掉、点不了，只给下面几项起个名（顺便显示当前值）
-fn section(label: String) -> MenuItem<PliersTray> {
-    StandardItem {
-        label,
-        enabled: false,
-        ..Default::default()
-    }
-    .into()
 }
 
 /// 后台发一条控制命令：菜单/点击回调不能阻塞桌面的 DBus 线程
@@ -1273,7 +1192,6 @@ mod tests {
                 toggle: "ctrl+space".into(),
                 page_keys: "arrows,page".into(),
                 wubi_ready: false,
-                menu: "grouped".into(),
                 popup_theme: "auto".into(),
                 popup_layout: "horizontal".into(),
                 popup_font: String::new(),
@@ -1325,45 +1243,20 @@ mod tests {
         }
     }
 
-    fn radio_groups(menu: &[MenuItem<PliersTray>]) -> Vec<&RadioGroup<PliersTray>> {
+    fn submenu_radio_groups(menu: &[MenuItem<PliersTray>]) -> Vec<(&str, &RadioGroup<PliersTray>)> {
         menu.iter()
             .filter_map(|item| match item {
-                MenuItem::RadioGroup(group) => Some(group),
+                MenuItem::SubMenu(sub) => sub.submenu.iter().find_map(|child| match child {
+                    MenuItem::RadioGroup(group) => Some((sub.label.as_str(), group)),
+                    _ => None,
+                }),
                 _ => None,
             })
             .collect()
     }
 
-    fn flat_tray(kind: &str) -> PliersTray {
-        let mut tray = tray_with(kind);
-        tray.snapshot.menu = "flat".into();
-        tray
-    }
-
     #[test]
-    fn 平铺菜单只有一层且含主题与布局() {
-        // 平铺模式是为了绕开 Noctalia 的"二级菜单退不回一级"：选项全在同一层
-        let menu = flat_tray("double-pinyin").menu();
-        assert!(
-            menu.iter()
-                .all(|item| !matches!(item, MenuItem::SubMenu(_))),
-            "平铺模式不该有 SubMenu"
-        );
-
-        let groups = radio_groups(&menu);
-        assert_eq!(groups.len(), 7, "方案/键位/主题/布局/切换键/翻页键/候选数 共 7 组");
-        assert_eq!(groups[0].selected, 1); // 双拼
-        assert_eq!(groups[1].selected, 1); // 小鹤
-        assert_eq!(groups[2].selected, 0); // 跟随系统
-        assert_eq!(groups[2].options.len(), 3, "平铺主题精简为 3 项");
-        assert_eq!(groups[3].selected, 0); // 横排
-        assert_eq!(groups[4].selected, 0); // Ctrl+空格
-        assert_eq!(groups[5].selected, 0); // ↑/↓ + PgUp/PgDn
-        assert_eq!(groups[6].selected, 1); // 7 个
-    }
-
-    #[test]
-    fn 分组菜单包含主题布局且非双拼隐藏键位() {
+    fn 分组菜单包含主题布局字体且非双拼隐藏键位() {
         let menu = tray_with("double-pinyin").menu();
         let submenus: Vec<&ksni::menu::SubMenu<PliersTray>> = menu
             .iter()
@@ -1430,50 +1323,46 @@ mod tests {
     }
 
     #[test]
-    fn 平铺模式不是双拼就不占键位那一组() {
-        let menu = flat_tray("full-pinyin").menu();
-        assert_eq!(radio_groups(&menu).len(), 6);
-    }
-
-    #[test]
-    fn 平铺菜单认不出的自定义值不硬指一个预设() {
-        let mut tray = flat_tray("double-pinyin");
-        tray.snapshot.popup_theme = "nord".into();
+    fn 认不出的自定义值不硬指一个预设() {
+        let mut tray = tray_with("double-pinyin");
+        tray.snapshot.popup_theme = "custom-skin".into();
         tray.snapshot.toggle = "super+space".into();
         tray.snapshot.page_keys = "comma_period".into();
         tray.snapshot.candidates = 6;
         let menu = tray.menu();
-        let groups = radio_groups(&menu);
-        assert_eq!(groups[2].selected, 3, "非三项预设主题不硬指跟随系统");
-        assert_eq!(groups[4].selected, 3, "自定义切换键不该冒充 Ctrl+空格");
-        assert_eq!(groups[5].selected, 4, "自定义翻页键不该冒充默认预设");
-        assert_eq!(groups[6].selected, 3, "6 个候选不该冒充 9 个");
+        let groups = submenu_radio_groups(&menu);
+        let find = |prefix: &str| {
+            groups
+                .iter()
+                .find(|(label, _)| label.starts_with(prefix))
+                .map(|(_, g)| *g)
+                .unwrap()
+        };
+        assert_eq!(find("外观主题").selected, FULL_THEME_KEYS.len());
+        assert_eq!(find("中英切换键").selected, 3, "自定义切换键不该冒充 Ctrl+空格");
+        assert_eq!(find("候选翻页键").selected, 4, "自定义翻页键不该冒充默认预设");
+        assert_eq!(find("候选个数").selected, 3, "6 个候选不该冒充 9 个");
     }
 
     #[test]
-    fn 两种菜单都有快捷中英切换和样式开关() {
-        for style in ["grouped", "flat"] {
-            let mut tray = tray_with("double-pinyin");
-            tray.snapshot.menu = style.into();
-            let menu = tray.menu();
-            let labels: Vec<&str> = menu
-                .iter()
-                .filter_map(|item| match item {
-                    MenuItem::Standard(item) => Some(item.label.as_str()),
-                    _ => None,
-                })
-                .collect();
-            let want = if style == "flat" {
-                "切换为分组菜单"
-            } else {
-                "切换为平铺菜单"
-            };
-            assert!(labels.contains(&want), "{style} 模式缺样式开关");
-            assert!(
-                labels.contains(&"切换为英文模式"),
-                "{style} 模式应包含中英文快捷切换项"
-            );
-        }
+    fn 菜单保留快捷中英切换且不含平铺样式开关() {
+        let tray = tray_with("double-pinyin");
+        let menu = tray.menu();
+        let labels: Vec<&str> = menu
+            .iter()
+            .filter_map(|item| match item {
+                MenuItem::Standard(item) => Some(item.label.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels.contains(&"切换为英文模式"),
+            "菜单应包含中英文快捷切换项"
+        );
+        assert!(
+            !labels.iter().any(|l| l.contains("平铺") || l.contains("分组")),
+            "菜单不应再展示平铺/分组样式切换项：{labels:?}"
+        );
     }
 
     #[test]

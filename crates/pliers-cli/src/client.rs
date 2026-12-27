@@ -401,7 +401,6 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("popup_font={}", resolved_skin.font.as_deref().unwrap_or("")),
         format!("popup_font_size={}", resolved_skin.font_size),
         format!("popup_show_preedit={}", resolved_skin.show_preedit),
-        format!("tray_menu={}", config.tray.menu),
         format!("english={}", config.english.enabled),
         format!("english_limit={}", config.english.limit),
         format!("english_path={}", config.english.path),

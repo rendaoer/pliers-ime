@@ -123,9 +123,6 @@ impl SettingSpec {
             ("english.limit", "8") => "候选框中最多混入 8 个英文补全词",
             ("english.limit", "9") => "候选框中最多混入 9 个英文补全词",
 
-            ("tray.menu", "grouped") => "按功能分组折叠的托盘右键菜单（默认，更清爽）",
-            ("tray.menu", "flat") => "所有配置项平铺展开的托盘右键菜单",
-
             ("engine.predict", "true") => "上屏后按个人习惯联想下一个词",
             ("engine.predict", "false") => "上屏后不显示联想候选",
 
@@ -234,7 +231,6 @@ impl SettingSpec {
             "english.path" => config.english.path.clone(),
             "english.extra" => config.english.extra.clone(),
             "english.packs" => config.english.packs.join(","),
-            "tray.menu" => config.tray.menu.clone(),
             "popup.theme" => config.popup.theme.clone(),
             "popup.layout" => config
                 .resolve_skin()
@@ -386,14 +382,6 @@ pub const SETTINGS: &[SettingSpec] = &[
         status_field: "wubi_path",
         kind: ValueKind::Text,
         desc: "五笔/郑码/仓颉码表库路径（wubi.db）",
-    },
-    SettingSpec {
-        key: "tray.menu",
-        label: "托盘菜单样式",
-        group: "外观",
-        status_field: "tray_menu",
-        kind: ValueKind::Choice(&["grouped", "flat"]),
-        desc: "托盘右键菜单样式（grouped 分组 / flat 平铺）",
     },
     SettingSpec {
         key: "engine.predict",

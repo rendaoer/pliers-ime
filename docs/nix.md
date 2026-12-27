@@ -59,7 +59,6 @@ pliers doctor     # 检查字体、词库、Wayland、合成器协议
               };
               engine.toggle_keys = [ "ctrl+space" ];
               dict.max_candidates = 7;
-              tray.menu = "grouped";
             };
           };
         }
@@ -111,7 +110,6 @@ pliers = {
       };
       engine.toggle_keys = [ "ctrl+space" ];
       dict.max_candidates = 7;
-      tray.menu = "grouped";
     };
   };
 }

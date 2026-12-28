@@ -14,5 +14,5 @@ sha2 = "0.10"
 toml = "1.1.6"
 toml_edit = { version = "0.25.15", default-features = false, features = ["parse", "display"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
-zhconv = "0.3"
-zstd = "0.13"
+zhconv = { version = "0.3", default-features = false }
+ruzstd = "0.8"

@@ -1,4 +1,4 @@
-//! 纯 Rust 下载、断点续传、`.zst` 流式解压与 SHA-256 校验（基于 `ureq` + `zstd` + `sha2`）。
+//! 纯 Rust 下载、断点续传、`.zst` 流式解压与 SHA-256 校验（基于 `ureq` + `ruzstd` + `sha2`）。
 //!
 //! 彻底不依赖宿主机安装 `curl` / `wget` / `zstd` / `sha256sum` 等外部命令；
 //! 下载先写入 `<目标>.part`，校验与解压完成后再原子改名，断网不破坏现有词库。
@@ -252,7 +252,7 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
     Ok(hex)
 }
 
-/// 使用内嵌 `zstd` 库流式解压 `.zst` 文件（不依赖外部 `zstd` 命令）
+/// 使用纯 Rust `ruzstd` 流式解压 `.zst` 文件（不依赖外部 `zstd` 命令或系统 `libzstd`）
 pub fn decompress_zstd(src: &Path, dest: &Path) -> Result<(), String> {
     let input =
         File::open(src).map_err(|e| format!("打不开压缩包 {}：{e}", src.display()))?;
@@ -260,7 +260,9 @@ pub fn decompress_zstd(src: &Path, dest: &Path) -> Result<(), String> {
         File::create(dest).map_err(|e| format!("创建解压目标 {} 失败：{e}", dest.display()))?;
     let reader = BufReader::new(input);
     let mut writer = BufWriter::new(output);
-    zstd::stream::copy_decode(reader, &mut writer)
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new(reader)
+        .map_err(|e| format!("zstd 解压失败（{}）：{e}", src.display()))?;
+    io::copy(&mut decoder, &mut writer)
         .map_err(|e| format!("zstd 解压失败（{}）：{e}", src.display()))?;
     writer
         .flush()
@@ -337,7 +339,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let src = dir.join("sample.db.zst");
         let payload = b"pliers pure rust zstd payload test";
-        let compressed = zstd::stream::encode_all(&payload[..], 3).unwrap();
+        let compressed = ruzstd::encoding::compress_to_vec(
+            &payload[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
         std::fs::write(&src, &compressed).unwrap();
         let dest = dir.join("sample.db");
         std::fs::write(&dest, b"old").unwrap();

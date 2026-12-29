@@ -1,0 +1,82 @@
+# 更新日志 (Changelog)
+
+本文件遵循 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 规范，版本号遵循 [语义化版本 (SemVer)](https://semver.org/lang/zh-CN/)。
+
+## [Unreleased]
+
+### 新增
+
+- **持续集成与发布流程**：
+  - 新增 `.github/workflows/ci.yml`：在 push / PR 上自动运行 `cargo fmt`、`cargo clippy -D warnings`、全量单元测试、文档测试、Mock Wayland 协议集成测试以及 Nix Flake 语法求值校验。
+  - 新增 `.github/workflows/release.yml`：推送 `v*` 标签自动校验 `Cargo.toml` 版本一致性、跑测试、构建 Linux `x86_64` 与 `aarch64` 预编译压缩包（含 `pliers`、`pliers-dict` 与 4 种 Shell 补全脚本）并发布 GitHub Release。
+  - 将词库下载基址固定至独立标签 `dict-latest`，与 `v*` 软件版本 Release 彻底解耦，互不抢占 GitHub `Latest` 标记。
+
+### 重构
+
+- 拆分全仓超长源文件为职责清晰的目录子模块：
+  - `pliers-engine`：`lib.rs`（`types` + `engine/{mod,candidates,input,commit,tests}`）、`dict/`、`config/`、`scheme/`、`lm/{mod,data}`。
+  - `pliers-wayland`：`lib.rs` + `state.rs` + `command.rs`、`tray/{mod,menu,icon,tests}`。
+  - `pliers-cli`：`dict_cmd/{mod,manage,install,ops}`、`tui/{mod,session,render,tests}`。
+  - `pliers-popup`：`font/{mod,discover,tests}`。
+- 统一运行 `cargo fmt --all`（保留静态语言模型表手工对齐格式）。
+
+## [0.9.1] - 2026-12-29
+
+### 变更
+
+- 升级核心依赖：`cosmic-text 0.19`、`tiny-skia 0.12`、`rusqlite 0.44`、`ksni 0.4`、`zbus 6`、`notify 9`、`ratatui 0.30`、`crossterm 0.29`、`xkbcommon 0.9`、`sha2 0.11`、`ruzstd 0.9`、`zhconv 0.4`。
+- 精简无用依赖特性：关闭 `ratatui` / `zbus` / `ksni` / `zhconv` 默认冗余特性，避免引入 `tokio`、`termwiz`、`zstd` 等额外依赖树。
+- 清理 `flake.nix` 中不再需要的 `wayland`、`wayland-scanner`、`bindgenHook` 构建依赖；二进制动态链接精简为仅 `libxkbcommon` 与 `libsqlite3`。
+
+## [0.9.0] - 2026-12-28
+
+### 新增
+
+- **全新独立 CLI 与全屏双栏 TUI (`pliers-cli`)**：基于 `clap` + `ratatui` + `crossterm` 重构命令行与全屏交互管理界面（`pliers dict` / `config` / `scheme` / `skin` / `user` / `init` / `guide`）。
+- **高级输入特性**：
+  - 支持内置中英文 Emoji 表情词包 `cn-emoji` 与全彩 Emoji 渲染。
+  - 支持以词定字（`[`/`]`）、自定义短语与动态模板（`snippets.toml`）、动态时间/日期输出、`=` 内联计算器、`/` 快捷符号面板、离线简繁一键切换、盘古之白（中英文自动加空格）、`←`/`→` 编码光标编辑与可配置翻页/选词键。
+  - 新增 `-r` / `--replace` 开发调试接管开关：自动暂停运行中的 `pliers.service`，退出后自动恢复。
+- **候选框渲染引擎升级**：迁移至 `cosmic-text` + `tiny-skia`（HarfBuzz 整形、多字体回退、自动过滤无字形生僻字、系统字体发现与交互/托盘一键切换）。
+- **纯 Rust 零 C 压缩依赖**：下载与解压迁移至 `ureq` + `ruzstd` + `sha2`，简繁转换迁移至 `zhconv`，文件热监听迁移至 `notify`（`inotify`）。
+- **文档与预览图**：全面重构用户与开发文档，在 `README.md` 增加候选框、终端管理面板与 7 套内置主题的实景渲染预览图。
+
+### 修复
+
+- 按输入码隔离个人词频（`user_code_word`）与上文消歧保护，修复多音字跨读音污染及未调频表情抢占首位问题。
+- 修复可变中文字体（`NotoSansCJK-VF`）字重异常与误落日文等宽字体问题。
+- 支持只读配置（Nix / Hjem）下交互修改内存生效与词包状态同步。
+- `Del` 键改为仅恢复词库词权重或删除用户自造词，不再拉黑基础词库词条。
+
+## [0.8.1] - 2026-12-25
+
+### 新增
+
+- 支持分类词包系统（万象 / 雾凇 / 白霜 / 维基百科与英文分类词包）与 `pliers dict` 管理命令。
+- 托盘菜单与候选框支持跟随系统浅/深色主题（`popup.theme = "auto"`），重做 7 套内置配色。
+- 扩充静态中文二元语言模型并加强 `user.db` `0600` 权限与密码/敏感输入框隐私防护。
+
+## [0.8.0] - 2026-12-24
+
+### 新增
+
+- 支持自定义输入法方案（`scheme`）与自定义皮肤（`skin`），以及 Nix 模块类型定义。
+- 命令行新增 `scheme`、`skin`、`lookup` 等子命令。
+
+## [0.7.1] - 2026-12-20
+
+### 新增
+
+- 优化多词整句联想，新增多套候选框内置主题。
+
+## [0.7.0] - 2026-12-17
+
+### 变更
+
+- 词库后端从 `turso` 切换为 `rusqlite`（系统 SQLite）。
+
+## [0.6.0] - 2026-12-17
+
+### 新增
+
+- 支持只读 / symlink 配置（Nix / Home Manager / Hjem 环境下在线改内存状态），新增 Hjem 模块。

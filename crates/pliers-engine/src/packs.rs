@@ -100,7 +100,7 @@ pub struct PackSpec {
     /// 是否为自带完整单字表的独立中文主词库（如 `cn-base`、`cn-wanxiang`、`cn-ice`）；
     /// 启用任意一个独立主词库时将替代 `pinyin.db`，仅启用扩展词包（如 `cn-zhwiki`）时会叠加在 `pinyin.db` 之上。
     pub is_base: bool,
-    /// GitHub Release 资产文件名（位于 `releases/latest/download/<asset>`）
+    /// GitHub Release 资产文件名（位于 `releases/download/dict-latest/<asset>`）
     pub release_asset: &'static str,
     /// 上游来源类型
     pub source: PackSource,
@@ -116,8 +116,9 @@ const BUILTIN_EN_DEV: &str = include_str!("../data/packs/english/en-dev.txt");
 const BUILTIN_EN_AI: &str = include_str!("../data/packs/english/en-ai.txt");
 const BUILTIN_EN_ACRONYMS: &str = include_str!("../data/packs/english/en-acronyms.txt");
 
-/// Release 下载基址
-pub const RELEASE_BASE: &str = "https://github.com/rendaoer/pliers-ime/releases/latest/download";
+/// 词库 Release 下载基址（固定指向 `dict-latest` tag，与 `v*` 软件版本 Release 互不干扰）
+pub const RELEASE_BASE: &str =
+    "https://github.com/rendaoer/pliers-ime/releases/download/dict-latest";
 
 /// 官方分类词包注册表（中文主词库 3 包 + 中文扩展词包 5 包 + 英文 4 包；主词库排最前）
 pub const CATALOG: &[PackSpec] = &[

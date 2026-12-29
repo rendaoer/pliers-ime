@@ -31,22 +31,22 @@ pliers-engine  ←──┬──  pliers-popup  ──┐
 
 ## 2. 核心设计要点
 
-### 拼音查询与分类词包（`pliers-engine/src/{pinyin,dict,packs}.rs`）
+### 拼音查询与分类词包（`pliers-engine/src/{pinyin.rs,dict/,packs.rs}`）
 
-* **内存切词 + SQLite 精确查词**：宽前缀 `LIKE 'ni%'` 在百万词库上会触发慢扫描；因此由 `pinyin.rs` 在内存中基于 412 个合法音节切分并展开补全码，`dict.rs` 仅执行命中 `(scheme, code, weight DESC)` 索引的精确查询，并附带只读基础权重缓存 `exact_cache`。
-* **只读多词包 + 独立用户库**：分类词包以只读模式并挂并动态限权（防止无权重百科词包压垮主词库）；用户数据独立存放在 `user.db`（WAL + `0600` 权限），通过 SQLite `ATTACH` 联合查询并做内存缓存。
+* **内存切词 + SQLite 精确查词**：宽前缀 `LIKE 'ni%'` 在百万词库上会触发慢扫描；因此由 `pinyin.rs` 在内存中基于 412 个合法音节切分并展开补全码，`dict/query.rs` 仅执行命中 `(scheme, code, weight DESC)` 索引的精确查询，并附带只读基础权重缓存 `exact_cache`。
+* **只读多词包 + 独立用户库**：分类词包以只读模式并挂并动态限权（防止无权重百科词包压垮主词库）；用户数据独立存放在 `user.db`（WAL + `0600` 权限，由 `dict/user_db.rs` 管理），通过 SQLite `ATTACH` 联合查询并做内存缓存。
 
-### 选词排序、整句 Viterbi 与多音字隔离（`dict.rs` / `sentence.rs` / `lm.rs`）
+### 选词排序、整句 Viterbi 与多音字隔离（`dict/` / `sentence.rs` / `lm/`）
 
 1. **按输入码隔离个人词频（`user_code_word`）**：记录 `(code, text, count, last_used)`，确保在 `ne` 下选「呢」、`de` 下选「的」、`he` 下选「和」绝不污染冷门读音 `ni` / `di` / `hu` / `huo`；首次打开旧版 `user.db` 时自动将历史无码多音字一次性迁移至主读音。未调频纯表情绝不抢占同码首位正常词。
 2. **单词调频公式**：`score = base_weight + min(count, 50) × 1_000_000 + recency_bonus(10m: 1.2M / 1h: 600k / 24h: 250k)`。
-3. **整句 Viterbi**：边权 `ln(weight) + CHAR_BONUS(22) × (字数 - 1) + bigram_bonus(prev, word)`，融合个人 `user_bigram`（对数增长封顶 `4.5`）与 `lm.rs` 静态中文二元搭配；整句与词库整词通过纯语料基线换算到同一权重尺度公平竞争。
+3. **整句 Viterbi**：边权 `ln(weight) + CHAR_BONUS(22) × (字数 - 1) + bigram_bonus(prev, word)`，融合个人 `user_bigram`（对数增长封顶 `4.5`）与 `lm/data.rs` 静态中文二元搭配；整句与词库整词通过纯语料基线换算到同一权重尺度公平竞争。
 4. **上文消歧保护**：`prev_word` bigram 提权时会检查单字多音字是否仅在其他读音下使用过或属于极冷门读音，防止「的 + ni → 呢」这类跨读音误提权。
 
-### 候选框渲染与可变字体（`pliers-popup/src/{font,paint,lib}.rs`）
+### 候选框渲染与可变字体（`pliers-popup/src/{font/,paint.rs,lib.rs}`）
 
-* 使用 `cosmic-text` 负责系统/fontconfig 字体发现、HarfBuzz 整形与多字体回退，`tiny-skia` 负责圆角矩形、描边与高亮胶囊抗锯齿绘制，输出预乘 BGRA 写入 `wl_shm` 双缓冲。
-* **CFF2 可变字体修复**：NixOS 等发行版自带的 `NotoSansCJK-VF.otf.ttc` 在 `OS/2` 表中登记字重为 `100 (Thin)`。`font.rs` 匹配主字体时自动对齐其登记字重以绕过 `cosmic-text 0.14` 的 `font_weight_diff == 0` 限制，并在 `swash` 光栅化时对含 `wght` 轴的字体显式插值到 `400.0 (Regular)`。
+* 使用 `cosmic-text` 负责系统/fontconfig 字体发现（`font/discover.rs`）、HarfBuzz 整形与多字体回退，`tiny-skia` 负责圆角矩形、描边与高亮胶囊抗锯齿绘制，输出预乘 BGRA 写入 `wl_shm` 双缓冲。
+* **CFF2 可变字体修复**：NixOS 等发行版自带的 `NotoSansCJK-VF.otf.ttc` 在 `OS/2` 表中登记字重为 `100 (Thin)`。`font/mod.rs` 匹配主字体时自动对齐其登记字重以绕过 `cosmic-text` 的严格字重匹配限制，并在 `swash` 光栅化时对含 `wght` 轴的字体显式插值到 `400.0 (Regular)`。
 * 注入 `Painter::glyph_checker()` 到引擎，自动跳过当前字体集无法渲染的极生僻字（过滤私用区与 `.notdef`），避免候选框出现豆腐块。
 
 ### 事件驱动热重载与无阻塞主循环（`pliers-wayland`）
@@ -109,3 +109,21 @@ PLIERS_RANKING_DICT=/tmp/cn-wanxiang.db cargo test -p pliers-engine --test ranki
 4. **按下与抬起账本必须按“最后一次判定”同步**：长按退格删空预编辑后转为转发时，若抬起事件仍按首次按下时被吃掉而吞掉，GTK/XWayland 会误以为退格一直未松手而无限连删。
 5. **焦点离开即会话终止**：合成器发 `deactivate` 的同时即关闭 `text_input` 会话，此时无法再向旧输入框提交半截预编辑（协议固有限制）；因此切中英文与敲符号前会主动先上屏。
 6. **`input_popup` 角色不可复用通用 GUI 窗口**：Wayland 规定 surface 角色终身唯一，不能套用自带 `xdg_toplevel` 的 GUI 框架，必须直接向 `wl_shm` 绘制像素并遵循 `wl_buffer.release` 双缓冲轮换。
+
+---
+
+## 5. CI 与发布流程
+
+仓库通过 3 个 GitHub Actions 工作流管理质量门禁与双轨发布：
+
+| 工作流 | 触发方式 | 职责 |
+| --- | --- | --- |
+| `.github/workflows/ci.yml` | push / PR (`main`) | 自动检查 `cargo fmt`、`clippy -D warnings`、全量单测与文档测试、Mock Wayland 协议集成测试以及 Nix Flake 语法求值 |
+| `.github/workflows/release.yml` | 推送 `v*` tag / 手动演练 | 校验 `Cargo.toml` 版本一致性、跑测试、构建 Linux `x86_64` 与 `aarch64` 压缩包（含二进制、4 种 Shell 补全与 SHA-256），自动从 `CHANGELOG.md` 提取说明并发布为 Latest Release |
+| `.github/workflows/dict.yml` | 推送 `dict-*` tag / 手动触发 | 从上游 Rime 语料与词表构建全部 `.db.zst` 词包并发布至固定 `dict-latest` 标签（`make_latest: false`，与软件版本 Release 互不干扰） |
+
+### 发版步骤
+
+1. 更新 `Cargo.toml` 中的 `[workspace.package].version` 与 `[workspace.dependencies]` 内部 crate 版本号，运行 `cargo check` 同步 `Cargo.lock`。
+2. 在 `CHANGELOG.md` 中将 `[Unreleased]` 整理为对应版本小节（如 `## [0.9.2] - YYYY-MM-DD`）。
+3. 提交并打标签推送（例如 `git tag v0.9.2 && git push origin main v0.9.2`），`release.yml` 即自动完成构建与发布。

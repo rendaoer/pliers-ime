@@ -11,15 +11,14 @@
 #  pliers build wubi <码表.txt> 建到 wubi.db 里）
 #
 # 为什么走 Release 而不是直接进仓库：词库是几百 MB 的派生物，GitHub 单文件上限 100 MB，
-# 而且每次重新导入都会产生一堆二进制 diff。`pliers --init` 就是从这个地址拿的：
+# 而且每次重新导入都会产生一堆二进制 diff。`pliers init` / `pliers dict` 固定从 `dict-latest` 拿：
 #
-#   https://github.com/<owner>/<repo>/releases/latest/download/pinyin.db.zst
-#   （releases/latest/download/ 永远指向最新 Release 的同名资产，所以不用改代码）
+#   https://github.com/<owner>/<repo>/releases/download/dict-latest/pinyin-wanxiang.db.zst
+#   （与 `v*` 软件版本 Release 彻底解耦，互不抢占 GitHub 的 Latest 标记）
 #
-# 怎么发一版：打个 tag 推上去就行
-#   git tag dict-2026.09 && git push origin dict-2026.09
-#
-# 也可以手动跑（Actions 页面 → 词库 → Run workflow），这时会更新一个叫 dict-latest 的 tag。
+# 怎么发一版：
+#   - 推一个快照 tag：`git tag dict-2026.09 && git push origin dict-2026.09`（同时更新 `dict-latest`）
+#   - 或手动跑（Actions 页面 → 词库 → Run workflow），直接更新 `dict-latest`。
 name: 词库
 
 on:
@@ -43,7 +42,7 @@ jobs:
       - name: 系统依赖
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libxkbcommon-dev zstd jq sqlite3
+          sudo apt-get install -y --no-install-recommends libxkbcommon-dev libsqlite3-dev pkg-config zstd jq sqlite3
 
       - uses: dtolnay/rust-toolchain@stable
 
@@ -173,9 +172,9 @@ jobs:
 
           ```bash
           pliers init                      # 交互向导：写配置 + 多选下载词库与分类词包
-          pliers dict list                 # 查看全部官方词包与本地启用状态
+          pliers dict                      # 全屏管理全部官方词包与本地启用状态
           pliers dict install cn-wanxiang  # 按需安装万象/雾凇/维基百科或英文分类词包
-          pliers fetch english             # 单独更新英文主词表
+          pliers dict update               # 检查并更新全部已装词包
           ```
 
           ### 资产与许可
@@ -207,12 +206,50 @@ jobs:
           sed -i "s|__REPO__|${{ github.repository }}|g; s|__CORPUS_SHA__|${CORPUS_SHA:-unknown}|g" release-body.md
           cat release-body.md
 
-      - name: 发到 Release
+      - name: 发到 Release（不抢占软件版 Latest 标记）
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'dict-latest' }}
           name: 词库 ${{ github.ref_type == 'tag' && github.ref_name || 'dict-latest' }}
           body_path: release-body.md
+          make_latest: false
+          files: |
+            pinyin.db.zst
+            pinyin.db.zst.sha256
+            pinyin-base.db.zst
+            pinyin-base.db.zst.sha256
+            pinyin-ext.db.zst
+            pinyin-ext.db.zst.sha256
+            pinyin-tencent.db.zst
+            pinyin-tencent.db.zst.sha256
+            pinyin-others.db.zst
+            pinyin-others.db.zst.sha256
+            pinyin-wanxiang.db.zst
+            pinyin-wanxiang.db.zst.sha256
+            pinyin-ice.db.zst
+            pinyin-ice.db.zst.sha256
+            pinyin-zhwiki.db.zst
+            pinyin-zhwiki.db.zst.sha256
+            english.db.zst
+            english.db.zst.sha256
+            en-os.txt
+            en-os.txt.sha256
+            en-dev.txt
+            en-dev.txt.sha256
+            en-ai.txt
+            en-ai.txt.sha256
+            en-acronyms.txt
+            en-acronyms.txt.sha256
+
+      # 推 `dict-*` 快照 tag 时同步刷新 `dict-latest`，确保客户端固定地址始终拿到最新词库
+      - name: 同步更新 dict-latest
+        if: ${{ github.ref_type == 'tag' && github.ref_name != 'dict-latest' }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: dict-latest
+          name: 词库 dict-latest
+          body_path: release-body.md
+          make_latest: false
           files: |
             pinyin.db.zst
             pinyin.db.zst.sha256

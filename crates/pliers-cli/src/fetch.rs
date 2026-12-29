@@ -23,7 +23,7 @@ const ASSETS: &[Asset] = &[
     Asset {
         name: "pinyin",
         label: "拼音词库（pinyin）",
-        url: "https://github.com/rendaoer/pliers-ime/releases/latest/download/pinyin.db.zst",
+        url: "https://github.com/rendaoer/pliers-ime/releases/download/dict-latest/pinyin.db.zst",
         url_env: "PLIERS_PINYIN_URL",
         url_env_legacy: Some("PLIERS_DICT_URL"),
         dest: |config| config.dict_path(),
@@ -31,7 +31,7 @@ const ASSETS: &[Asset] = &[
     Asset {
         name: "english",
         label: "英文主词表（en-common）",
-        url: "https://github.com/rendaoer/pliers-ime/releases/latest/download/english.db.zst",
+        url: "https://github.com/rendaoer/pliers-ime/releases/download/dict-latest/english.db.zst",
         url_env: "PLIERS_ENGLISH_URL",
         url_env_legacy: None,
         dest: |config| config.english_path(),

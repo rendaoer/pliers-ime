@@ -1,0 +1,233 @@
+# 软件版本发布工作流：
+#   推送 v* tag（如 v0.9.2 / v1.0.0）自动执行版本一致性校验、测试、
+#   Linux x86_64 / aarch64 双架构预编译打包，并创建 GitHub Release。
+#   也可在 Actions 页面手动触发（workflow_dispatch）进行构建演练，不会发布 Release。
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: 校验版本号与测试
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      is_prerelease: ${{ steps.meta.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 校验 Cargo.toml 版本与 tag 一致性
+        id: meta
+        run: |
+          WORKSPACE_VER=$(awk -F'"' '/^\[workspace\.package\]/{s=1;next} /^\[/{s=0} s && /^version =/{print $2; exit}' Cargo.toml)
+          echo "Workspace version: $WORKSPACE_VER"
+          if [ -z "$WORKSPACE_VER" ]; then
+            echo "::error::无法从 Cargo.toml 解析 workspace.package.version"
+            exit 1
+          fi
+
+          # 校验 [workspace.dependencies] 中内部 crate 版本号与 workspace.package.version 一致
+          for crate in pliers-engine pliers-popup pliers-wayland pliers-cli; do
+            dep_ver=$(grep -E "^${crate}[[:space:]]*=" Cargo.toml | sed -n 's/.*version = "\([^"]*\)".*/\1/p')
+            if [ "$dep_ver" != "$WORKSPACE_VER" ]; then
+              echo "::error::${crate} 依赖版本 (${dep_ver}) 与 workspace.package.version (${WORKSPACE_VER}) 不一致"
+              exit 1
+            fi
+          done
+
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            TAG="${{ github.ref_name }}"
+            TAG_VER="${TAG#v}"
+            if [ "$TAG_VER" != "$WORKSPACE_VER" ]; then
+              echo "::error::Tag 版本 ($TAG_VER) 与 Cargo.toml ($WORKSPACE_VER) 不一致"
+              exit 1
+            fi
+          else
+            TAG="v${WORKSPACE_VER}-dryrun"
+          fi
+
+          if [[ "$TAG" == *-* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+          echo "version=$WORKSPACE_VER" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: 安装系统依赖与中文字体
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev \
+            libsqlite3-dev \
+            pkg-config \
+            fonts-noto-cjk
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-verify-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-verify-${{ runner.os }}-
+
+      - name: 格式、Clippy 与全量单测
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+  build:
+    name: 构建 ${{ matrix.arch }}
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+          - arch: aarch64
+            target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装编译依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev \
+            libsqlite3-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-${{ matrix.target }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-${{ matrix.target }}-
+
+      - name: 构建 release 二进制
+        run: cargo build --release --locked --workspace --target ${{ matrix.target }}
+
+      - name: 打包 tar.gz 与 SHA-256
+        env:
+          TAG: ${{ needs.verify.outputs.tag }}
+          ARCH: ${{ matrix.arch }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          NAME="pliers-${TAG}-linux-${ARCH}"
+          STAGE="dist/${NAME}"
+          mkdir -p "${STAGE}/bin" "${STAGE}/completions"
+
+          cp "target/${TARGET}/release/pliers" "${STAGE}/bin/pliers"
+          cp "target/${TARGET}/release/pliers-dict" "${STAGE}/bin/pliers-dict"
+          chmod 755 "${STAGE}/bin/pliers" "${STAGE}/bin/pliers-dict"
+
+          # 生成 4 种 Shell 补全脚本并附带在压缩包内
+          "${STAGE}/bin/pliers" --version
+          "${STAGE}/bin/pliers" completions bash > "${STAGE}/completions/pliers.bash"
+          "${STAGE}/bin/pliers" completions zsh  > "${STAGE}/completions/_pliers"
+          "${STAGE}/bin/pliers" completions fish > "${STAGE}/completions/pliers.fish"
+          "${STAGE}/bin/pliers" completions nu   > "${STAGE}/completions/pliers.nu"
+
+          cp README.md LICENSE-MIT LICENSE-APACHE "${STAGE}/"
+          [ -f CHANGELOG.md ] && cp CHANGELOG.md "${STAGE}/"
+
+          tar -C dist -czf "dist/${NAME}.tar.gz" "${NAME}"
+          (cd dist && sha256sum "${NAME}.tar.gz" > "${NAME}.tar.gz.sha256")
+          ls -lh "dist/${NAME}.tar.gz"
+          cat "dist/${NAME}.tar.gz.sha256"
+
+      - name: 上传构建产物
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+
+  publish:
+    name: 发布 GitHub Release
+    if: ${{ github.ref_type == 'tag' }}
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 下载全部架构产物
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: 汇总校验文件与提取变更日志
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          TAG: ${{ needs.verify.outputs.tag }}
+        run: |
+          (cd dist && cat *.sha256 | sort -k2 > SHA256SUMS.txt)
+          cat dist/SHA256SUMS.txt
+
+          # 若 CHANGELOG.md 中存在对应版本小节（## [x.y.z]），自动提取为发布说明
+          if [ -f CHANGELOG.md ]; then
+            awk -v ver="$VERSION" '
+              $0 ~ "^## \\[" ver "\\]" { found=1; next }
+              found && /^## \[/ { exit }
+              found { print }
+            ' CHANGELOG.md > release-notes.md
+          fi
+
+          if [ -s release-notes.md ]; then
+            {
+              echo ""
+              echo "---"
+              echo ""
+              echo "### 下载与校验"
+              echo ""
+              echo "- 预编译压缩包包含 \`bin/pliers\`、\`bin/pliers-dict\` 与 \`completions/\`（Bash / Zsh / Fish / Nushell）"
+              echo "- 动态库依赖：仅需系统安装 \`libxkbcommon\` 与 \`sqlite3\`"
+              echo "- 首次安装后运行 \`pliers init\` 即可交互配置并下载词库（词库独立托管于 [\`dict-latest\`](https://github.com/${{ github.repository }}/releases/tag/dict-latest)）"
+            } >> release-notes.md
+          else
+            rm -f release-notes.md
+          fi
+
+      - name: 创建 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ needs.verify.outputs.tag }}
+          name: pliers ${{ needs.verify.outputs.tag }}
+          body_path: ${{ hashFiles('release-notes.md') != '' && 'release-notes.md' || '' }}
+          generate_release_notes: ${{ hashFiles('release-notes.md') == '' }}
+          prerelease: ${{ needs.verify.outputs.is_prerelease == 'true' }}
+          make_latest: ${{ needs.verify.outputs.is_prerelease == 'false' }}
+          files: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/SHA256SUMS.txt

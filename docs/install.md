@@ -21,13 +21,19 @@ nix profile install github:rendaoer/pliers-ime
 
 如果使用 NixOS、Home Manager 或 Hjem 声明式管理配置与自启动服务，请直接查看 **[docs/nix.md](nix.md)**。
 
-### 2. crates.io
+### 2. 预编译二进制（GitHub Releases）
 
-需要先安装 `libxkbcommon` 开发包和 `pkg-config`：
+如果你使用 Arch / Debian / Ubuntu / Fedora 等非 NixOS 发行版，可以直接从 [GitHub Releases](https://github.com/rendaoer/pliers-ime/releases/latest) 下载对应架构（`linux-x86_64` 或 `linux-aarch64`）的压缩包，解压后将 `bin/pliers` 与 `bin/pliers-dict` 放入 `PATH`（如 `~/.local/bin/`），压缩包内同时附带了 Bash / Zsh / Fish / Nushell 补全脚本。
 
-* **Debian / Ubuntu**：`sudo apt install libxkbcommon-dev pkg-config`
-* **Arch Linux**：`sudo pacman -S libxkbcommon pkgconf`
-* **Fedora**：`sudo dnf install libxkbcommon-devel pkgconf-pkg-config`
+运行时仅依赖系统动态库 `libxkbcommon` 和 `sqlite3`（多数桌面发行版已自带）。
+
+### 3. crates.io
+
+需要先安装 `libxkbcommon`、`sqlite3` 开发包和 `pkg-config`：
+
+* **Debian / Ubuntu**：`sudo apt install libxkbcommon-dev libsqlite3-dev pkg-config`
+* **Arch Linux**：`sudo pacman -S libxkbcommon sqlite pkgconf`
+* **Fedora**：`sudo dnf install libxkbcommon-devel sqlite-devel pkgconf-pkg-config`
 
 然后安装：
 
@@ -35,7 +41,7 @@ nix profile install github:rendaoer/pliers-ime
 cargo install pliers-ime
 ```
 
-### 3. 从源码构建
+### 4. 从源码构建
 
 ```bash
 git clone https://github.com/rendaoer/pliers-ime.git

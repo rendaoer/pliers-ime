@@ -1,0 +1,135 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    name: 格式检查 (rustfmt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  check:
+    name: 编译、Clippy 与单元测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装系统依赖与中文字体
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev \
+            libsqlite3-dev \
+            pkg-config \
+            fonts-noto-cjk
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ci-check-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ci-check-${{ runner.os }}-
+
+      - name: Cargo clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Cargo test
+        run: cargo test --locked --workspace
+
+      - name: Cargo doc tests
+        run: cargo test --locked --workspace --doc
+
+  mock-e2e:
+    name: Mock Wayland 协议集成测试
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev \
+            libsqlite3-dev \
+            pkg-config \
+            fonts-noto-cjk \
+            netcat-openbsd \
+            python3 \
+            zstd
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: 缓存 cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ci-e2e-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            ci-e2e-${{ runner.os }}-
+
+      - name: 准备测试用基础拼音词库
+        run: |
+          mkdir -p target/e2e-dict
+          if [ ! -f target/e2e-dict/pinyin-base.db ]; then
+            if curl -fsSL -o target/e2e-dict/pinyin-base.db.zst \
+              "https://github.com/${{ github.repository }}/releases/download/dict-latest/pinyin-base.db.zst"; then
+              zstd -d -f target/e2e-dict/pinyin-base.db.zst -o target/e2e-dict/pinyin-base.db
+            else
+              echo "dict-latest 尚未发布，尝试从 rime-frost 现场构建基础词库"
+              mkdir -p target/e2e-dict/rime
+              for f in 8105 41448 base; do
+                curl -fsSL -o "target/e2e-dict/rime/$f.dict.yaml" \
+                  "https://raw.githubusercontent.com/gaboolic/rime-frost/master/cn_dicts/$f.dict.yaml"
+              done
+              cargo run --locked -p pliers-dict -- --rime target/e2e-dict/rime --out target/e2e-dict/pinyin-base.db
+            fi
+          fi
+
+      - name: 运行 Mock 合成器端到端测试
+        run: ./tools/run_mock_tests.sh --dict target/e2e-dict/pinyin-base.db
+
+  nix-eval:
+    name: Nix Flake 语法与求值校验
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: DeterminateSystems/nix-installer-action@main
+      - name: 校验 Flake 输出与模块求值
+        run: |
+          nix eval .#packages.x86_64-linux.default.name
+          nix eval .#packages.aarch64-linux.default.name
+          nix eval .#devShells.x86_64-linux.default.name
+          nix eval .#homeManagerModules.default --apply builtins.isFunction
+          nix eval .#hjemModules.default --apply builtins.isFunction
+          nix eval .#overlays.default --apply builtins.isFunction

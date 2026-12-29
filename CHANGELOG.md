@@ -14,7 +14,7 @@
 ### 重构
 
 - 拆分全仓超长源文件为职责清晰的目录子模块：
-  - `pliers-engine`：`lib.rs`（`types` + `engine/{mod,candidates,input,commit,tests}`）、`dict/`、`config/`、`scheme/`、`lm/{mod,data}`。
+  - `pliers-engine`：`lib.rs`（`types` + `engine/{mod,candidates,input,commit,tests/}`）、`dict/`、`config/`、`scheme/`、`packs/`、`skin/`、`sentence/`，并将静态二元搭配数据移出源码至 `data/bigram.toml`。
   - `pliers-wayland`：`lib.rs` + `state.rs` + `command.rs`、`tray/{mod,menu,icon,tests}`。
   - `pliers-cli`：`dict_cmd/{mod,manage,install,ops}`、`tui/{mod,session,render,tests}`。
   - `pliers-popup`：`font/{mod,discover,tests}`。

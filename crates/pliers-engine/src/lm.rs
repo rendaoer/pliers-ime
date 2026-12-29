@@ -8,8 +8,8 @@
 //! * `manmandi` → 「的」词频远高于「地」，会拼成「慢慢的」而不是「慢慢地」
 //! * `zuodehenhao` → 「的」压过「得」，会拼成「做的很好」而不是「做得很好」
 //!
-//! 做法：内置一份精选的高频中文二元搭配表（日常对话 + 虚词消歧 + 办公/开发高频表达），
-//! 编译进二进制（约几十 KB，零外部文件依赖、零 SQL 延迟）：
+//! 做法：将高频中文二元搭配表独立存放在 `data/bigram.toml`，通过 `include_str!` 编进二进制
+//! （零外部文件依赖、零 SQL 延迟）：
 //!
 //! 1. **整句 Viterbi**：查 `(prev, next)` 加分，与个人 `user_bigram` 结合，在冷启动时也能
 //!    选出自然的同音字和切词路径；加分幅度控制在 `1.5..=4.5`，绝不会拆碎正常多字词
@@ -21,32 +21,41 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
-mod data;
+use serde::Deserialize;
 
-use data::BIGRAM_GROUPS;
+const BIGRAM_TOML: &str = include_str!("../data/bigram.toml");
+
+#[derive(Deserialize)]
+struct BigramFile {
+    groups: HashMap<String, Vec<(String, f32)>>,
+}
 
 struct StaticLm {
-    scores: HashMap<(&'static str, &'static str), f32>,
-    nexts: HashMap<&'static str, Vec<&'static str>>,
+    scores: HashMap<String, HashMap<String, f32>>,
+    nexts: HashMap<String, Vec<String>>,
 }
 
 fn lm() -> &'static StaticLm {
     static LM: OnceLock<StaticLm> = OnceLock::new();
     LM.get_or_init(|| {
-        let mut scores: HashMap<(&'static str, &'static str), f32> = HashMap::with_capacity(4096);
-        let mut nexts: HashMap<&'static str, Vec<&'static str>> =
-            HashMap::with_capacity(BIGRAM_GROUPS.len());
-        for &(prev, entries) in BIGRAM_GROUPS {
-            let list = nexts.entry(prev).or_default();
-            for &(next, score) in entries {
-                scores
-                    .entry((prev, next))
+        let file: BigramFile = toml::from_str(BIGRAM_TOML).expect("内置 data/bigram.toml 格式有效");
+        let mut scores: HashMap<String, HashMap<String, f32>> =
+            HashMap::with_capacity(file.groups.len());
+        let mut nexts: HashMap<String, Vec<String>> = HashMap::with_capacity(file.groups.len());
+        for (prev, entries) in file.groups {
+            let mut next_scores: HashMap<String, f32> = HashMap::with_capacity(entries.len());
+            let mut list: Vec<String> = Vec::with_capacity(entries.len());
+            for (next, score) in entries {
+                next_scores
+                    .entry(next.clone())
                     .and_modify(|old| *old = old.max(score))
                     .or_insert(score);
                 if !list.contains(&next) {
                     list.push(next);
                 }
             }
+            scores.insert(prev.clone(), next_scores);
+            nexts.insert(prev, list);
         }
         StaticLm { scores, nexts }
     })
@@ -55,7 +64,8 @@ fn lm() -> &'static StaticLm {
 /// 查静态二元搭配加分（自然对数单位）。没有记录返回 `0.0`。
 pub fn bigram_bonus(prev: &str, next: &str) -> f64 {
     lm().scores
-        .get(&(prev, next))
+        .get(prev)
+        .and_then(|map| map.get(next))
         .copied()
         .map(f64::from)
         .unwrap_or(0.0)
@@ -68,7 +78,7 @@ pub fn predictions(prev: &str, limit: usize) -> Vec<String> {
     }
     lm().nexts
         .get(prev)
-        .map(|list| list.iter().take(limit).map(|s| (*s).to_string()).collect())
+        .map(|list| list.iter().take(limit).cloned().collect())
         .unwrap_or_default()
 }
 
@@ -103,9 +113,13 @@ mod tests {
 
     #[test]
     fn 静态加分封顶且远低于长词奖励() {
+        let data = lm();
+        assert!(data.scores.len() >= 280);
         // 确保不会因为静态 bigram 分过高而把多字词拆碎
-        for &(prev, entries) in BIGRAM_GROUPS {
-            for &(next, score) in entries {
+        for (prev, entries) in &data.scores {
+            assert!(!prev.is_empty());
+            for (next, &score) in entries {
+                assert!(!next.is_empty());
                 assert!(
                     score > 0.0 && score <= 4.5,
                     "({prev:?}, {next:?}) 分数 {score} 越界"

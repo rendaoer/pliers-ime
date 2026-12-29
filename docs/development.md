@@ -36,11 +36,11 @@ pliers-engine  ←──┬──  pliers-popup  ──┐
 * **内存切词 + SQLite 精确查词**：宽前缀 `LIKE 'ni%'` 在百万词库上会触发慢扫描；因此由 `pinyin.rs` 在内存中基于 412 个合法音节切分并展开补全码，`dict/query.rs` 仅执行命中 `(scheme, code, weight DESC)` 索引的精确查询，并附带只读基础权重缓存 `exact_cache`。
 * **只读多词包 + 独立用户库**：分类词包以只读模式并挂并动态限权（防止无权重百科词包压垮主词库）；用户数据独立存放在 `user.db`（WAL + `0600` 权限，由 `dict/user_db.rs` 管理），通过 SQLite `ATTACH` 联合查询并做内存缓存。
 
-### 选词排序、整句 Viterbi 与多音字隔离（`dict/` / `sentence.rs` / `lm/`）
+### 选词排序、整句 Viterbi 与多音字隔离（`dict/` / `sentence/` / `lm.rs`）
 
 1. **按输入码隔离个人词频（`user_code_word`）**：记录 `(code, text, count, last_used)`，确保在 `ne` 下选「呢」、`de` 下选「的」、`he` 下选「和」绝不污染冷门读音 `ni` / `di` / `hu` / `huo`；首次打开旧版 `user.db` 时自动将历史无码多音字一次性迁移至主读音。未调频纯表情绝不抢占同码首位正常词。
 2. **单词调频公式**：`score = base_weight + min(count, 50) × 1_000_000 + recency_bonus(10m: 1.2M / 1h: 600k / 24h: 250k)`。
-3. **整句 Viterbi**：边权 `ln(weight) + CHAR_BONUS(22) × (字数 - 1) + bigram_bonus(prev, word)`，融合个人 `user_bigram`（对数增长封顶 `4.5`）与 `lm/data.rs` 静态中文二元搭配；整句与词库整词通过纯语料基线换算到同一权重尺度公平竞争。
+3. **整句 Viterbi**：边权 `ln(weight) + CHAR_BONUS(22) × (字数 - 1) + bigram_bonus(prev, word)`，融合个人 `user_bigram`（对数增长封顶 `4.5`）与 `data/bigram.toml` 静态中文二元搭配；整句与词库整词通过纯语料基线换算到同一权重尺度公平竞争。
 4. **上文消歧保护**：`prev_word` bigram 提权时会检查单字多音字是否仅在其他读音下使用过或属于极冷门读音，防止「的 + ni → 呢」这类跨读音误提权。
 
 ### 候选框渲染与可变字体（`pliers-popup/src/{font/,paint.rs,lib.rs}`）

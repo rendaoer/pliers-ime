@@ -1,25 +1,4 @@
-//! 内置静态中文二元语言模型（Bigram LM）。
-//!
-//! 为什么需要静态语言模型：
-//! 仅靠词频（Unigram）和长词奖励，在冷启动（`user_bigram` 还是空的时候）无法区分同音字词：
-//!
-//! * `wozailai` → 单字「在」词频远高于「再」，没有二元搭配就会拼成「我在来」而不是「我再来」
-//! * `gaizhege` → 「该」词频高于「改」，会拼成「该这个」而不是「改这个」
-//! * `manmandi` → 「的」词频远高于「地」，会拼成「慢慢的」而不是「慢慢地」
-//! * `zuodehenhao` → 「的」压过「得」，会拼成「做的很好」而不是「做得很好」
-//!
-//! 做法：内置一份精选的高频中文二元搭配表（日常对话 + 虚词消歧 + 办公/开发高频表达），
-//! 编译进二进制（约几十 KB，零外部文件依赖、零 SQL 延迟）：
-//!
-//! 1. **整句 Viterbi**：查 `(prev, next)` 加分，与个人 `user_bigram` 结合，在冷启动时也能
-//!    选出自然的同音字和切词路径；加分幅度控制在 `1.5..=4.5`，绝不会拆碎正常多字词
-//!    （`CHAR_BONUS = 22.0`），也容易被个人习惯覆盖。
-//! 2. **上下文重排**：把上一个上屏词 `prev_word` 透传到下一轮 Viterbi 起点与单字/整词排序中。
-//! 3. **冷启动上屏联想**：`predict = true` 时，如果个人 `user_bigram` 还没攒够，
-//!    用这份静态搭配兜底，开箱即用。
-
-use std::collections::HashMap;
-use std::sync::OnceLock;
+//! 内置静态二元搭配数据表。
 
 /// 静态二元搭配表：`(前词, &[(后词, 加分)])`。
 ///
@@ -30,7 +9,7 @@ use std::sync::OnceLock;
 /// - `1.6 ~ 2.4`：温和倾向（高频日常衔接，用于拉平相近词频）
 /// - `2.5 ~ 3.4`：明确搭配（动宾/状中/常见同音消歧，如 `改→这个`、`再→来`、`写→代码`）
 /// - `3.5 ~ 4.4`：强语法/强搭配（如 `慢慢→地`、`做→得`、`改→一下`、`再→试`，足以克服「的/在/该」的超高单字词频）
-static BIGRAM_GROUPS: &[(&str, &[(&str, f32)])] = &[
+pub(super) static BIGRAM_GROUPS: &[(&str, &[(&str, f32)])] = &[
     // =========================================================================
     // 一、易混同音字 / 虚词核心消歧（再/在、改/该、的/得/地、写/谢、做/作、回/会、要/药、到/道、给/根、对/队、让/嚷、把/吧）
     // =========================================================================
@@ -2511,93 +2490,3 @@ static BIGRAM_GROUPS: &[(&str, &[(&str, f32)])] = &[
     ("数据库", &[("文件", 3.8), ("连接", 3.8), ("查询", 3.8), ("索引", 3.8), ("备份", 3.8), ("迁移", 3.8)]),
     ("重启", &[("一下", 3.8), ("输入法", 4.0), ("服务", 3.8), ("系统", 3.8), ("之后", 3.8), ("生效", 4.0)]),
 ];
-
-struct StaticLm {
-    scores: HashMap<(&'static str, &'static str), f32>,
-    nexts: HashMap<&'static str, Vec<&'static str>>,
-}
-
-fn lm() -> &'static StaticLm {
-    static LM: OnceLock<StaticLm> = OnceLock::new();
-    LM.get_or_init(|| {
-        let mut scores: HashMap<(&'static str, &'static str), f32> = HashMap::with_capacity(4096);
-        let mut nexts: HashMap<&'static str, Vec<&'static str>> =
-            HashMap::with_capacity(BIGRAM_GROUPS.len());
-        for &(prev, entries) in BIGRAM_GROUPS {
-            let list = nexts.entry(prev).or_default();
-            for &(next, score) in entries {
-                scores
-                    .entry((prev, next))
-                    .and_modify(|old| *old = old.max(score))
-                    .or_insert(score);
-                if !list.contains(&next) {
-                    list.push(next);
-                }
-            }
-        }
-        StaticLm { scores, nexts }
-    })
-}
-
-/// 查静态二元搭配加分（自然对数单位）。没有记录返回 `0.0`。
-pub fn bigram_bonus(prev: &str, next: &str) -> f64 {
-    lm().scores
-        .get(&(prev, next))
-        .copied()
-        .map(f64::from)
-        .unwrap_or(0.0)
-}
-
-/// 冷启动上屏后联想：给定上一个词 `prev`，返回最多 `limit` 个常见后续词。
-pub fn predictions(prev: &str, limit: usize) -> Vec<String> {
-    if prev.is_empty() || limit == 0 {
-        return Vec::new();
-    }
-    lm().nexts
-        .get(prev)
-        .map(|list| list.iter().take(limit).map(|s| (*s).to_string()).collect())
-        .unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn 常见同音消歧搭配有明显加分() {
-        assert!(bigram_bonus("再", "来") > 3.0);
-        assert!(bigram_bonus("改", "这个") > 3.0);
-        assert!(bigram_bonus("帮我", "改") > 3.0);
-        assert!(bigram_bonus("慢慢", "地") > 3.5);
-        assert!(bigram_bonus("做", "得") > 3.5);
-        assert!(bigram_bonus("得", "很") > 3.0);
-        assert!(bigram_bonus("写", "代码") > 3.5);
-        assert!(bigram_bonus("该", "怎么") > 3.5);
-        assert!(bigram_bonus("收到", "消息") > 4.0);
-        assert!(bigram_bonus("重试", "一下") > 4.0);
-        assert!(bigram_bonus("事先", "制定") > 4.0);
-        assert!(bigram_bonus("反映", "问题") > 4.0);
-        assert_eq!(bigram_bonus("不存在的前词", "后词"), 0.0);
-    }
-
-    #[test]
-    fn 冷启动联想能给出高频后继词() {
-        let next = predictions("帮我", 5);
-        assert!(!next.is_empty());
-        assert!(next.contains(&"改".to_string()), "{next:?}");
-        assert!(predictions("不存在", 5).is_empty());
-    }
-
-    #[test]
-    fn 静态加分封顶且远低于长词奖励() {
-        // 确保不会因为静态 bigram 分过高而把多字词拆碎
-        for &(prev, entries) in BIGRAM_GROUPS {
-            for &(next, score) in entries {
-                assert!(
-                    score > 0.0 && score <= 4.5,
-                    "({prev:?}, {next:?}) 分数 {score} 越界"
-                );
-            }
-        }
-    }
-}

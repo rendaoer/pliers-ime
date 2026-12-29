@@ -4,11 +4,11 @@ use std::io;
 use std::time::Duration;
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
-use ratatui::{Frame, Terminal};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui::{Frame, Terminal};
 
 use super::{DetailLine, ListEntry, ListPageSpec};
 use crate::ui;
@@ -27,7 +27,10 @@ pub(super) fn render_simple_header(frame: &mut Frame, area: Rect, title: &str, s
                 .fg(Color::Cyan)
                 .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!("  {subtitle}"), Style::default().fg(Color::DarkGray)),
+        Span::styled(
+            format!("  {subtitle}"),
+            Style::default().fg(Color::DarkGray),
+        ),
     ]);
     frame.render_widget(Paragraph::new(line).block(block), area);
 }
@@ -115,12 +118,20 @@ pub(super) fn render_list_page(
     frame.render_widget(Paragraph::new(header_lines).block(header_block), outer[0]);
 
     if search_height > 0 {
-        let search_border = if searching { Color::Yellow } else { Color::DarkGray };
+        let search_border = if searching {
+            Color::Yellow
+        } else {
+            Color::DarkGray
+        };
         let search_block = Block::default()
             .borders(Borders::ALL)
             .border_type(BorderType::Rounded)
             .border_style(Style::default().fg(search_border))
-            .title(format!(" 搜索（匹配 {}/{}） ", visible.len(), spec.entries.len()));
+            .title(format!(
+                " 搜索（匹配 {}/{}） ",
+                visible.len(),
+                spec.entries.len()
+            ));
         let text = if searching {
             format!(" /{query}▏")
         } else {
@@ -187,7 +198,10 @@ pub(super) fn render_list_page(
             }
             if !e.summary.is_empty() {
                 spans.push(Span::raw("  "));
-                spans.push(Span::styled(&e.summary, Style::default().fg(Color::DarkGray)));
+                spans.push(Span::styled(
+                    &e.summary,
+                    Style::default().fg(Color::DarkGray),
+                ));
             }
             ListItem::new(Line::from(spans))
         })

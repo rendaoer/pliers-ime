@@ -129,7 +129,9 @@ fn main() {
             font_system
                 .db()
                 .faces()
-                .find(|f| f.style == fontdb::Style::Normal && f.families.iter().any(|(n, _)| n == fam))
+                .find(|f| {
+                    f.style == fontdb::Style::Normal && f.families.iter().any(|(n, _)| n == fam)
+                })
                 .map(|f| Weight(f.weight.0))
         })
         .unwrap_or(Weight::NORMAL);
@@ -190,9 +192,9 @@ fn main() {
             if draw_box_char(&mut pixmap, sym, cx, cy, CELL_W, CELL_H, fg) {
                 continue;
             }
-            let is_wide = sym.chars().any(|c| {
-                matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
-            });
+            let is_wide = sym
+                .chars()
+                .any(|c| matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF));
             let (fam, wt, size) = if is_wide {
                 (cjk_family.as_deref(), cjk_match_weight, FONT_SIZE)
             } else {
@@ -431,7 +433,9 @@ fn font_dirs() -> Vec<PathBuf> {
                 let after = &rest[s + 4..];
                 let Some(gt) = after.find('>') else { break };
                 let body = &after[gt + 1..];
-                let Some(end) = body.find("</dir>") else { break };
+                let Some(end) = body.find("</dir>") else {
+                    break;
+                };
                 let val = body[..end].trim();
                 rest = &body[end + 6..];
                 if !val.is_empty() && Path::new(val).is_dir() {
@@ -463,7 +467,13 @@ fn draw_circle(pixmap: &mut Pixmap, cx: f32, cy: f32, r: f32, rgba: [u8; 4]) {
         ..Default::default()
     };
     paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
-    pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    pixmap.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
 }
 
 fn draw_round_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, rgba: [u8; 4]) {
@@ -475,7 +485,13 @@ fn draw_round_rect(pixmap: &mut Pixmap, x: f32, y: f32, w: f32, h: f32, r: f32, 
         ..Default::default()
     };
     paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], rgba[3]);
-    pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+    pixmap.fill_path(
+        &path,
+        &paint,
+        FillRule::Winding,
+        Transform::identity(),
+        None,
+    );
 }
 
 #[allow(clippy::too_many_arguments)]

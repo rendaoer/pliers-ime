@@ -254,8 +254,7 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
 
 /// 使用纯 Rust `ruzstd` 流式解压 `.zst` 文件（不依赖外部 `zstd` 命令或系统 `libzstd`）
 pub fn decompress_zstd(src: &Path, dest: &Path) -> Result<(), String> {
-    let input =
-        File::open(src).map_err(|e| format!("打不开压缩包 {}：{e}", src.display()))?;
+    let input = File::open(src).map_err(|e| format!("打不开压缩包 {}：{e}", src.display()))?;
     let output =
         File::create(dest).map_err(|e| format!("创建解压目标 {} 失败：{e}", dest.display()))?;
     let reader = BufReader::new(input);

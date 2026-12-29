@@ -52,7 +52,9 @@ impl Engine {
                 .collect();
             if let Some(can_render) = self.glyph_filter.as_deref() {
                 let raw_buf = self.buffer.as_str();
-                let has_any = items.iter().any(|c| c.text == raw_buf || can_render(&c.text));
+                let has_any = items
+                    .iter()
+                    .any(|c| c.text == raw_buf || can_render(&c.text));
                 if has_any {
                     items.retain(|c| c.text == raw_buf || can_render(&c.text));
                 }
@@ -155,13 +157,13 @@ impl Engine {
         // 过滤当前系统字体完全渲染不出来的极生僻字（避免候选框出现「口中间一个叉」豆腐块）；
         // 始终保留原文、英文词与用户自造词，且若全都被滤空则退回保留原候选列表。
         if let Some(can_render) = self.glyph_filter.as_deref() {
-            let has_renderable = self.pool.iter().any(|c| {
-                c.raw || c.english || c.learned || can_render(&c.text)
-            });
+            let has_renderable = self
+                .pool
+                .iter()
+                .any(|c| c.raw || c.english || c.learned || can_render(&c.text));
             if has_renderable {
-                self.pool.retain(|c| {
-                    c.raw || c.english || c.learned || can_render(&c.text)
-                });
+                self.pool
+                    .retain(|c| c.raw || c.english || c.learned || can_render(&c.text));
             }
         }
         self.pool.truncate(self.pool_size);
@@ -413,10 +415,7 @@ impl Engine {
                 out.push(Candidate::whole(styled, &self.buffer).english());
             }
             // 用户全大写输入（如 `IOS`）时，若词表有混合规范大小写（`iOS`），一并附在后面方便选用
-            if all_upper
-                && has_canonical_upper
-                && !out.iter().any(|c| c.text == word)
-            {
+            if all_upper && has_canonical_upper && !out.iter().any(|c| c.text == word) {
                 out.push(Candidate::whole(word, &self.buffer).english());
             }
         }

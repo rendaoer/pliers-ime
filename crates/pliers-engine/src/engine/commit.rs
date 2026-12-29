@@ -310,7 +310,10 @@ impl Engine {
             Err(e) => eprintln!("pliers: 删整句失败：{e}"),
         }
         if let Some(prev) = self.prev_word.as_deref() {
-            let head = candidate.segments.first().map_or(text.as_str(), String::as_str);
+            let head = candidate
+                .segments
+                .first()
+                .map_or(text.as_str(), String::as_str);
             match self.dict.forget_bigram(prev, head) {
                 Ok(removed) => cleared |= removed,
                 Err(e) => eprintln!("pliers: 删相邻词失败：{e}"),
@@ -440,11 +443,7 @@ impl Engine {
             self.prev_word = if self.sensitive {
                 None
             } else {
-                candidate
-                    .segments
-                    .last()
-                    .filter(|s| !s.is_empty())
-                    .cloned()
+                candidate.segments.last().filter(|s| !s.is_empty()).cloned()
             };
         } else {
             self.prev_word = if self.sensitive {

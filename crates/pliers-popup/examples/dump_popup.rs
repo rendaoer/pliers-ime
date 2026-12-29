@@ -134,11 +134,7 @@ fn dump_hero(path: &str) {
         p.pages = 3;
         p
     };
-    let light_mid = composition(
-        "=128*36",
-        &["4608", "128*36=4608", "肆仟陆佰零捌元整"],
-        0,
-    );
+    let light_mid = composition("=128*36", &["4608", "128*36=4608", "肆仟陆佰零捌元整"], 0);
     let light_extra = composition("nix", &["nix", "NixOS", "nginx", "nixpkgs"], 0);
     let light_vert = composition("nihao", &["你好", "拟好", "尼好", "妮好"], 0);
     let light = build_band(
@@ -171,13 +167,7 @@ fn dump_hero(path: &str) {
     let dark_extra = composition("shijian", &["时间", "12:30:45", "2026-12-27"], 0);
     let dark_vert = composition("xiaoku", &["笑哭", "😂", "小酷", "小裤"], 1);
     let dark = build_band(
-        "dark",
-        dark_top,
-        dark_mid,
-        dark_extra,
-        dark_vert,
-        "中",
-        "英",
+        "dark", dark_top, dark_mid, dark_extra, dark_vert, "中", "英",
     );
 
     let pad_x = 40u32;
@@ -187,10 +177,14 @@ fn dump_hero(path: &str) {
     let notice_gap = 16u32;
 
     let band_dims = |b: &(Image, Image, Image, Image, Image, Image)| {
-        let bot_w = b.2.width as u32 + notice_gap + b.3.width as u32 + notice_gap + b.4.width as u32;
+        let bot_w =
+            b.2.width as u32 + notice_gap + b.3.width as u32 + notice_gap + b.4.width as u32;
         let left_w = (b.0.width as u32).max(b.1.width as u32).max(bot_w);
-        let left_h =
-            b.0.height as u32 + row_gap + b.1.height as u32 + row_gap + (b.2.height as u32).max(b.4.height as u32);
+        let left_h = b.0.height as u32
+            + row_gap
+            + b.1.height as u32
+            + row_gap
+            + (b.2.height as u32).max(b.4.height as u32);
         let right_w = b.5.width as u32;
         let right_h = b.5.height as u32;
         (

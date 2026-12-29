@@ -241,7 +241,6 @@ fn tune_read_conn(conn: &Connection, read_only: bool) {
     }
 }
 
-
 /// 英文候选的黑名单键（`user_hidden.code`）。
 ///
 /// 中文候选的黑名单是"**这串键**上别再给我这个词"（`code` 就是用户敲的那串字母），
@@ -278,8 +277,7 @@ fn detect_pack_weight_cap(pack: &Path, conn: &Connection) -> Option<i64> {
 
 type ExactCache = std::collections::HashMap<(String, String), Vec<(String, i64)>>;
 type UserStat = (i64, i64);
-type UserCodeWords =
-    std::collections::HashMap<String, std::collections::HashMap<String, UserStat>>;
+type UserCodeWords = std::collections::HashMap<String, std::collections::HashMap<String, UserStat>>;
 type AbbrIndex = std::collections::HashMap<String, Vec<(String, i64, String)>>;
 type ExactCandidateRow = (String, i64, Option<UserStat>);
 
@@ -304,7 +302,9 @@ pub struct Dict {
     complained: std::cell::Cell<bool>,
     /// 个人 bigram 缓存：prev -> (next -> count)，启动时从 user.user_bigram 读一次，
     /// 写入/删除同步更新。整句 Viterbi 内层循环查它不走 SQL（零延迟）
-    bigrams: std::cell::RefCell<std::collections::HashMap<String, std::collections::HashMap<String, i64>>>,
+    bigrams: std::cell::RefCell<
+        std::collections::HashMap<String, std::collections::HashMap<String, i64>>,
+    >,
     /// 个人词频缓存（无码兼容/英文词）：text -> (count, last_used)，启动时从 user.user_word 读一次，
     /// 写入/删除/淘汰同步更新。多词包查词与英文调频直接走内存 O(1)（零 SQL 延迟）
     user_words: std::cell::RefCell<std::collections::HashMap<String, UserStat>>,
@@ -430,11 +430,9 @@ impl Dict {
             Some(p) if p.exists() => Self::open(p, user_path)?,
             _ => {
                 if packs.iter().all(|p| !p.exists()) {
-                    return Err(
-                        "找不到任何可用的拼音词库或分类词包\n\
+                    return Err("找不到任何可用的拼音词库或分类词包\n\
                          运行 `pliers init` 选择下载，或 `pliers dict install cn-base`"
-                            .into(),
-                    );
+                        .into());
                 }
                 Self::open_user_only(user_path)?
             }
@@ -516,8 +514,9 @@ impl Dict {
 
     /// 数一张表有多少行（`user.xxx` 这种带库名的也认）
     fn count(&self, table: &str) -> Result<i64> {
-        let mut stmt =
-            self.conn.prepare(&format!("SELECT count(*) FROM {table}"))?;
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT count(*) FROM {table}"))?;
         let mut rows = stmt.query(())?;
         let row = rows.next()?.ok_or("查不到")?;
         Ok(row.get::<_, i64>(0)?)
@@ -529,8 +528,7 @@ impl Dict {
     }
 
     fn load_syllables(&self) -> Result<Vec<String>> {
-        let mut stmt =
-            self.conn.prepare("SELECT syl FROM syllable ORDER BY syl")?;
+        let mut stmt = self.conn.prepare("SELECT syl FROM syllable ORDER BY syl")?;
         let mut rows = stmt.query(())?;
         let mut out = Vec::with_capacity(512);
         while let Some(row) = rows.next()? {
@@ -586,7 +584,9 @@ impl Dict {
                 let count: i64 = row.get(2)?;
                 let last_used: i64 = row.get(3)?;
                 if count > 0 {
-                    map.entry(code).or_default().insert(text, (count, last_used));
+                    map.entry(code)
+                        .or_default()
+                        .insert(text, (count, last_used));
                 }
             }
         }
@@ -727,7 +727,6 @@ impl Dict {
         Ok(())
     }
 
-
     /// 取本地当前日期时间（可带天数偏移，如 `+1` 明天、`-1` 昨天）。
     /// 复用 SQLite 内置 `strftime(..., 'localtime')`，跨平台支持系统时区且零额外依赖。
     pub fn local_datetime(&self, day_offset: i32) -> Option<LocalDateTime> {
@@ -774,8 +773,10 @@ impl Dict {
 
     /// 取一条 meta（词库来源、导入时间之类）
     pub fn meta(&self, key: &str) -> Option<String> {
-        let mut stmt =
-            self.conn.prepare("SELECT value FROM meta WHERE key = ?1").ok()?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT value FROM meta WHERE key = ?1")
+            .ok()?;
         let mut rows = stmt.query(rusqlite::params![key]).ok()?;
         let row = rows.next().ok()??;
         row.get::<_, String>(0).ok()
@@ -878,10 +879,9 @@ impl Dict {
     /// 全表扫一遍每种方案各多少行（只有老库会走到这儿）
     fn scan_schemes(&self) -> Result<Vec<(String, i64)>> {
         let mut schemes = Vec::new();
-        let mut stmt =
-            self.conn.prepare(
-                "SELECT scheme, count(*) FROM word GROUP BY scheme ORDER BY count(*) DESC",
-            )?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT scheme, count(*) FROM word GROUP BY scheme ORDER BY count(*) DESC")?;
         let mut rows = stmt.query(())?;
         while let Some(row) = rows.next()? {
             schemes.push((row.get::<_, String>(0)?, row.get::<_, i64>(1)?));

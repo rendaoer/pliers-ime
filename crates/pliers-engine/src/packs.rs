@@ -117,8 +117,7 @@ const BUILTIN_EN_AI: &str = include_str!("../data/packs/english/en-ai.txt");
 const BUILTIN_EN_ACRONYMS: &str = include_str!("../data/packs/english/en-acronyms.txt");
 
 /// Release 下载基址
-pub const RELEASE_BASE: &str =
-    "https://github.com/rendaoer/pliers-ime/releases/latest/download";
+pub const RELEASE_BASE: &str = "https://github.com/rendaoer/pliers-ime/releases/latest/download";
 
 /// 官方分类词包注册表（中文主词库 3 包 + 中文扩展词包 5 包 + 英文 4 包；主词库排最前）
 pub const CATALOG: &[PackSpec] = &[
@@ -363,11 +362,7 @@ pub const DISABLED_SENTINEL: &str = "none";
 /// * `configured` 为空时，自动加载 `packs_dir/{kind}/` 下全部已安装的本地词包；
 /// * `configured` 仅含 `"none"` 时，显式停用该类全部词包；
 /// * 其余情况严格按配置顺序取存在的本地词包。
-pub fn active_pack_paths(
-    packs_dir: &Path,
-    kind: PackKind,
-    configured: &[String],
-) -> Vec<PathBuf> {
+pub fn active_pack_paths(packs_dir: &Path, kind: PackKind, configured: &[String]) -> Vec<PathBuf> {
     if configured.is_empty() {
         return installed_packs(packs_dir, kind)
             .into_iter()
@@ -408,11 +403,9 @@ pub fn has_standalone_base_pack(packs: &[PathBuf]) -> bool {
         }
         let singles = Connection::open(path)
             .and_then(|conn| {
-                conn.query_row(
-                    "SELECT value FROM meta WHERE key = 'singles'",
-                    (),
-                    |r| r.get::<_, String>(0),
-                )
+                conn.query_row("SELECT value FROM meta WHERE key = 'singles'", (), |r| {
+                    r.get::<_, String>(0)
+                })
             })
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
@@ -431,7 +424,9 @@ pub fn count_entries(kind: PackKind, path: &Path) -> usize {
             .map(|text| english::parse_list(&text).len())
             .unwrap_or(0),
         PackKind::Pinyin => Connection::open(path)
-            .and_then(|conn| conn.query_row("SELECT count(*) FROM word", (), |r| r.get::<_, i64>(0)))
+            .and_then(|conn| {
+                conn.query_row("SELECT count(*) FROM word", (), |r| r.get::<_, i64>(0))
+            })
             .map(|n| n.max(0) as usize)
             .unwrap_or(0),
     }
@@ -476,17 +471,17 @@ pub fn import_english_pack(packs_dir: &Path, id: &str, source: &Path) -> Result<
         .map_err(|e| format!("读不了英文词表 {}：{e}", source.display()))?;
     let words = english::parse_list(&raw);
     if words.is_empty() {
-        return Err(format!("{} 里没有找到合法英文词条（每行一个 ≥2 字母的 ASCII 词）", source.display()).into());
+        return Err(format!(
+            "{} 里没有找到合法英文词条（每行一个 ≥2 字母的 ASCII 词）",
+            source.display()
+        )
+        .into());
     }
     let dest = pack_path(packs_dir, PackKind::English, id);
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let body = format!(
-        "# 导入自 {}\n{}\n",
-        source.display(),
-        words.join("\n")
-    );
+    let body = format!("# 导入自 {}\n{}\n", source.display(), words.join("\n"));
     std::fs::write(&dest, body)?;
     Ok((dest, words.len()))
 }
@@ -542,7 +537,11 @@ pub fn normalize_pinyin_code(raw: &str) -> Option<String> {
 /// 导入本地自定义中文拼音词包（支持标准 Rime `.dict.yaml`、万象带声调 `.dict.yaml`、
 /// `词<TAB>拼音[<TAB>权重]` 纯文本，以及 `@en:<英文词>` 英文触发表情条目），
 /// 直接编译为标准自包含 SQLite 词包文件 `packs/pinyin/<id>.db`。
-pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Result<(PathBuf, usize)> {
+pub fn import_pinyin_pack(
+    packs_dir: &Path,
+    id: &str,
+    sources: &[PathBuf],
+) -> Result<(PathBuf, usize)> {
     validate_id(id)?;
     let mut entries: Vec<(&'static str, String, String, i64)> = Vec::new();
     let mut syllables: HashSet<String> = crate::pinyin::SYLLABLES
@@ -612,7 +611,10 @@ pub fn import_pinyin_pack(packs_dir: &Path, id: &str, sources: &[PathBuf]) -> Re
     }
 
     if entries.is_empty() {
-        return Err("没有解析到任何合法拼音词条（格式应为 `词<TAB>拼音[<TAB>权重]` 或 Rime `.dict.yaml`）".into());
+        return Err(
+            "没有解析到任何合法拼音词条（格式应为 `词<TAB>拼音[<TAB>权重]` 或 Rime `.dict.yaml`）"
+                .into(),
+        );
     }
 
     // 仅在最大原始权重超过 8000 万上限时等比下调，避免把扩展词包（如 cn-ext）或小型自定义词表
@@ -674,10 +676,7 @@ mod tests {
     use super::*;
 
     fn temp_packs(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "pliers-packs-{label}-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("pliers-packs-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -695,7 +694,11 @@ mod tests {
         assert!(find_spec("en-acronyms").is_some());
         for spec in CATALOG.iter().filter(|s| s.kind == PackKind::English) {
             let text = spec.builtin_text.expect("英文官方词包应自带内置兜底");
-            assert!(!english::parse_list(text).is_empty(), "{} 不该为空", spec.id);
+            assert!(
+                !english::parse_list(text).is_empty(),
+                "{} 不该为空",
+                spec.id
+            );
         }
         let emoji_spec = find_spec("cn-emoji").expect("应包含 cn-emoji");
         let dir = temp_packs("emoji");

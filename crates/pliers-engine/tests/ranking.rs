@@ -172,7 +172,9 @@ fn 常用词第一名() {
         let mut engine = Engine::from_config(&flypy_config).unwrap();
         let got = typed(&mut engine, input);
         if got != *expected {
-            wrong.push(format!("[flypy] {input}: 期望「{expected}」，实际「{got}」"));
+            wrong.push(format!(
+                "[flypy] {input}: 期望「{expected}」，实际「{got}」"
+            ));
         }
     }
 
@@ -185,7 +187,9 @@ fn 常用词第一名() {
     {
         let dict_conn =
             pliers_engine::Dict::open(std::path::Path::new(&dict), &polluted_user).unwrap();
-        for ch in ["的", "是", "了", "吗", "在", "不", "我", "有", "就", "都", "后"] {
+        for ch in [
+            "的", "是", "了", "吗", "在", "不", "我", "有", "就", "都", "后",
+        ] {
             for _ in 0..25 {
                 dict_conn.note_used(ch).unwrap();
             }

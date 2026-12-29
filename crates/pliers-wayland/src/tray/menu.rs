@@ -26,7 +26,10 @@ pub(super) fn mode_toggle_item(s: &Snapshot) -> MenuItem<PliersTray> {
 }
 
 /// 分组子菜单：紧凑整洁；保留「关闭二级菜单」以兼容 Noctalia 的向下展开弹层
-pub(super) fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<PliersTray>> {
+pub(super) fn grouped_items(
+    s: &Snapshot,
+    font_choices: &Arc<Vec<String>>,
+) -> Vec<MenuItem<PliersTray>> {
     let mut items: Vec<MenuItem<PliersTray>> = vec![
         // Noctalia 里任何“叶子项”点下去都会关掉整个菜单；所以这个“关闭”项得
         // 做成一个带隐藏子项的 Submenu：点击时宿主走 openSubmenuAtLevel(0, ...)，

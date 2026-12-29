@@ -269,7 +269,10 @@ mod tests {
     #[test]
     fn 展开动态模板与生成标准uuid() {
         let dt = sample_dt();
-        assert_eq!(expand_template("TODO({date}): ", Some(dt)), "TODO(2026-12-26): ");
+        assert_eq!(
+            expand_template("TODO({date}): ", Some(dt)),
+            "TODO(2026-12-26): "
+        );
         assert_eq!(
             expand_template("{iso}", Some(dt)),
             "2026-12-26T17:30:45+08:00"
@@ -307,7 +310,10 @@ addr = ["北京", "上海"]
         .unwrap();
 
         let mut inline = BTreeMap::new();
-        inline.insert("mail".to_string(), SnippetValue::One("inline@example.com".into()));
+        inline.insert(
+            "mail".to_string(),
+            SnippetValue::One("inline@example.com".into()),
+        );
         let snips = Snippets::load(Some(&file), &inline);
 
         assert_eq!(

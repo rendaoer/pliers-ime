@@ -6,7 +6,6 @@ use super::discover::{
 };
 use super::*;
 
-
 fn font() -> Option<Font> {
     Font::load()
 }
@@ -134,10 +133,7 @@ fn 扫描中文字体列表且默认字体实际命中主家族() {
     if fonts.is_empty() {
         return;
     }
-    assert!(
-        fonts[0].is_default,
-        "首项应标为默认推荐字体：{fonts:?}"
-    );
+    assert!(fonts[0].is_default, "首项应标为默认推荐字体：{fonts:?}");
     let Some(font) = Font::load_with(Some(&fonts[0].family)) else {
         panic!("应能加载扫描出的默认字体 {}", fonts[0].family);
     };

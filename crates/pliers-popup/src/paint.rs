@@ -59,8 +59,13 @@ impl Canvas {
             ..Paint::default()
         };
         paint.set_color(to_skia_color(color));
-        self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        self.pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 
     /// 绘制带精确互补描边环的圆角矩形：
@@ -191,14 +196,7 @@ fn to_skia_color(c: [u8; 4]) -> Color {
 }
 
 /// 将直通 RGBA 颜色按覆盖率 source-over 预乘混合到 `Pixmap`（内部顺序 R G B A）
-fn blend_rgba_premul(
-    data: &mut [u8],
-    width: i32,
-    x: i32,
-    y: i32,
-    color: [u8; 4],
-    coverage: f32,
-) {
+fn blend_rgba_premul(data: &mut [u8], width: i32, x: i32, y: i32, color: [u8; 4], coverage: f32) {
     let src_a = color[3] as f32 / 255.0 * coverage.clamp(0.0, 1.0);
     if src_a <= 0.0 {
         return;

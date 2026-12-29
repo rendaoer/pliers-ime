@@ -8,7 +8,9 @@ use serde_json::json;
 use crate::cli::{ConfigArgs, ConfigSub};
 use crate::client::{self, Fields, Reply};
 use crate::settings::{self, SettingSpec, ValueKind};
-use crate::tui::{ChoiceItem, DetailLine, Feedback, Hotkey, ListEntry, ListPageSpec, PageEvent, Session, Tone};
+use crate::tui::{
+    ChoiceItem, DetailLine, Feedback, Hotkey, ListEntry, ListPageSpec, PageEvent, Session, Tone,
+};
 use crate::ui;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -60,7 +62,8 @@ pub fn command(args: &ConfigArgs) -> Result<()> {
                     Target::File => write_config_setting(k, v),
                     Target::Runtime => {
                         let request = format!("set {k} {v}");
-                        let hint = "输入法未运行，不能使用 `--temp`（去掉 `--temp` 可直接写配置文件）";
+                        let hint =
+                            "输入法未运行，不能使用 `--temp`（去掉 `--temp` 可直接写配置文件）";
                         client::remote(&request, hint)
                     }
                 },
@@ -505,7 +508,9 @@ pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
                 detail_lines.push(DetailLine::Blank);
                 detail_lines.push(DetailLine::section("已检测到的中文字体"));
                 if installed_fonts.is_empty() {
-                    detail_lines.push(DetailLine::text("未检测到中文字体，建议安装 noto-fonts-cjk"));
+                    detail_lines.push(DetailLine::text(
+                        "未检测到中文字体，建议安装 noto-fonts-cjk",
+                    ));
                 } else {
                     for font in installed_fonts.iter().take(6) {
                         let active = if raw.is_empty() {
@@ -702,7 +707,11 @@ fn fancy(target: Target) -> Result<()> {
                 value.as_str()
             };
             feedback = if value == current {
-                Some(Feedback::info(format!("没改：{} 仍是 {}", setting.key, setting.display_value(&current))))
+                Some(Feedback::info(format!(
+                    "没改：{} 仍是 {}",
+                    setting.key,
+                    setting.display_value(&current)
+                )))
             } else {
                 Some(apply_feedback(target, setting.key, send_val, &mut fields))
             };

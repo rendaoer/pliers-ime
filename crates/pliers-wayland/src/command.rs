@@ -379,20 +379,12 @@ impl State {
                 *sentence,
                 String::new(),
             ),
-            pliers_engine::SchemeConfig::Wubi { name, .. } => (
-                "wubi",
-                String::new(),
-                name.clone(),
-                false,
-                String::new(),
-            ),
-            pliers_engine::SchemeConfig::Custom { name } => (
-                "custom",
-                String::new(),
-                name.clone(),
-                false,
-                String::new(),
-            ),
+            pliers_engine::SchemeConfig::Wubi { name, .. } => {
+                ("wubi", String::new(), name.clone(), false, String::new())
+            }
+            pliers_engine::SchemeConfig::Custom { name } => {
+                ("custom", String::new(), name.clone(), false, String::new())
+            }
         };
         [
             format!("kind={kind}"),
@@ -451,10 +443,7 @@ impl State {
             format!("system_theme={}", self.system_theme.as_str()),
             format!("effective_theme={}", resolved_skin.name),
             format!("popup_layout={}", resolved_skin.layout.as_str()),
-            format!(
-                "popup_font={}",
-                resolved_skin.font.as_deref().unwrap_or("")
-            ),
+            format!("popup_font={}", resolved_skin.font.as_deref().unwrap_or("")),
             format!("popup_font_actual={actual_font}"),
             format!("popup_font_size={}", resolved_skin.font_size),
             format!("popup_show_preedit={}", resolved_skin.show_preedit),

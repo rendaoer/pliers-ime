@@ -126,10 +126,7 @@ pub fn mode_command(args: &ModeArgs) -> Result<()> {
 
 /// `pliers reload`
 pub fn reload_command() -> Result<()> {
-    remote(
-        "reload",
-        "输入法未运行，下次启动将自动加载最新配置",
-    )
+    remote("reload", "输入法未运行，下次启动将自动加载最新配置")
 }
 
 /// 现状：一项一行（标签补齐到 12 列）
@@ -188,10 +185,7 @@ pub fn status_lines(fields: &Fields) -> Vec<String> {
             },
         ),
         ui::row("中英提示", ui::on_off(fields.get("indicator")).to_string()),
-        ui::row(
-            "外观",
-            popup_status(fields),
-        ),
+        ui::row("外观", popup_status(fields)),
         ui::row(
             "模式",
             format!("{}（启动时 {}）", fields.get("mode"), fields.get("start")),

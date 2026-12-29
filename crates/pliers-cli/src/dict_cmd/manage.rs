@@ -5,9 +5,7 @@ use pliers_engine::packs::{PackKind, find_spec};
 use super::install::install_cmd;
 use super::ops::{remove_quiet, toggle_enabled_quiet, update_cmd};
 use super::{BASE_SUB_PACKS, PackRow, Result, collect_rows, load_config};
-use crate::tui::{
-    DetailLine, Feedback, Hotkey, ListEntry, ListPageSpec, PageEvent, Session, Tone,
-};
+use crate::tui::{DetailLine, Feedback, Hotkey, ListEntry, ListPageSpec, PageEvent, Session, Tone};
 use crate::ui;
 
 pub(super) fn display_id(id: &str) -> String {
@@ -108,7 +106,11 @@ pub(super) fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
                 };
                 let mut detail_lines = vec![
                     DetailLine::kv("词包 ID", &row.id, Tone::Accent),
-                    DetailLine::kv("分类", format!("{role} · {}", row.kind.label()), Tone::Normal),
+                    DetailLine::kv(
+                        "分类",
+                        format!("{role} · {}", row.kind.label()),
+                        Tone::Normal,
+                    ),
                     DetailLine::kv("状态", &badge, tone),
                 ];
                 if !size_or_hint.is_empty() {
@@ -194,9 +196,8 @@ pub(super) fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
                 });
             }
             ' ' | 'i' => {
-                let res = session.suspend(true, || {
-                    install_cmd(&ids, false, offline, mirror, None)
-                })?;
+                let res =
+                    session.suspend(true, || install_cmd(&ids, false, offline, mirror, None))?;
                 feedback = Some(match res {
                     Ok(()) => Feedback::ok(format!("已下载并启用：{}", ids.join(", "))),
                     Err(e) => Feedback::err(e.to_string()),

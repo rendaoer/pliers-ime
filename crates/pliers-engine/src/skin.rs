@@ -475,8 +475,14 @@ pub fn list_skins() -> Vec<SkinEntry> {
         ("auto", "跟随系统（默认浅色，系统切深色自动切 dark）"),
         ("light", "清透浅色（柔白底 + 淡冰蓝微光胶囊）"),
         ("dark", "静谧深色（深石墨底 + 星蓝微光胶囊）"),
-        ("catppuccin-mocha", "Catppuccin Mocha（午夜深紫 + 薰衣草高亮）"),
-        ("catppuccin-latte", "Catppuccin Latte（奶油浅白 + 淡紫罗兰胶囊）"),
+        (
+            "catppuccin-mocha",
+            "Catppuccin Mocha（午夜深紫 + 薰衣草高亮）",
+        ),
+        (
+            "catppuccin-latte",
+            "Catppuccin Latte（奶油浅白 + 淡紫罗兰胶囊）",
+        ),
         ("nord", "Nord（北极蓝灰 + 冰川青高亮）"),
         ("tokyo-night", "Tokyo Night（深靛夜色 + 星辉蓝高亮）"),
         ("gruvbox-dark", "Gruvbox Dark（复古暖棕 + 琥珀金高亮）"),
@@ -512,11 +518,13 @@ pub fn list_skins() -> Vec<SkinEntry> {
                 .and_then(|text| toml::from_str::<SkinFile>(&text).ok());
             let (desc, layout) = match parsed {
                 Some(file) => (
-                    file.description
-                        .unwrap_or_else(|| "自定义皮肤".to_string()),
+                    file.description.unwrap_or_else(|| "自定义皮肤".to_string()),
                     file.layout.unwrap_or_default(),
                 ),
-                None => ("自定义皮肤（解析失败，请检查 TOML）".to_string(), PopupLayout::Horizontal),
+                None => (
+                    "自定义皮肤（解析失败，请检查 TOML）".to_string(),
+                    PopupLayout::Horizontal,
+                ),
             };
             // 若用户自定义了与内置同名的皮肤文件，替换展示
             if let Some(existing) = out.iter_mut().find(|e| e.name == fallback_name) {
@@ -687,7 +695,10 @@ mod tests {
     fn 十六进制颜色解析支持四种长度() {
         assert_eq!(parse_hex_color("#fff").unwrap(), [255, 255, 255, 255]);
         assert_eq!(parse_hex_color("#0f8a").unwrap(), [0, 255, 136, 170]);
-        assert_eq!(parse_hex_color("#1e1e2e").unwrap(), [0x1E, 0x1E, 0x2E, 0xFF]);
+        assert_eq!(
+            parse_hex_color("#1e1e2e").unwrap(),
+            [0x1E, 0x1E, 0x2E, 0xFF]
+        );
         assert_eq!(
             parse_hex_color("#1e1e2ef2").unwrap(),
             [0x1E, 0x1E, 0x2E, 0xF2]

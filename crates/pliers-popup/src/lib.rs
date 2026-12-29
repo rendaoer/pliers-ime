@@ -29,8 +29,8 @@ use std::os::unix::fs::FileExt;
 pub use pliers_engine::Preedit;
 pub use pliers_engine::skin::{PopupLayout, ResolvedSkin, SkinColors};
 
-pub use font::{FontInfo, default_chinese_font, list_chinese_fonts};
 use font::{Font, Raster, ink_bounds};
+pub use font::{FontInfo, default_chinese_font, list_chinese_fonts};
 use paint::Canvas;
 
 // ---- 版面默认常量（逻辑像素；真正画的时候统一乘屏幕缩放）---------------------
@@ -137,7 +137,9 @@ impl Painter {
 
     /// 当前字体（含矢量回退字体）能否完整渲染这段文本（不出现缺字框）
     pub fn can_render(&self, text: &str) -> bool {
-        self.font.as_deref().is_none_or(|font| font.covers_text(text))
+        self.font
+            .as_deref()
+            .is_none_or(|font| font.covers_text(text))
     }
 
     /// 构造一个可注入到 `pliers-engine` 的字形覆盖判定器，用于过滤当前字体完全画不出来的极生僻字
@@ -310,7 +312,14 @@ impl Painter {
         let canvas_width = align(width);
         let canvas_height = align(height);
         let mut canvas = Canvas::new(canvas_width, canvas_height);
-        draw_frame(&mut canvas, canvas_width, canvas_height, px(radius), px(border_width), colors);
+        draw_frame(
+            &mut canvas,
+            canvas_width,
+            canvas_height,
+            px(radius),
+            px(border_width),
+            colors,
+        );
 
         if let Some((rasters, _, caret_x, in_middle)) = &preedit_rasters {
             let (ptop, pbottom) = ink_bounds(rasters);
@@ -471,7 +480,14 @@ impl Painter {
         let canvas_width = align(width);
         let canvas_height = align(height);
         let mut canvas = Canvas::new(canvas_width, canvas_height);
-        draw_frame(&mut canvas, canvas_width, canvas_height, px(radius), px(border_width), colors);
+        draw_frame(
+            &mut canvas,
+            canvas_width,
+            canvas_height,
+            px(radius),
+            px(border_width),
+            colors,
+        );
 
         let mut y = px(pad);
         if has_header {
@@ -826,7 +842,10 @@ mod tests {
         let sel = at(&first, x, y);
         let normal = at(&second, x, y);
         assert!(sel[0] > sel[2] + 25, "深色选中项该是柔蓝胶囊：{sel:?}");
-        assert!(normal[0] < 50 && normal[2] < 50, "没选中就是深石墨底：{normal:?}");
+        assert!(
+            normal[0] < 50 && normal[2] < 50,
+            "没选中就是深石墨底：{normal:?}"
+        );
     }
 
     #[test]
@@ -882,7 +901,10 @@ mod tests {
             strokes > 100,
             "左边候选该有上百个浅色笔画像素，实际 {strokes}"
         );
-        assert!(pill > 500, "右边该有一大块柔蓝胶囊（选中的那个），实际 {pill}");
+        assert!(
+            pill > 500,
+            "右边该有一大块柔蓝胶囊（选中的那个），实际 {pill}"
+        );
     }
 
     #[test]
@@ -941,13 +963,15 @@ mod tests {
     #[test]
     fn 全部内置主题名都能解析且切换主题会改变背景色() {
         for name in pliers_engine::skin::BUILTIN_THEMES {
-            let skin = ResolvedSkin::from_builtin(name).unwrap_or_else(|| panic!("缺少皮肤 {name}"));
+            let skin =
+                ResolvedSkin::from_builtin(name).unwrap_or_else(|| panic!("缺少皮肤 {name}"));
             assert_eq!(skin.name, *name);
         }
         assert!(ResolvedSkin::from_builtin("nonexistent").is_none());
 
         let input = preedit(&["你好", "世界"], 0);
-        let dark = Painter::from_skin(ResolvedSkin::from_builtin("dark").unwrap()).render(&input, 1);
+        let dark =
+            Painter::from_skin(ResolvedSkin::from_builtin("dark").unwrap()).render(&input, 1);
         let light =
             Painter::from_skin(ResolvedSkin::from_builtin("light").unwrap()).render(&input, 1);
         assert_ne!(dark.pixels, light.pixels, "深色与浅色主题像素应该不同");
@@ -969,7 +993,10 @@ mod tests {
             three.height,
             one.height
         );
-        assert_eq!(three.pixels.len(), (three.width * three.height * 4) as usize);
+        assert_eq!(
+            three.pixels.len(),
+            (three.width * three.height * 4) as usize
+        );
     }
 
     #[test]

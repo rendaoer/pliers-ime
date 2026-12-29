@@ -66,7 +66,11 @@ impl Session {
     }
 
     /// 临时挂起全屏 TUI 以在普通终端打印长耗时输出（如下载词包进度、启动编辑器），结束后自动恢复
-    pub fn suspend<T, F: FnOnce() -> T>(&mut self, pause_before_resume: bool, f: F) -> io::Result<T> {
+    pub fn suspend<T, F: FnOnce() -> T>(
+        &mut self,
+        pause_before_resume: bool,
+        f: F,
+    ) -> io::Result<T> {
         if self.active {
             disable_raw_mode()?;
             execute!(self.terminal.backend_mut(), LeaveAlternateScreen)?;
@@ -265,10 +269,8 @@ impl Session {
                             ui::pad(&c.label, label_w),
                             Style::default().add_modifier(Modifier::BOLD),
                         );
-                        let desc = Span::styled(
-                            format!("  {}", c.desc),
-                            Style::default().fg(Color::Gray),
-                        );
+                        let desc =
+                            Span::styled(format!("  {}", c.desc), Style::default().fg(Color::Gray));
                         ListItem::new(Line::from(vec![dot, name, desc]))
                     })
                     .collect();
@@ -570,7 +572,9 @@ impl Session {
                         .collect();
                     return Ok(Some(picked));
                 }
-                PageEvent::Hotkey { key: ' ', index, .. } => {
+                PageEvent::Hotkey {
+                    key: ' ', index, ..
+                } => {
                     if let Some(slot) = checked.get_mut(index) {
                         *slot = !*slot;
                     }

@@ -113,7 +113,11 @@ impl Dict {
                 let is_sym = is_symbol_only_text(&text);
                 let boost = stat.map_or(0, |(count, last_used)| {
                     let c = count.min(USER_BOOST_CAP);
-                    let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                    let rec = if c > 0 {
+                        recency_bonus(now, last_used)
+                    } else {
+                        0
+                    };
                     c * USER_BOOST + rec
                 });
                 (text, weight.saturating_add(boost), is_sym, boost > 0)
@@ -215,12 +219,7 @@ impl Dict {
     }
 
     /// 跨主库 + 所有分类词包收集 `scheme/code` 命中的词及最大基础权重（带只读结果缓存 + 预编译语句）
-    fn collect_exact_weights(
-        &self,
-        scheme: &str,
-        code: &str,
-        per_db: i64,
-    ) -> Vec<(String, i64)> {
+    fn collect_exact_weights(&self, scheme: &str, code: &str, per_db: i64) -> Vec<(String, i64)> {
         let fetch_limit = per_db.max(EXACT_CACHE_PER_CODE);
         let cacheable = per_db <= EXACT_CACHE_PER_CODE;
         if cacheable
@@ -452,7 +451,10 @@ impl Dict {
             .map(|(text, weight)| {
                 let count = self.lookup_user_stat(code, &text).map_or(0, |(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
-                (text, weight.saturating_add(excess.saturating_mul(USER_BOOST)))
+                (
+                    text,
+                    weight.saturating_add(excess.saturating_mul(USER_BOOST)),
+                )
             })
             .collect();
         out.sort_by_key(|(_, score)| std::cmp::Reverse(*score));
@@ -614,7 +616,11 @@ impl Dict {
         }
     }
 
-    fn try_query(&self, sql: &str, params: &[rusqlite::types::Value]) -> Result<Vec<(String, i64)>> {
+    fn try_query(
+        &self,
+        sql: &str,
+        params: &[rusqlite::types::Value],
+    ) -> Result<Vec<(String, i64)>> {
         let mut stmt = self.conn.prepare_cached(sql)?;
         let mut rows = stmt.query(rusqlite::params_from_iter(params.iter()))?;
         let mut out = Vec::new();

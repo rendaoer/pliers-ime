@@ -99,8 +99,7 @@ pub fn write_db(path: &Path, words: &[String]) -> Result<(), Box<dyn std::error:
 /// 表缺了 / 库坏了都返回错误，调用方会退回兜底那份
 pub fn read_db(path: &Path) -> Result<Vec<String>, Box<dyn std::error::Error>> {
     let conn = Connection::open(path)?;
-    let mut stmt =
-        conn.prepare("SELECT word FROM english ORDER BY weight DESC")?;
+    let mut stmt = conn.prepare("SELECT word FROM english ORDER BY weight DESC")?;
     let mut rows = stmt.query(())?;
     let mut words = Vec::with_capacity(26_000);
     while let Some(row) = rows.next()? {
@@ -229,8 +228,7 @@ impl Words {
                 }
                 continue;
             }
-            if prefixes.len() < limit
-                && !prefixes.iter().any(|old| old.eq_ignore_ascii_case(word))
+            if prefixes.len() < limit && !prefixes.iter().any(|old| old.eq_ignore_ascii_case(word))
             {
                 prefixes.push(word.as_str());
                 if exact.is_some() && prefixes.len() >= limit.saturating_sub(1) {
@@ -322,12 +320,21 @@ mod tests {
         assert_eq!(words.candidates("hello", 5), ["hello"]);
         // 精确匹配永远排在更长前缀补全前面（即使更长词在词表里排得更靠前）
         let nix_hits = words.candidates("nix", 5);
-        assert_eq!(nix_hits[0], "nix", "打 nix 应优先出 nix 而不是 NixOS：{nix_hits:?}");
+        assert_eq!(
+            nix_hits[0], "nix",
+            "打 nix 应优先出 nix 而不是 NixOS：{nix_hits:?}"
+        );
         assert!(nix_hits.contains(&"NixOS".to_string()), "{nix_hits:?}");
         let win_hits = words.candidates("win", 5);
-        assert_eq!(win_hits[0], "win", "打 win 应优先出 win 而不是 Windows：{win_hits:?}");
+        assert_eq!(
+            win_hits[0], "win",
+            "打 win 应优先出 win 而不是 Windows：{win_hits:?}"
+        );
         let mac_hits = words.candidates("mac", 5);
-        assert_eq!(mac_hits[0], "mac", "打 mac 应优先出 mac 而不是 macOS：{mac_hits:?}");
+        assert_eq!(
+            mac_hits[0], "mac",
+            "打 mac 应优先出 mac 而不是 macOS：{mac_hits:?}"
+        );
         // 打了一半也有（这就是"智能匹配"）
         assert!(
             words

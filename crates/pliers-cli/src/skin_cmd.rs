@@ -5,9 +5,7 @@ use serde_json::json;
 
 use crate::cli::{SkinArgs, SkinSub};
 use crate::client::{self, Fields, Reply};
-use crate::tui::{
-    DetailLine, Feedback, Hotkey, ListEntry, ListPageSpec, PageEvent, Session, Tone,
-};
+use crate::tui::{DetailLine, Feedback, Hotkey, ListEntry, ListPageSpec, PageEvent, Session, Tone};
 use crate::{config_cmd, ui};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;

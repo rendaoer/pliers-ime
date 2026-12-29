@@ -423,8 +423,7 @@ fn 切换键和初始模式可以配() {
     assert!(settings.indicator);
 
     // 两个都要
-    let config =
-        Config::parse("[engine]\ntoggle_keys = [\"ctrl+space\", \"shift\"]\n").unwrap();
+    let config = Config::parse("[engine]\ntoggle_keys = [\"ctrl+space\", \"shift\"]\n").unwrap();
     let settings = config.settings().unwrap();
     assert!(settings.toggle_keys.ctrl_space && settings.toggle_keys.shift_tap);
 
@@ -433,8 +432,7 @@ fn 切换键和初始模式可以配() {
     assert!(!config.settings().unwrap().toggle_keys.enabled());
 
     // 启动就是英文 + 不要提示
-    let config =
-        Config::parse("[engine]\nstart_mode = \"english\"\nindicator = false\n").unwrap();
+    let config = Config::parse("[engine]\nstart_mode = \"english\"\nindicator = false\n").unwrap();
     let settings = config.settings().unwrap();
     assert_eq!(settings.start_mode, Mode::English);
     assert!(!settings.indicator);
@@ -523,11 +521,17 @@ fn 候选框主题默认跟随系统浅色且支持切换和写回() {
     assert_eq!(config.popup.theme, "auto");
     assert_eq!(config.resolve_skin().unwrap().name, "light");
     assert_eq!(
-        config.resolve_skin_for(SystemColorScheme::Light).unwrap().name,
+        config
+            .resolve_skin_for(SystemColorScheme::Light)
+            .unwrap()
+            .name,
         "light"
     );
     assert_eq!(
-        config.resolve_skin_for(SystemColorScheme::Dark).unwrap().name,
+        config
+            .resolve_skin_for(SystemColorScheme::Dark)
+            .unwrap()
+            .name,
         "dark"
     );
 

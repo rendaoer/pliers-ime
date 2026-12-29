@@ -1,7 +1,6 @@
 use super::render::{filter_indices, move_cursor};
 use super::*;
 
-
 fn sample_entries() -> Vec<ListEntry> {
     vec![
         ListEntry {

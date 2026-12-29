@@ -109,7 +109,6 @@ pub(super) fn expand_with_home(path: &str, home: &Path) -> PathBuf {
     }
 }
 
-
 impl Config {
     /// 拼音词库文件路径（展开过 `~`）。
     /// `PLIERS_PINYIN` 环境变量优先级最高 —— 临时换个库看看效果时很方便
@@ -130,7 +129,6 @@ impl Config {
         }
     }
 
-
     /// 自定义短语文件路径（优先 `[engine] snippets`，留空则默认 `~/.config/pliers/snippets.toml`）
     pub fn snippets_path(&self) -> PathBuf {
         let trimmed = self.engine.snippets.trim();
@@ -149,8 +147,10 @@ impl Config {
             self.snippets_path(),
             self.active_dict_path(),
             self.english_path(),
-            self.packs_dir().join(crate::packs::PackKind::Pinyin.as_str()),
-            self.packs_dir().join(crate::packs::PackKind::English.as_str()),
+            self.packs_dir()
+                .join(crate::packs::PackKind::Pinyin.as_str()),
+            self.packs_dir()
+                .join(crate::packs::PackKind::English.as_str()),
         ];
         paths.extend(self.active_pinyin_packs());
         paths.extend(self.active_english_packs());

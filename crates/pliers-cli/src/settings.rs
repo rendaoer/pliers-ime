@@ -99,7 +99,9 @@ impl SettingSpec {
 
             ("engine.toggle_keys", "ctrl+space") => "按 Ctrl+空格 切换中英文（默认，Windows 习惯）",
             ("engine.toggle_keys", "shift") => "轻按左/右 Shift 切换中英文",
-            ("engine.toggle_keys", "ctrl+space,shift") => "Ctrl+空格 与轻按 Shift 两种切换方式同时生效",
+            ("engine.toggle_keys", "ctrl+space,shift") => {
+                "Ctrl+空格 与轻按 Shift 两种切换方式同时生效"
+            }
 
             ("engine.start_mode", "chinese") => "启动输入法后默认进入中文输入模式",
             ("engine.start_mode", "english") => "启动输入法后默认进入英文直出模式",
@@ -107,7 +109,9 @@ impl SettingSpec {
             ("engine.indicator", "true") => "切换中英文时在光标处短暂弹出「中 / 英」提示",
             ("engine.indicator", "false") => "静默切换，不在光标处弹出提示小方块",
 
-            ("engine.chinese_punctuation", "true") => "中文模式下标点自动转为全角中文标点（，。！？等）",
+            ("engine.chinese_punctuation", "true") => {
+                "中文模式下标点自动转为全角中文标点（，。！？等）"
+            }
             ("engine.chinese_punctuation", "false") => "中文模式下仍直接输出英文半角标点",
 
             ("english.enabled", "true") => "中文模式下输入字母时同时提供英文单词补全",
@@ -141,11 +145,17 @@ impl SettingSpec {
             ("popup.show_preedit", "true") => "在候选框顶部同步显示当前输入编码（竖排推荐）",
             ("popup.show_preedit", "false") => "仅依赖应用内预编辑，不在候选框顶部重复显示",
 
-            ("engine.page_keys", "arrows,page") => "↑↓ 与 PgUp/PgDn 翻页，Tab/S-Tab 逐个选词（默认）",
+            ("engine.page_keys", "arrows,page") => {
+                "↑↓ 与 PgUp/PgDn 翻页，Tab/S-Tab 逐个选词（默认）"
+            }
             ("engine.page_keys", "arrows,page,tab") => "↑↓、PgUp/PgDn 与 Tab/S-Tab 均用于整页翻页",
             ("engine.page_keys", "page,tab") => "PgUp/PgDn 与 Tab 翻页，↑↓ 改为逐个选词",
-            ("engine.page_keys", "arrows,page,bracket") => "增加 [ ] 整页翻页（同时停用 [ ] 以词定字）",
-            ("engine.page_keys", "arrows,page,minus_equal") => "增加 - = 整页翻页（传统 Rime 习惯）",
+            ("engine.page_keys", "arrows,page,bracket") => {
+                "增加 [ ] 整页翻页（同时停用 [ ] 以词定字）"
+            }
+            ("engine.page_keys", "arrows,page,minus_equal") => {
+                "增加 - = 整页翻页（传统 Rime 习惯）"
+            }
             ("engine.page_keys", "arrows,page,comma_period") => "增加 , . 整页翻页（仅组词时生效）",
 
             ("engine.left_right", "cursor") => "←/→ 移动编码光标，方便中途插入或改字（默认）",
@@ -163,13 +173,17 @@ impl SettingSpec {
             ("engine.calculator", "true") => "输入 = 开头触发内联表达式求值与中文金额大写",
             ("engine.calculator", "false") => "关闭内联计算器，= 作为普通符号输入",
 
-            ("engine.quick_symbol", "true") => "输入 / 触发特殊符号与 Emoji 快捷面板（如 /jt、/bq）",
+            ("engine.quick_symbol", "true") => {
+                "输入 / 触发特殊符号与 Emoji 快捷面板（如 /jt、/bq）"
+            }
             ("engine.quick_symbol", "false") => "关闭快捷面板，/ 作为普通标点输入",
 
             ("engine.traditional", "true") => "离线转为繁体中文输出（与简体共用学习词频）",
             ("engine.traditional", "false") => "正常输出简体中文（默认）",
 
-            ("engine.capital_english", "true") => "中文模式下敲大写字母自动进入英文原文与补全（如 NixOS）",
+            ("engine.capital_english", "true") => {
+                "中文模式下敲大写字母自动进入英文原文与补全（如 NixOS）"
+            }
             ("engine.capital_english", "false") => "大写字母不自动切换为英文原文补全",
 
             _ => self.desc,

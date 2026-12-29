@@ -4,7 +4,6 @@ use super::icon::{GlyphSet, to_icon};
 use super::menu::FULL_THEME_KEYS;
 use super::*;
 
-
 fn one_pixel(b: u8, g: u8, r: u8, a: u8) -> pliers_popup::Image {
     pliers_popup::Image {
         width: 1,
@@ -120,10 +119,7 @@ fn tray_with(kind: &str) -> PliersTray {
                 }],
             },
         }),
-        font_choices: Arc::new(vec![
-            "Noto Sans CJK SC".into(),
-            "Noto Serif CJK SC".into(),
-        ]),
+        font_choices: Arc::new(vec!["Noto Sans CJK SC".into(), "Noto Serif CJK SC".into()]),
         socket: PathBuf::new(),
     }
 }
@@ -194,9 +190,7 @@ fn 关闭二级菜单项带一个隐藏子项() {
     let close = menu
         .iter()
         .find_map(|item| match item {
-            MenuItem::Submenu(submenu) if submenu.label == "关闭二级菜单" => {
-                Some(submenu)
-            }
+            MenuItem::Submenu(submenu) if submenu.label == "关闭二级菜单" => Some(submenu),
             _ => None,
         })
         .expect("分组菜单里要有“关闭二级菜单”");
@@ -224,8 +218,16 @@ fn 认不出的自定义值不硬指一个预设() {
             .unwrap()
     };
     assert_eq!(find("外观主题").selected, FULL_THEME_KEYS.len());
-    assert_eq!(find("中英切换键").selected, 3, "自定义切换键不该冒充 Ctrl+空格");
-    assert_eq!(find("候选翻页键").selected, 4, "自定义翻页键不该冒充默认预设");
+    assert_eq!(
+        find("中英切换键").selected,
+        3,
+        "自定义切换键不该冒充 Ctrl+空格"
+    );
+    assert_eq!(
+        find("候选翻页键").selected,
+        4,
+        "自定义翻页键不该冒充默认预设"
+    );
     assert_eq!(find("候选个数").selected, 3, "6 个候选不该冒充 9 个");
 }
 
@@ -245,7 +247,9 @@ fn 菜单保留快捷中英切换且不含平铺样式开关() {
         "菜单应包含中英文快捷切换项"
     );
     assert!(
-        !labels.iter().any(|l| l.contains("平铺") || l.contains("分组")),
+        !labels
+            .iter()
+            .any(|l| l.contains("平铺") || l.contains("分组")),
         "菜单不应再展示平铺/分组样式切换项：{labels:?}"
     );
 }

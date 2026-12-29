@@ -307,11 +307,12 @@ fn 统计优先读导入时写下的_meta() {
         ("singles", "9"),
         ("schemes", "pinyin=999\twubi=1"),
     ] {
-        dict.conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
-            rusqlite::params![key, value],
-        )
-        .unwrap();
+        dict.conn
+            .execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES (?1, ?2)",
+                rusqlite::params![key, value],
+            )
+            .unwrap();
     }
     let stats = dict.stats().unwrap();
     assert_eq!(stats.words, 999);
@@ -441,7 +442,12 @@ fn 用户库权限自动收紧为0600且支持淘汰与清理() {
     assert_eq!(cleared_all, 3);
     let after_all = user_stats_at(&user_path).unwrap();
     assert_eq!(
-        (after_all.words, after_all.bigrams, after_all.phrases, after_all.hidden),
+        (
+            after_all.words,
+            after_all.bigrams,
+            after_all.phrases,
+            after_all.hidden
+        ),
         (0, 0, 0, 0)
     );
     #[cfg(unix)]
@@ -459,7 +465,11 @@ fn 多个分类中文词包可独立挂载并合并查词与调频() {
     let user_path = dir.join("user.db");
 
     let p1 = dir.join("base.txt");
-    std::fs::write(&p1, "你\tni\t2000000\n好\thao\t1000000\n你好\tni hao\t3000000\n").unwrap();
+    std::fs::write(
+        &p1,
+        "你\tni\t2000000\n好\thao\t1000000\n你好\tni hao\t3000000\n",
+    )
+    .unwrap();
     let p2 = dir.join("ext.txt");
     std::fs::write(&p2, "钳子\tqian zi\t50000\n你好\tni hao\t500\n").unwrap();
 
@@ -468,7 +478,10 @@ fn 多个分类中文词包可独立挂载并合并查词与调频() {
 
     // 无需整库 pinyin.db，直接挂载两个分类词包即可查词、算整句和记用户调频
     let dict = Dict::open_with_packs(None, &[db1, db2], &user_path).unwrap();
-    assert_eq!(dict.exact("pinyin", "ni hao", 5)[0], ("你好".into(), 3_000_000));
+    assert_eq!(
+        dict.exact("pinyin", "ni hao", 5)[0],
+        ("你好".into(), 3_000_000)
+    );
     assert_eq!(dict.exact("pinyin", "qian zi", 5)[0].0, "钳子");
     dict.note_used("钳子").unwrap();
     assert!(dict.exact("pinyin", "qian zi", 5)[0].1 > 1_000_000);

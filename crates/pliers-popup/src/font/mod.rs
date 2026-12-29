@@ -20,17 +20,16 @@ mod discover;
 #[cfg(test)]
 mod tests;
 
-pub use discover::{default_chinese_font, list_chinese_fonts};
 use discover::{
     best_face_for, expand_tilde, face_covers_char, load_font_database, pick_default_cjk_family,
     pick_primary_family,
 };
+pub use discover::{default_chinese_font, list_chinese_fonts};
 
 /// 默认目标字重（Regular = 400）。
 /// Noto Sans CJK 等 CFF2 可变字体（`NotoSansCJK-VF.otf.ttc`）的默认轮廓母版是 Thin (100)，
 /// 必须在 `swash` 光栅化时显式传入 `wght = 400` 才能得到清晰均衡的常规黑体笔画。
 const DEFAULT_VF_WEIGHT: f32 = 400.0;
-
 
 /// 系统可用中文字体摘要（供 `pliers config` 交互切换与托盘菜单使用）
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -299,10 +298,7 @@ impl Font {
         buffer.set_size(None, None);
         buffer.set_text(text, &self.attrs(), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut state.font_system, false);
-        buffer
-            .layout_runs()
-            .next()
-            .map_or(0.0, |run| run.line_w)
+        buffer.layout_runs().next().map_or(0.0, |run| run.line_w)
     }
 
     /// 一次性整形并光栅化整行文字，返回 `(所有字形光栅, 整行宽度)`

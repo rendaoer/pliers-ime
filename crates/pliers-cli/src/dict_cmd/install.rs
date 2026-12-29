@@ -31,7 +31,9 @@ const ZHWIKI_API_URL: &str =
 
 pub(super) fn expand_install_targets(raw: &[String]) -> Result<Vec<String>> {
     if raw.is_empty() {
-        return Err("请指定要安装的词包名（如 `cn-wanxiang`、`en-os`，或 `all` / `cn` / `en`）".into());
+        return Err(
+            "请指定要安装的词包名（如 `cn-wanxiang`、`en-os`，或 `all` / `cn` / `en`）".into(),
+        );
     }
     let mut out = Vec::new();
     for item in raw {
@@ -190,8 +192,10 @@ pub(super) fn install_cmd(
     }
 
     let mut synced_via_set = false;
-    synced_via_set |= persist_enabled_additions(&mut config, PackKind::Pinyin, &installed_cn, false)?;
-    synced_via_set |= persist_enabled_additions(&mut config, PackKind::English, &installed_en, false)?;
+    synced_via_set |=
+        persist_enabled_additions(&mut config, PackKind::Pinyin, &installed_cn, false)?;
+    synced_via_set |=
+        persist_enabled_additions(&mut config, PackKind::English, &installed_en, false)?;
     if !synced_via_set {
         reload_running_if_any(false);
     }
@@ -223,7 +227,11 @@ fn install_en_common(
     if offline {
         let dest = english::path();
         if dest.exists() && !force {
-            println!("{} en-common（{}）已存在，跳过", ui::dim("·"), dest.display());
+            println!(
+                "{} en-common（{}）已存在，跳过",
+                ui::dim("·"),
+                dest.display()
+            );
             return Ok(());
         }
         let words = pliers_engine::english::parse_list(pliers_engine::english::BUILTIN);

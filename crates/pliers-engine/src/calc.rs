@@ -9,8 +9,7 @@
 
 /// 判断字符是否允许进入计算器表达式
 pub fn is_expr_char(ch: char) -> bool {
-    ch.is_ascii_digit()
-        || matches!(ch, '.' | '+' | '-' | '*' | '/' | '%' | '^' | '(' | ')')
+    ch.is_ascii_digit() || matches!(ch, '.' | '+' | '-' | '*' | '/' | '%' | '^' | '(' | ')')
 }
 
 /// 为以 `=` 开头的缓冲生成计算器候选列表
@@ -28,10 +27,9 @@ pub fn candidates(buffer: &str) -> Vec<String> {
     let result = format_number(value);
     let mut out = vec![result.clone()];
 
-    let has_operator = expr
-        .chars()
-        .enumerate()
-        .any(|(i, c)| matches!(c, '*' | '/' | '%' | '^' | '(' | ')') || (i > 0 && matches!(c, '+' | '-')));
+    let has_operator = expr.chars().enumerate().any(|(i, c)| {
+        matches!(c, '*' | '/' | '%' | '^' | '(' | ')') || (i > 0 && matches!(c, '+' | '-'))
+    });
     if has_operator {
         let eq = format!("{expr}={result}");
         if !out.contains(&eq) {
@@ -60,14 +58,14 @@ pub fn candidates(buffer: &str) -> Vec<String> {
 
 /// 递归下降安全四则运算求值（支持 `+ - * / % ^ (...)` 及一元正负号）
 pub fn eval(input: &str) -> Option<f64> {
-    let bytes: Vec<u8> = input
-        .bytes()
-        .filter(|b| !b.is_ascii_whitespace())
-        .collect();
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
     if bytes.is_empty() {
         return None;
     }
-    let mut parser = Parser { bytes: &bytes, pos: 0 };
+    let mut parser = Parser {
+        bytes: &bytes,
+        pos: 0,
+    };
     let val = parser.parse_expr()?;
     if parser.pos != parser.bytes.len() || !val.is_finite() {
         return None;
@@ -245,11 +243,8 @@ fn section_to_zh(n: u64, digits: &[char; 10], units: &[&str; 4], is_highest: boo
                 need_zero = false;
             }
             // 小写数字最高位「10..19」省略首「一」（十、十五）；金额大写保留「壹拾」
-            let omit_one = is_highest
-                && digits[1] == '一'
-                && idx == 2
-                && out.is_empty()
-                && digit == 1;
+            let omit_one =
+                is_highest && digits[1] == '一' && idx == 2 && out.is_empty() && digit == 1;
             if !omit_one {
                 out.push(digits[digit]);
             }
@@ -264,7 +259,11 @@ fn int_to_zh(n: u64, digits: &[char; 10], units: &[&str; 4]) -> String {
     if n == 0 {
         return digits[0].to_string();
     }
-    let parts = [n % 10_000, (n / 10_000) % 10_000, (n / 100_000_000) % 10_000];
+    let parts = [
+        n % 10_000,
+        (n / 10_000) % 10_000,
+        (n / 100_000_000) % 10_000,
+    ];
     let mut out = String::new();
     let mut need_zero = false;
     for sec in (0..3).rev() {
@@ -367,7 +366,10 @@ mod tests {
     #[test]
     fn 中文金额大写与中文数字准确() {
         assert_eq!(to_rmb_upper(4608.0).as_deref(), Some("肆仟陆佰零捌元整"));
-        assert_eq!(to_rmb_upper(1234.5).as_deref(), Some("壹仟贰佰叁拾肆元伍角整"));
+        assert_eq!(
+            to_rmb_upper(1234.5).as_deref(),
+            Some("壹仟贰佰叁拾肆元伍角整")
+        );
         assert_eq!(to_rmb_upper(100.05).as_deref(), Some("壹佰元零伍分"));
         assert_eq!(to_rmb_upper(0.0).as_deref(), Some("零元整"));
 

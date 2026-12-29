@@ -81,7 +81,10 @@ fn 双拼漏打一个键后面照样联想() {
     // 严格解码里 `xz` 解不出音节，后面整串作废；容错解码把 x 当通配，接着往下解
     let dict = sample_dict();
     let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true);
-    assert!(flypy.decode_pairs("nawoxzd").is_none(), "前提：严格解码失败");
+    assert!(
+        flypy.decode_pairs("nawoxzd").is_none(),
+        "前提：严格解码失败"
+    );
     let out: Vec<String> = flypy
         .candidates(&dict, "nawoxzd", 9)
         .into_iter()

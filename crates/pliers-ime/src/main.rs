@@ -45,7 +45,9 @@ impl ReplaceGuard {
                 .status()
                 .map_err(|e| format!("无法调用 systemctl 停止 {SYSTEMD_UNIT}：{e}"))?;
             if !status.success() {
-                return Err(format!("停止 {SYSTEMD_UNIT} 失败（退出码 {:?}）", status.code()).into());
+                return Err(
+                    format!("停止 {SYSTEMD_UNIT} 失败（退出码 {:?}）", status.code()).into(),
+                );
             }
             wait_socket_released(&sock, Duration::from_secs(3));
             restore_service = !no_restore;

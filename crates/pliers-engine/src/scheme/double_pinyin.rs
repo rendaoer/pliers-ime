@@ -2,9 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::{
-    Scheme, merge, prefix_candidates, push_sentences, push_sentences_with_tail, whole,
-};
+use super::{Scheme, merge, prefix_candidates, push_sentences, push_sentences_with_tail, whole};
 use crate::Candidate;
 use crate::dict::Dict;
 use crate::sentence;

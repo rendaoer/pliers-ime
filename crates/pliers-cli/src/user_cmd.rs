@@ -121,7 +121,11 @@ fn interactive() -> Result<()> {
                 detail_title: "裁剪陈旧记录（prune）".into(),
                 detail_lines: vec![
                     DetailLine::kv("影响范围", "陈旧一次性词频与超限搭配", Tone::Good),
-                    DetailLine::kv("磁盘整理", "执行 VACUUM 擦除空闲页并校准 0600 权限", Tone::Normal),
+                    DetailLine::kv(
+                        "磁盘整理",
+                        "执行 VACUUM 擦除空闲页并校准 0600 权限",
+                        Tone::Normal,
+                    ),
                     DetailLine::Blank,
                     DetailLine::text(
                         "保留你高频使用的常用词与短语，仅淘汰 90 天以上只出现过一次的偶发记录。",
@@ -256,9 +260,8 @@ fn interactive() -> Result<()> {
             _ => ClearScope::All,
         };
         let label = scope_label(scope);
-        let msg = format!(
-            "即将清空「{label}」并执行 VACUUM 擦除磁盘页。\n此操作不可恢复，确定继续吗？"
-        );
+        let msg =
+            format!("即将清空「{label}」并执行 VACUUM 擦除磁盘页。\n此操作不可恢复，确定继续吗？");
         if session.confirm_modal("确认清理隐私数据", &msg, true, false)? {
             if !path.exists() {
                 feedback = Some(Feedback::info("尚无用户数据文件"));

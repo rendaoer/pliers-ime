@@ -160,8 +160,8 @@ pub fn load(name_or_path: &str) -> Result<(CustomSchemeFile, PathBuf), String> {
     }
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("读不了方案文件 {}：{e}", path.display()))?;
-    let parsed: CustomSchemeFile = toml::from_str(&text)
-        .map_err(|e| format!("方案文件 {} 语法有误：{e}", path.display()))?;
+    let parsed: CustomSchemeFile =
+        toml::from_str(&text).map_err(|e| format!("方案文件 {} 语法有误：{e}", path.display()))?;
     Ok((parsed, path))
 }
 
@@ -349,8 +349,8 @@ mod tests {
     fn 三种自定义方案模板均可合法解析() {
         for kind in ["table", "double-pinyin", "full-pinyin"] {
             let text = scheme_template("demo", kind).unwrap();
-            let parsed: CustomSchemeFile = toml::from_str(&text)
-                .unwrap_or_else(|e| panic!("{kind} 模板解析失败：{e}"));
+            let parsed: CustomSchemeFile =
+                toml::from_str(&text).unwrap_or_else(|e| panic!("{kind} 模板解析失败：{e}"));
             assert_eq!(parsed.kind, kind);
         }
     }

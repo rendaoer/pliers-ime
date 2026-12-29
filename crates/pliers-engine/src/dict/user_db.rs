@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rusqlite::Connection;
 
 use super::{
-    ClearScope, Dict, MAX_USER_BIGRAMS, MAX_USER_WORDS, RECENCY_10M, RECENCY_1H, RECENCY_24H,
+    ClearScope, Dict, MAX_USER_BIGRAMS, MAX_USER_WORDS, RECENCY_1H, RECENCY_10M, RECENCY_24H,
     Result, STALE_ONE_SHOT_SECS, USER_BOOST, USER_BOOST_CAP, UserStats,
 };
 
@@ -259,7 +259,11 @@ impl Dict {
             .into_iter()
             .map(|(text, (count, last_used))| {
                 let c = count.min(USER_BOOST_CAP);
-                let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                let rec = if c > 0 {
+                    recency_bonus(now, last_used)
+                } else {
+                    0
+                };
                 (text, c * USER_BOOST + rec)
             })
             .collect()
@@ -271,7 +275,11 @@ impl Dict {
         self.lookup_user_stat(code, text)
             .map_or(0, |(count, last_used)| {
                 let c = count.min(USER_BOOST_CAP);
-                let rec = if c > 0 { recency_bonus(now, last_used) } else { 0 };
+                let rec = if c > 0 {
+                    recency_bonus(now, last_used)
+                } else {
+                    0
+                };
                 c * USER_BOOST + rec
             })
     }

@@ -238,7 +238,8 @@ fn push_sentences_with_tail(
     prev_word: Option<&str>,
     limit: usize,
 ) {
-    for item in sentence::detailed_candidates_with_tail(dict, scheme, prefix, tails, prev_word, limit)
+    for item in
+        sentence::detailed_candidates_with_tail(dict, scheme, prefix, tails, prev_word, limit)
     {
         if !out.iter().any(|old| old.text == item.text) {
             out.push(item);
@@ -314,7 +315,6 @@ fn prefix_candidates(
 
 /// 分段匹配最多往下试多少个前缀（覆盖最长 16 音节长句的 2/3/4 字词逐词分段确认）
 const MAX_PREFIX_TRIES: usize = 16;
-
 
 mod code_table;
 mod double_pinyin;

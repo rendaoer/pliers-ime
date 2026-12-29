@@ -101,7 +101,9 @@ fn bigram_bonus(dict: &Dict, prev: Option<&str>, next: &str) -> (f64, f64) {
     let Some(prev) = prev else {
         return (0.0, 0.0);
     };
-    let count = dict.bigram_count(prev, next).min(crate::dict::USER_BOOST_CAP);
+    let count = dict
+        .bigram_count(prev, next)
+        .min(crate::dict::USER_BOOST_CAP);
     let personal = if count > 0 {
         (BIGRAM_BASE + BIGRAM_STEP * (count as f64).ln()).min(BIGRAM_MAX)
     } else {
@@ -125,8 +127,8 @@ fn edge_gains(word: &str, base_weight: i64, user_count: i64) -> (f64, f64) {
     let chars = word.chars().count();
     let base_w = base_weight.max(1);
     let base_gain = (base_w as f64).ln() + CHAR_BONUS * (chars.saturating_sub(1) as f64);
-    let excess = (user_count.min(crate::dict::USER_BOOST_CAP) - crate::dict::SENTENCE_BOOST_AFTER)
-        .max(0);
+    let excess =
+        (user_count.min(crate::dict::USER_BOOST_CAP) - crate::dict::SENTENCE_BOOST_AFTER).max(0);
     let user_gain = if excess == 0 {
         0.0
     } else if chars == 1 {
@@ -350,7 +352,9 @@ pub fn detailed_candidates_multi(
     let min_len = segmentations.iter().map(Vec::len).min().unwrap_or(0);
     let mut all: Vec<SentenceCandidate> = Vec::new();
     for syllables in segmentations.iter().filter(|s| s.len() == min_len) {
-        all.extend(detailed_candidates(dict, scheme, syllables, prev_word, limit));
+        all.extend(detailed_candidates(
+            dict, scheme, syllables, prev_word, limit,
+        ));
     }
     all.sort_by(|a, b| b.score.total_cmp(&a.score));
     let mut out: Vec<SentenceCandidate> = Vec::with_capacity(limit);
@@ -635,20 +639,18 @@ mod tests {
     fn 多切分只比较音节数最少的切法() {
         let dict = sample_dict();
         // 2 个音节的 ["ni", "hao"] 不该被更碎的 3 音节切法压过
-        let segs = vec![
-            syllables(&["ni", "hao"]),
-            syllables(&["ni", "hao", "ma"]),
-        ];
+        let segs = vec![syllables(&["ni", "hao"]), syllables(&["ni", "hao", "ma"])];
         let out = scored_candidates_multi(&dict, "pinyin", &segs, 5);
-        assert_eq!(out.first().map(|(t, _)| t.as_str()), Some("你好"), "{out:?}");
+        assert_eq!(
+            out.first().map(|(t, _)| t.as_str()),
+            Some("你好"),
+            "{out:?}"
+        );
     }
 
     #[test]
     fn 静态二元模型与上文穿透解决同音消歧() {
-        let dir = std::env::temp_dir().join(format!(
-            "pliers-sent-lm-{}",
-            std::process::id()
-        ));
+        let dir = std::env::temp_dir().join(format!("pliers-sent-lm-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         crate::dict::testing::keep_dir(dir.clone());
@@ -676,8 +678,11 @@ mod tests {
                 .unwrap();
             }
             for syl in crate::pinyin::SYLLABLES.split_whitespace() {
-                conn.execute("INSERT INTO syllable (syl) VALUES (?1)", rusqlite::params![syl])
-                    .unwrap();
+                conn.execute(
+                    "INSERT INTO syllable (syl) VALUES (?1)",
+                    rusqlite::params![syl],
+                )
+                .unwrap();
             }
         }
         let dict = Dict::open(&path, &dir.join("user.db")).unwrap();

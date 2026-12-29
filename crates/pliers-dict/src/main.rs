@@ -231,8 +231,7 @@ fn fresh_output(out: &Path) -> Result<(), Box<dyn std::error::Error>> {
 
 /// 音节表：拼音靠它切词，码表用不着 —— 但两个库结构一样，读写代码才只有一套
 fn seed_syllables(conn: &Connection, syllables: &[&str]) -> Result<(), Box<dyn std::error::Error>> {
-    let mut stmt =
-        conn.prepare("INSERT OR IGNORE INTO syllable (syl) VALUES (?1)")?;
+    let mut stmt = conn.prepare("INSERT OR IGNORE INTO syllable (syl) VALUES (?1)")?;
     conn.execute("BEGIN", ())?;
     for syl in syllables {
         stmt.execute(rusqlite::params![*syl])?;
@@ -360,7 +359,9 @@ fn import_rime(
         } else {
             1.0
         };
-        println!("  读到 {lines} 行（扩展词包，单字 {singles_est}），最大权重 {max_weight}，缩放 ×{s:.2}");
+        println!(
+            "  读到 {lines} 行（扩展词包，单字 {singles_est}），最大权重 {max_weight}，缩放 ×{s:.2}"
+        );
         (s, None, "扩展词包保留原权重尺度".to_string())
     } else {
         let s = RIME_MAX_WEIGHT / max_weight as f64;
@@ -388,13 +389,13 @@ fn import_rime(
             let ParsedLine::Row { text, code, weight } = row? else {
                 continue; // 跳过的不算词条（第一遍已经报过了）
             };
-            let weight = flat_weight
-                .unwrap_or_else(|| ((weight as f64 * scale).round() as i64).clamp(1, RIME_MAX_WEIGHT as i64));
+            let weight = flat_weight.unwrap_or_else(|| {
+                ((weight as f64 * scale).round() as i64).clamp(1, RIME_MAX_WEIGHT as i64)
+            });
             let single = text.chars().count() == 1;
             // INSERT OR IGNORE：重复行（同方案同码同词）不会插进去，
             // 按实际插入的行数记，meta 里的总数才对得上库里的行数
-            let inserted =
-                stmt.execute(rusqlite::params!["pinyin", code, text, weight])?;
+            let inserted = stmt.execute(rusqlite::params!["pinyin", code, text, weight])?;
             if inserted > 0 {
                 if single {
                     singles += 1;
@@ -513,7 +514,9 @@ fn rime_lines(path: &Path) -> Result<impl Iterator<Item = RimeRow>, Box<dyn std:
             return skip("第二列（拼音码）是空的");
         }
         let Some(code) = pliers_engine::packs::normalize_pinyin_code(code) else {
-            return skip("第二列不像拼音码（要空格分开的小写音节，比如 `ni hao` 或带声调 `nǐ hǎo`）");
+            return skip(
+                "第二列不像拼音码（要空格分开的小写音节，比如 `ni hao` 或带声调 `nǐ hǎo`）",
+            );
         };
         let weight: i64 = parts
             .next()
@@ -647,8 +650,7 @@ fn import_table(
             .next()
             .and_then(|w| w.trim().parse().ok())
             .unwrap_or(1);
-        let inserted =
-            stmt.execute(rusqlite::params![scheme, code.trim(), text, weight])?;
+        let inserted = stmt.execute(rusqlite::params![scheme, code.trim(), text, weight])?;
         if inserted > 0 {
             rows += 1;
             if text.chars().count() == 1 {

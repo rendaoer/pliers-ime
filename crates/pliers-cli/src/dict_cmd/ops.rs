@@ -269,7 +269,12 @@ fn remove_inner(target_ids: &[String], quiet: bool) -> Result<String> {
     Ok(format!("已删除：{}", target_ids.join(", ")))
 }
 
-pub(super) fn import_cmd(files: &[String], kind_raw: &str, name: Option<&str>, force: bool) -> Result<()> {
+pub(super) fn import_cmd(
+    files: &[String],
+    kind_raw: &str,
+    name: Option<&str>,
+    force: bool,
+) -> Result<()> {
     if files.is_empty() {
         return Err("请提供要导入的词表文件（例如：`pliers dict import my.txt --kind english --name my-terms`）".into());
     }

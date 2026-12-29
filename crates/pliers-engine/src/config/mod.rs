@@ -28,8 +28,8 @@ mod paths;
 
 pub use edit::{config_is_read_only, write_setting};
 pub use paths::{
-    config_path, default_dict_path, default_english_path, default_packs_dir,
-    default_snippets_path, default_user_path, default_wubi_path, expand,
+    config_path, default_dict_path, default_english_path, default_packs_dir, default_snippets_path,
+    default_user_path, default_wubi_path, expand,
 };
 
 #[derive(Debug, Clone, Default, Deserialize)]

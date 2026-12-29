@@ -51,7 +51,11 @@ pub fn init_with(
         println!();
         describe_path(&dest)?;
         println!();
-        println!("{} 初始化完成，运行 {} 启动输入法", ui::good("✓"), ui::bold("pliers"));
+        println!(
+            "{} 初始化完成，运行 {} 启动输入法",
+            ui::good("✓"),
+            ui::bold("pliers")
+        );
         return Ok(());
     }
 
@@ -225,7 +229,10 @@ pub fn build(refresh: bool) -> Result<(), Box<dyn std::error::Error>> {
     println!();
     describe_path(&dest)?;
     println!();
-    println!("{} 构建完成，重启输入法或运行 `pliers reload` 生效", ui::good("✓"));
+    println!(
+        "{} 构建完成，重启输入法或运行 `pliers reload` 生效",
+        ui::good("✓")
+    );
     Ok(())
 }
 
@@ -304,7 +311,9 @@ pub fn report() -> Result<(), Box<dyn std::error::Error>> {
     if !dest.exists() {
         println!(
             "{}",
-            ui::note("未安装词库，请运行 `pliers dict` 安装词包或 `pliers dict build pinyin` 本地构建")
+            ui::note(
+                "未安装词库，请运行 `pliers dict` 安装词包或 `pliers dict build pinyin` 本地构建"
+            )
         );
         return Ok(());
     }

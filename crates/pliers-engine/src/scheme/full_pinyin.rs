@@ -44,9 +44,7 @@ impl Scheme for FullPinyin {
     }
 
     fn label(&self) -> String {
-        self.label
-            .clone()
-            .unwrap_or_else(|| "全拼".to_string())
+        self.label.clone().unwrap_or_else(|| "全拼".to_string())
     }
 
     fn accepts_in_composing(&self, ch: char) -> bool {
@@ -101,9 +99,13 @@ impl Scheme for FullPinyin {
         let mut built: Vec<sentence::SentenceCandidate> = Vec::new();
         if self.sentence {
             if !complete.is_empty() {
-                for item in
-                    sentence::detailed_candidates_multi(dict, self.name(), &complete, prev_word, limit)
-                {
+                for item in sentence::detailed_candidates_multi(
+                    dict,
+                    self.name(),
+                    &complete,
+                    prev_word,
+                    limit,
+                ) {
                     if !built.iter().any(|old| old.text == item.text) {
                         built.push(item);
                         if built.len() >= limit {

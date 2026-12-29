@@ -34,10 +34,7 @@ impl FileWatcher {
             // 只关心可能改变文件内容的事件（忽略纯 Access/Open）
             if matches!(
                 event.kind,
-                EventKind::Create(_)
-                    | EventKind::Modify(_)
-                    | EventKind::Remove(_)
-                    | EventKind::Any
+                EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_) | EventKind::Any
             ) {
                 dirty_cb.store(true, Ordering::Release);
                 let byte = [1u8; 1];
@@ -92,7 +89,8 @@ impl FileWatcher {
         let mut buf = [0u8; 64];
         loop {
             // SAFETY: read_fd 为非阻塞管道读端
-            let n = unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            let n =
+                unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
             if n <= 0 {
                 break;
             }
@@ -147,7 +145,8 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(2);
         let mut woke = false;
         while Instant::now() < deadline {
-            if let Ok(ready) = crate::poll::readable(&[watcher.fd()], Some(Duration::from_millis(100)))
+            if let Ok(ready) =
+                crate::poll::readable(&[watcher.fd()], Some(Duration::from_millis(100)))
                 && ready[0]
                 && watcher.take_dirty()
             {

@@ -112,7 +112,9 @@ impl Config {
                     SchemeConfig::FullPinyin { sentence, .. }
                     | SchemeConfig::DoublePinyin { sentence, .. } => *sentence = flag,
                     SchemeConfig::Wubi { .. } | SchemeConfig::Custom { .. } => {
-                        return Err("当前方案不在主配置中设置整句候选（自定义方案请在方案文件里改）".into());
+                        return Err(
+                            "当前方案不在主配置中设置整句候选（自定义方案请在方案文件里改）".into(),
+                        );
                     }
                 }
             }
@@ -323,7 +325,6 @@ impl Config {
         }
         Ok(())
     }
-
 }
 
 /// 组装双拼方案并检查韵母完整性
@@ -434,10 +435,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
             Some(flag) => toml_edit::value(flag),
             None => toml_edit::value(value),
         },
-        "engine.toggle_keys"
-        | "engine.page_keys"
-        | "scheme.fuzzy"
-        | "dict.packs"
+        "engine.toggle_keys" | "engine.page_keys" | "scheme.fuzzy" | "dict.packs"
         | "english.packs" => {
             let mut array = toml_edit::Array::new();
             for key in value.split(',').map(str::trim).filter(|k| !k.is_empty()) {
@@ -476,4 +474,3 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         _ => toml_edit::value(value),
     }
 }
-

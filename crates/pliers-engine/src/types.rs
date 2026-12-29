@@ -478,4 +478,3 @@ pub enum Action {
 
 /// 候选字形覆盖判定器（由前端 UI 注入，返回 `true` 表示当前字体可正常渲染）
 pub type GlyphFilter = Box<dyn Fn(&str) -> bool>;
-

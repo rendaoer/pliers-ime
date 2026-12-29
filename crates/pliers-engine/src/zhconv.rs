@@ -19,7 +19,10 @@ mod tests {
 
     #[test]
     fn 常用简繁与一简多繁词组转换准确() {
-        assert_eq!(to_traditional("中文输入法设置与词库"), "中文輸入法設置與詞庫");
+        assert_eq!(
+            to_traditional("中文输入法设置与词库"),
+            "中文輸入法設置與詞庫"
+        );
         assert_eq!(to_traditional("后面和皇后"), "後面和皇后");
         assert_eq!(to_traditional("头发和发现"), "頭髮和發現");
         assert_eq!(to_traditional("家里和里程碑"), "家裡和里程碑");

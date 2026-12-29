@@ -185,11 +185,7 @@ pub enum PageEvent {
     /// 按 Enter 选中原列表第 `usize` 项
     Select(usize),
     /// 按下已注册的快捷键
-    Hotkey {
-        key: char,
-        all: bool,
-        index: usize,
-    },
+    Hotkey { key: char, all: bool, index: usize },
     /// 按 Esc / q / Ctrl+C 退出页面
     Quit,
 }

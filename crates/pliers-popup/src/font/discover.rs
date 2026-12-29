@@ -161,8 +161,7 @@ pub fn default_chinese_font() -> Option<String> {
 /// 检查 `fontdb` 中指定字面是否真实包含字符 `ch` 的字形（走 O(1) cmap 查询，零光栅开销）
 pub(super) fn face_covers_char(db: &fontdb::Database, id: fontdb::ID, ch: char) -> bool {
     db.with_face_data(id, |data, index| {
-        swash::FontRef::from_index(data, index as usize)
-            .is_some_and(|f| f.charmap().map(ch) != 0)
+        swash::FontRef::from_index(data, index as usize).is_some_and(|f| f.charmap().map(ch) != 0)
     })
     .unwrap_or(false)
 }

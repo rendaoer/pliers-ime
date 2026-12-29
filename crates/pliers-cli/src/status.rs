@@ -126,7 +126,10 @@ pub fn path_command(args: &PathArgs) -> Result<()> {
         if let Some(target) = what {
             if let Some((name, _, path)) = all.iter().find(|(n, ..)| *n == target) {
                 let mut map = Map::new();
-                map.insert((*name).to_string(), Value::String(path.display().to_string()));
+                map.insert(
+                    (*name).to_string(),
+                    Value::String(path.display().to_string()),
+                );
                 println!("{}", serde_json::to_string(&Value::Object(map))?);
                 return Ok(());
             }
@@ -134,7 +137,10 @@ pub fn path_command(args: &PathArgs) -> Result<()> {
         }
         let mut map = Map::new();
         for (name, _, path) in &all {
-            map.insert((*name).to_string(), Value::String(path.display().to_string()));
+            map.insert(
+                (*name).to_string(),
+                Value::String(path.display().to_string()),
+            );
         }
         println!("{}", serde_json::to_string(&Value::Object(map))?);
         return Ok(());

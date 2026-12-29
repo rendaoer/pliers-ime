@@ -75,7 +75,8 @@ impl SignalGuard {
         let mut buf = [0u8; 16];
         loop {
             // SAFETY: 非阻塞读排空唤醒管道
-            let n = unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            let n =
+                unsafe { libc::read(self.read_fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
             if n <= 0 {
                 break;
             }

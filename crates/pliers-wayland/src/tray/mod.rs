@@ -230,7 +230,6 @@ impl Tray for PliersTray {
     }
 }
 
-
 /// 后台发一条控制命令：菜单/点击回调不能阻塞桌面的 DBus 线程
 fn fire(socket: PathBuf, command: impl Into<String>) {
     let command = command.into();

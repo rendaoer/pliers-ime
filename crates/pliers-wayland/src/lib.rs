@@ -235,7 +235,10 @@ fn run_loop(
 ) -> Result<(), Box<dyn Error>> {
     let signal_guard = signal::SignalGuard::install();
     while !state.quit {
-        if signal_guard.as_ref().is_some_and(signal::SignalGuard::triggered) {
+        if signal_guard
+            .as_ref()
+            .is_some_and(signal::SignalGuard::triggered)
+        {
             state.quit = true;
             break;
         }
@@ -265,7 +268,10 @@ fn run_loop(
                 drop(guard); // 是命令来了、系统主题/文件变了、收到信号或定时到点：取消这次读
             }
         }
-        if signal_guard.as_ref().is_some_and(signal::SignalGuard::triggered) {
+        if signal_guard
+            .as_ref()
+            .is_some_and(signal::SignalGuard::triggered)
+        {
             state.quit = true;
             break;
         }
@@ -296,11 +302,8 @@ const WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_millis(700
 /// 现在到点自己收 —— 600ms 够看清一个字，又不至于挡着看
 const NOTICE_DURATION: std::time::Duration = std::time::Duration::from_millis(600);
 
-
 /// 监听文件列表的快照（配置文件 + 当前自定义皮肤 + 当前自定义方案及纯文本码表）
-fn watch_stamp(
-    config: &Config,
-) -> Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)> {
+fn watch_stamp(config: &Config) -> Vec<(std::path::PathBuf, Option<(std::time::SystemTime, u64)>)> {
     config
         .watched_paths()
         .into_iter()

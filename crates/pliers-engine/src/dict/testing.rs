@@ -100,8 +100,9 @@ pub fn sample_dict_with(extra: &[(&str, &str, i64)]) -> Dict {
             .unwrap();
         }
         // 音节表：切词要用，给全套
-        let mut stmt =
-            conn.prepare("INSERT INTO syllable (syl) VALUES (?1)").unwrap();
+        let mut stmt = conn
+            .prepare("INSERT INTO syllable (syl) VALUES (?1)")
+            .unwrap();
         for syllable in SYLLABLES.split_whitespace() {
             stmt.execute(rusqlite::params![syllable]).unwrap();
         }

@@ -31,7 +31,9 @@ mod mix_tests {
     #[test]
     fn 一边排空另一边接着排() {
         let english = vec![Candidate::whole("a", "a").english()];
-        let chinese = ["一", "二", "三"].map(|w| Candidate::whole(w, "a")).to_vec();
+        let chinese = ["一", "二", "三"]
+            .map(|w| Candidate::whole(w, "a"))
+            .to_vec();
         assert_eq!(texts(&mix(english, chinese)), ["a", "一", "二", "三"]);
         let only = ["一", "二"].map(|w| Candidate::whole(w, "a")).to_vec();
         assert_eq!(texts(&mix(Vec::new(), only)), ["一", "二"]);
@@ -186,7 +188,10 @@ mod engine_tests {
         // 即使先选过多次 NixOS，再打 `nix` 时精确匹配的 `nix` 仍排在 `NixOS` 前面
         for _ in 0..3 {
             type_letters(&mut engine, "nixo");
-            assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("NixOS".into()));
+            assert_eq!(
+                engine.on_key(key(KEY_SPACE)),
+                Action::Commit("NixOS".into())
+            );
         }
         type_letters(&mut engine, "nix");
         assert_eq!(
@@ -219,7 +224,12 @@ mod engine_tests {
         // `bj` 在测试小词库里无简拼词，且无元音，不冒英文只留原文
         let mut ime = engine();
         type_letters(&mut ime, "nh");
-        assert_eq!(ime.preedit().candidates[0], "你好", "{:?}", ime.preedit().candidates);
+        assert_eq!(
+            ime.preedit().candidates[0],
+            "你好",
+            "{:?}",
+            ime.preedit().candidates
+        );
         assert!(!has(&ime, "nhs"), "{:?}", ime.preedit().candidates);
 
         let mut bj = engine();
@@ -489,7 +499,10 @@ mod engine_tests {
             preedit.candidates
         );
         assert_eq!(preedit.candidates[0], "你好吗", "默认整句候选应不受影响");
-        assert!(engine.dict.hidden("nihaoma").is_empty(), "不向黑名单写入屏蔽记录");
+        assert!(
+            engine.dict.hidden("nihaoma").is_empty(),
+            "不向黑名单写入屏蔽记录"
+        );
     }
 
     #[test]
@@ -908,7 +921,10 @@ mod engine_tests {
         // 1) 冷启动：「是吗」直接排在「事妈」前面
         type_letters(&mut engine, "uima");
         let cands = engine.preedit().candidates;
-        assert_eq!(cands[0], "是吗", "高频自然整句应压过权重 52 的冷门词：{cands:?}");
+        assert_eq!(
+            cands[0], "是吗",
+            "高频自然整句应压过权重 52 的冷门词：{cands:?}"
+        );
         assert!(cands.contains(&"事妈".to_string()), "{cands:?}");
 
         // 2) 模拟误选了 2 次「事妈」，它会暂时顶到第一
@@ -1980,7 +1996,10 @@ mod engine_tests {
         let mut engine = engine();
         // nihaoma 走 Viterbi 拼成「你好」+「吗」
         type_letters(&mut engine, "nihaoma");
-        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好吗".into()));
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("你好吗".into())
+        );
         assert_eq!(
             engine.dict.bigram_count("你好", "吗"),
             1,
@@ -2066,7 +2085,10 @@ mod engine_tests {
         let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
         engine.set_sensitive(true);
         type_letters(&mut engine, "nihaoma");
-        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好吗".into()));
+        assert_eq!(
+            engine.on_key(key(KEY_SPACE)),
+            Action::Commit("你好吗".into())
+        );
         assert!(engine.prev_word.is_none(), "敏感输入框不该留存跨框上文");
         let stats = engine.dict.user_stats().unwrap();
         assert_eq!((stats.words, stats.phrases, stats.bigrams), (0, 0, 0));
@@ -2202,8 +2224,8 @@ mod engine_tests {
         let (emoji_db, _) = packs::install_builtin_pinyin_pack(&packs_dir, emoji_spec).unwrap();
 
         // 1) 全拼 `zan` 出 👍 且「赞」保持第 1；英文 `fire` / `ok` / `rocket` 出对应表情且英文词保持第 1
-        let dict = Dict::open_with_packs(None, &[base_db.clone(), emoji_db.clone()], &user_path)
-            .unwrap();
+        let dict =
+            Dict::open_with_packs(None, &[base_db.clone(), emoji_db.clone()], &user_path).unwrap();
         let scheme = FullPinyin::new(dict.syllables(), true);
         let mut engine = Engine::new(dict, Box::new(scheme), Settings::default());
 
@@ -2212,9 +2234,19 @@ mod engine_tests {
         assert!(engine.preedit().candidates.contains(&"👍".to_string()));
         engine.on_key(key(KEY_ESCAPE));
 
-        for (word, emoji) in [("ok", "👌"), ("fire", "🔥"), ("rocket", "🚀"), ("bug", "🐛")] {
+        for (word, emoji) in [
+            ("ok", "👌"),
+            ("fire", "🔥"),
+            ("rocket", "🚀"),
+            ("bug", "🐛"),
+        ] {
             type_letters(&mut engine, word);
-            assert_eq!(engine.preedit().candidates[0], word, "{:?}", engine.preedit().candidates);
+            assert_eq!(
+                engine.preedit().candidates[0],
+                word,
+                "{:?}",
+                engine.preedit().candidates
+            );
             assert!(
                 engine.preedit().candidates.contains(&emoji.to_string()),
                 "打 {word} 应出表情 {emoji}：{:?}",
@@ -2229,7 +2261,12 @@ mod engine_tests {
         let mut flypy_engine = Engine::new(dict2, Box::new(flypy), Settings::default());
         type_letters(&mut flypy_engine, "zj");
         assert_eq!(flypy_engine.preedit().candidates[0], "赞");
-        assert!(flypy_engine.preedit().candidates.contains(&"👍".to_string()));
+        assert!(
+            flypy_engine
+                .preedit()
+                .candidates
+                .contains(&"👍".to_string())
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2251,13 +2288,22 @@ mod engine_tests {
         assert_eq!(cands[1].len(), 8, "次位应为 HH:MM:SS：{cands:?}");
         assert_eq!(&cands[1][2..3], ":");
         assert_eq!(&cands[1][5..6], ":");
-        assert_eq!(cands[2].len(), 19, "第 3 位应为 YYYY-MM-DD HH:MM:SS：{cands:?}");
+        assert_eq!(
+            cands[2].len(),
+            19,
+            "第 3 位应为 YYYY-MM-DD HH:MM:SS：{cands:?}"
+        );
         // 选中次位时间上屏不应写入 user_word
         assert_eq!(
             engine.on_key(KeyInput::press(Key::Char('2'))),
             Action::Commit(cands[1].clone())
         );
-        assert!(engine.dict.boosts(std::slice::from_ref(&cands[1])).is_empty());
+        assert!(
+            engine
+                .dict
+                .boosts(std::slice::from_ref(&cands[1]))
+                .is_empty()
+        );
 
         // 2) 全拼「日期」：第 1 位「日期」，第 2 位 YYYY-MM-DD，第 3 位 YYYY年MM月DD日
         type_letters(&mut engine, "riqi");
@@ -2443,10 +2489,7 @@ mod engine_tests {
             Action::Commit(" 你好".into())
         );
         // 中文标点后接英文：绝不加空格
-        assert_eq!(
-            engine.on_key(key(b',' as u32)),
-            Action::Commit("，".into())
-        );
+        assert_eq!(engine.on_key(key(b',' as u32)), Action::Commit("，".into()));
         type_letters(&mut engine, "hello");
         assert_eq!(
             engine.on_key(key(KEY_SPACE)),
@@ -2455,10 +2498,7 @@ mod engine_tests {
         // 手动敲空格后接中文：绝不加双空格
         assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Forward);
         type_letters(&mut engine, "nihao");
-        assert_eq!(
-            engine.on_key(key(KEY_SPACE)),
-            Action::Commit("你好".into())
-        );
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("你好".into()));
         // 退格/回车清空上下文后不误补空格
         assert_eq!(engine.on_key(key(KEY_BACKSPACE)), Action::Forward);
         type_letters(&mut engine, "hello");
@@ -2480,10 +2520,7 @@ mod engine_tests {
         assert_eq!(cands[1], "128*36=4608", "{cands:?}");
         assert_eq!(cands[2], "肆仟陆佰零捌元整", "{cands:?}");
         assert_eq!(cands[3], "四千六百零八", "{cands:?}");
-        assert_eq!(
-            engine.on_key(key(KEY_SPACE)),
-            Action::Commit("4608".into())
-        );
+        assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("4608".into()));
 
         // 带括号和小数：`=(199+299)*0.8` → `398.4`，不被中文标点拦截括号
         for ch in "=(199+299)*0.8".chars() {
@@ -2649,12 +2686,24 @@ mod engine_tests {
         type_letters(&mut vertical_nav, "ni");
         assert_eq!(vertical_nav.preedit().pages, 3);
         vertical_nav.on_key(key(KEY_DOWN));
-        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (0, 1));
+        assert_eq!(
+            (vertical_nav.preedit().page, vertical_nav.preedit().selected),
+            (0, 1)
+        );
         vertical_nav.on_key(key(KEY_TAB));
-        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (0, 2));
+        assert_eq!(
+            (vertical_nav.preedit().page, vertical_nav.preedit().selected),
+            (0, 2)
+        );
         vertical_nav.on_key(key(KEY_UP));
-        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (0, 1));
+        assert_eq!(
+            (vertical_nav.preedit().page, vertical_nav.preedit().selected),
+            (0, 1)
+        );
         vertical_nav.on_key(key(KEY_PAGE_DOWN));
-        assert_eq!((vertical_nav.preedit().page, vertical_nav.preedit().selected), (1, 0));
+        assert_eq!(
+            (vertical_nav.preedit().page, vertical_nav.preedit().selected),
+            (1, 0)
+        );
     }
 }

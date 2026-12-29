@@ -6,7 +6,9 @@ use std::path::Path;
 use super::{Config, SchemeConfig, expand};
 use crate::custom_scheme::{self, CustomSchemeFile};
 use crate::dict::{Dict, Result};
-use crate::scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
+use crate::scheme::{
+    CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions,
+};
 use crate::skin::{self, ResolvedSkin, SystemColorScheme};
 use crate::snippets::Snippets;
 use crate::{PageKeys, Settings, ToggleKeys};
@@ -24,7 +26,6 @@ impl Config {
     ) -> std::result::Result<ResolvedSkin, String> {
         skin::resolve_with_system(&self.popup, system)
     }
-
 
     /// 按配置造一套输入方案
     pub fn build_scheme(&self, dict: &Dict) -> Result<Box<dyn Scheme>> {
@@ -120,7 +121,10 @@ impl Config {
         match &self.scheme {
             SchemeConfig::Custom { name } => {
                 if name.trim().is_empty() {
-                    return Err("自定义方案缺少名称（请设置 scheme.name，例如 `pliers scheme use <名字>`）".into());
+                    return Err(
+                        "自定义方案缺少名称（请设置 scheme.name，例如 `pliers scheme use <名字>`）"
+                            .into(),
+                    );
                 }
                 let (file, path) = custom_scheme::load(name)?;
                 if file.is_standalone_table(&path) {

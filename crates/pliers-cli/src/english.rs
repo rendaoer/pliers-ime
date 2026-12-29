@@ -66,7 +66,11 @@ pub fn build(source: Option<&str>) -> Result<(), Box<dyn std::error::Error>> {
         }
         None => {
             let words = parse_list(BUILTIN);
-            println!("正在使用内置词表重建（{} 词）→ {}", words.len(), dest.display());
+            println!(
+                "正在使用内置词表重建（{} 词）→ {}",
+                words.len(),
+                dest.display()
+            );
             pliers_engine::english::write_db(&dest, &words)?;
         }
     }
@@ -92,7 +96,11 @@ pub fn install_if_missing(force: bool) -> Result<(), Box<dyn std::error::Error>>
         );
         let words = parse_list(BUILTIN);
         pliers_engine::english::write_db(&path, &words)?;
-        println!("英文主词表已就绪（内置 {} 词）：{}", words.len(), path.display());
+        println!(
+            "英文主词表已就绪（内置 {} 词）：{}",
+            words.len(),
+            path.display()
+        );
     }
     Ok(())
 }

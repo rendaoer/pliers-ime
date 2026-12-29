@@ -34,7 +34,9 @@ mod tests {
     fn 四个_shell_补全均能自动生成且包含核心子命令() {
         for sh in [ShellArg::Bash, ShellArg::Zsh, ShellArg::Fish, ShellArg::Nu] {
             let script = generate_script(sh);
-            for sub in ["lookup", "doctor", "config", "init", "skin", "scheme", "dict", "user"] {
+            for sub in [
+                "lookup", "doctor", "config", "init", "skin", "scheme", "dict", "user",
+            ] {
                 assert!(script.contains(sub), "{sh:?} 缺少子命令 {sub}");
             }
         }

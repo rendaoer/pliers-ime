@@ -56,10 +56,7 @@ pub fn command(args: &DoctorArgs) -> Result<()> {
     if report.soft > 0 {
         println!(
             "{}",
-            ui::good(format!(
-                "自检通过（另有 {} 项非阻塞提醒）",
-                report.soft
-            ))
+            ui::good(format!("自检通过（另有 {} 项非阻塞提醒）", report.soft))
         );
     } else {
         println!("{}", ui::good("自检通过"));
@@ -402,16 +399,14 @@ fn collect() -> Report {
                     Level::Fail,
                     "合成器协议",
                     format!("缺少协议：{}", missing.join("、")),
-                    Some("需要支持 zwp_input_method_v2 的合成器（如 niri / sway / hyprland）".to_string()),
+                    Some(
+                        "需要支持 zwp_input_method_v2 的合成器（如 niri / sway / hyprland）"
+                            .to_string(),
+                    ),
                 );
             }
         }
-        Err(e) => push(
-            Level::Warn,
-            "合成器协议",
-            format!("探测跳过：{e}"),
-            None,
-        ),
+        Err(e) => push(Level::Warn, "合成器协议", format!("探测跳过：{e}"), None),
     }
 
     // ---- 内置下载 / 解压引擎 ----

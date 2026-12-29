@@ -69,11 +69,7 @@ impl Engine {
                     .is_some_and(|next| needs_auto_space(prev, next))
             });
         self.last_committed_tail = text.chars().last();
-        if need_space {
-            format!(" {text}")
-        } else {
-            text
-        }
+        if need_space { format!(" {text}") } else { text }
     }
 
     /// 跟踪被原样转发给应用的按键对上下文尾字符的影响；在中文模式下若需要补空格则写入 `prefix`。
@@ -205,10 +201,7 @@ impl Engine {
         }
 
         // 数字后的 `.` 和 `:` 在非组词中文模式下保持半角（`3.14`、`0.8.1`、`12:30`）
-        if !composing
-            && was_after_digit
-            && matches!(key.key, Key::Char('.' | ':'))
-        {
+        if !composing && was_after_digit && matches!(key.key, Key::Char('.' | ':')) {
             if predicting {
                 self.dismiss_prediction();
                 return Action::CommitAndForward(String::new());
@@ -524,7 +517,10 @@ impl Engine {
 
             // 数字 1-9（主键盘和小键盘）：直接选第几个候选上屏
             //（拼音里的数字没法组词，吃掉不亏；计算器模式下数字已由上方分支吃进表达式）
-            k if (composing || predicting) && !self.in_calc_mode() && k.selection_digit().is_some() => {
+            k if (composing || predicting)
+                && !self.in_calc_mode()
+                && k.selection_digit().is_some() =>
+            {
                 let index = k.selection_digit().unwrap();
                 // 数字选的是**这一页**的第几个：超出一页（`limit`）或者这一页没那么多个，
                 // 组词中就吞掉；联想状态下按到空位就收掉联想把数字放给应用

@@ -122,22 +122,18 @@ impl Watcher {
             .name("pliers-theme".into())
             .spawn(move || {
                 block_on(async move {
-                    let proxy = match Proxy::new(
-                        &conn,
-                        PORTAL_DEST,
-                        PORTAL_PATH,
-                        PORTAL_SETTINGS_IFACE,
-                    )
-                    .await
-                    {
-                        Ok(proxy) => proxy,
-                        Err(e) => {
-                            if debug {
-                                eprintln!("pliers: 建立 Portal Settings 代理失败（{e}）");
+                    let proxy =
+                        match Proxy::new(&conn, PORTAL_DEST, PORTAL_PATH, PORTAL_SETTINGS_IFACE)
+                            .await
+                        {
+                            Ok(proxy) => proxy,
+                            Err(e) => {
+                                if debug {
+                                    eprintln!("pliers: 建立 Portal Settings 代理失败（{e}）");
+                                }
+                                return;
                             }
-                            return;
-                        }
-                    };
+                        };
                     let mut signals = match proxy.receive_signal("SettingChanged").await {
                         Ok(signals) => signals,
                         Err(e) => {
@@ -148,9 +144,7 @@ impl Watcher {
                         }
                     };
 
-                    while let Some(msg) =
-                        poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await
-                    {
+                    while let Some(msg) = poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await {
                         let Ok((ns, key, value)): Result<(String, String, OwnedVariant), _> =
                             msg.body().deserialize()
                         else {

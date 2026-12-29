@@ -156,8 +156,8 @@ impl Segmenter {
     ///（说/手/受），不该冒出 `should` 来抢候选。空串算（还没打呢，当然是中文）
     pub fn is_syllable_prefix(&self, input: &str) -> bool {
         if let Some((before, after)) = input.rsplit_once('\'') {
-            let head_ok = before.trim_matches('\'').is_empty()
-                || !self.segmentations(before, 1).is_empty();
+            let head_ok =
+                before.trim_matches('\'').is_empty() || !self.segmentations(before, 1).is_empty();
             return head_ok && (after.is_empty() || self.is_plain_syllable_prefix(after));
         }
         self.is_plain_syllable_prefix(input)

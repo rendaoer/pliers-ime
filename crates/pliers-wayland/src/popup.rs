@@ -24,7 +24,7 @@ use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_v2 as im, zwp_input_popup_surface_v2 as popup,
 };
 
-use crate::State;
+use crate::state::State;
 
 /// 最多留几块缓冲区。合成器正常都会及时 release，用不到这么多；
 /// 留几块是为了"宽度没变、只是字变了"的时候能原地重画

@@ -25,6 +25,7 @@ pub mod tray;
 mod watch;
 
 mod command;
+mod dispatch;
 mod state;
 use std::error::Error;
 use std::os::fd::AsRawFd;
@@ -318,7 +319,7 @@ fn watch_stamp(config: &Config) -> Vec<(std::path::PathBuf, Option<(std::time::S
 
 #[cfg(test)]
 mod tests {
-    use super::state::repeatable;
+    use super::dispatch::repeatable;
     use super::*;
 
     #[test]

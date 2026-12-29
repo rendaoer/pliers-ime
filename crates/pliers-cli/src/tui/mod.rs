@@ -10,6 +10,7 @@ use std::io;
 
 use ratatui::style::Color;
 
+mod dialogs;
 mod render;
 mod session;
 

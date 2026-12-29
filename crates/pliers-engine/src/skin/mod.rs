@@ -9,6 +9,10 @@ use serde::Deserialize;
 
 use crate::config::{PopupConfig, expand};
 
+#[cfg(test)]
+mod tests;
+mod themes;
+
 /// 跟随系统配色主题的关键字（浅色系统用 `light`，深色系统自动切 `dark`）
 pub const THEME_AUTO: &str = "auto";
 
@@ -113,131 +117,6 @@ pub struct SkinColors {
     pub border: [u8; 4],
     /// 框内预编辑编码文字颜色（`show_preedit = true` 时）
     pub preedit: [u8; 4],
-}
-
-impl SkinColors {
-    /// 静谧石墨深色（系统深色模式默认）：温润深石墨底 + 柔蓝微光选中胶囊
-    pub const fn dark() -> Self {
-        Self {
-            bg: [0x1B, 0x1E, 0x24, 0xF5],
-            fg: [0xE6, 0xEB, 0xF2, 0xFF],
-            dim: [0x6F, 0x78, 0x89, 0xFF],
-            sel_bg: [0x28, 0x39, 0x54, 0xFF],
-            sel_fg: [0x8D, 0xC2, 0xFF, 0xFF],
-            sel_dim: [0x5E, 0x90, 0xCC, 0xFF],
-            border: [0x34, 0x3A, 0x46, 0xF0],
-            preedit: [0x8D, 0xC2, 0xFF, 0xFF],
-        }
-    }
-
-    /// 清透云白浅色（默认）：纯净柔白底 + 淡冰蓝微光选中胶囊
-    pub const fn light() -> Self {
-        Self {
-            bg: [0xFF, 0xFF, 0xFF, 0xF8],
-            fg: [0x1E, 0x24, 0x2C, 0xFF],
-            dim: [0x94, 0xA0, 0xB2, 0xFF],
-            sel_bg: [0xEB, 0xF3, 0xFF, 0xFF],
-            sel_fg: [0x14, 0x5E, 0xE6, 0xFF],
-            sel_dim: [0x6E, 0xA2, 0xF5, 0xFF],
-            border: [0xD8, 0xE0, 0xEB, 0xF0],
-            preedit: [0x14, 0x5E, 0xE6, 0xFF],
-        }
-    }
-
-    /// Catppuccin Mocha：午夜暗蓝底 + 柔紫薰衣草胶囊
-    pub const fn catppuccin_mocha() -> Self {
-        Self {
-            bg: [0x1E, 0x1E, 0x2E, 0xF5],
-            fg: [0xCD, 0xD6, 0xF4, 0xFF],
-            dim: [0x70, 0x75, 0x8E, 0xFF],
-            sel_bg: [0x34, 0x2D, 0x4D, 0xFF],
-            sel_fg: [0xCB, 0xA6, 0xF7, 0xFF],
-            sel_dim: [0x93, 0x78, 0xC4, 0xFF],
-            border: [0x3B, 0x3E, 0x54, 0xF0],
-            preedit: [0xF5, 0xC2, 0xE7, 0xFF],
-        }
-    }
-
-    /// Catppuccin Latte：柔和奶油浅白底 + 淡紫罗兰薄雾胶囊
-    pub const fn catppuccin_latte() -> Self {
-        Self {
-            bg: [0xF7, 0xF8, 0xFC, 0xF8],
-            fg: [0x4C, 0x4F, 0x69, 0xFF],
-            dim: [0x9C, 0xA0, 0xB0, 0xFF],
-            sel_bg: [0xEE, 0xE6, 0xFC, 0xFF],
-            sel_fg: [0x7C, 0x3A, 0xED, 0xFF],
-            sel_dim: [0xA5, 0x85, 0xF5, 0xFF],
-            border: [0xD6, 0xDA, 0xE8, 0xF0],
-            preedit: [0x7C, 0x3A, 0xED, 0xFF],
-        }
-    }
-
-    /// Nord：北极冰川蓝灰底 + 极光冰青胶囊
-    pub const fn nord() -> Self {
-        Self {
-            bg: [0x26, 0x2C, 0x36, 0xF5],
-            fg: [0xEC, 0xEF, 0xF4, 0xFF],
-            dim: [0x7B, 0x88, 0xA1, 0xFF],
-            sel_bg: [0x31, 0x42, 0x54, 0xFF],
-            sel_fg: [0x9E, 0xD6, 0xE6, 0xFF],
-            sel_dim: [0x6F, 0xA1, 0xB5, 0xFF],
-            border: [0x40, 0x4A, 0x5C, 0xF0],
-            preedit: [0x8F, 0xBC, 0xBB, 0xFF],
-        }
-    }
-
-    /// Tokyo Night：深邃靛蓝夜色 + 星辉蓝胶囊
-    pub const fn tokyo_night() -> Self {
-        Self {
-            bg: [0x17, 0x19, 0x25, 0xF5],
-            fg: [0xC8, 0xD3, 0xF5, 0xFF],
-            dim: [0x63, 0x6D, 0xA6, 0xFF],
-            sel_bg: [0x27, 0x32, 0x54, 0xFF],
-            sel_fg: [0x82, 0xAA, 0xFF, 0xFF],
-            sel_dim: [0x5C, 0x7D, 0xC2, 0xFF],
-            border: [0x2E, 0x34, 0x4E, 0xF0],
-            preedit: [0xC0, 0x99, 0xFF, 0xFF],
-        }
-    }
-
-    /// Gruvbox Dark：复古温润炭棕 + 琥珀暖金胶囊
-    pub const fn gruvbox_dark() -> Self {
-        Self {
-            bg: [0x24, 0x21, 0x1F, 0xF5],
-            fg: [0xEB, 0xDB, 0xB2, 0xFF],
-            dim: [0x92, 0x83, 0x74, 0xFF],
-            sel_bg: [0x3E, 0x34, 0x26, 0xFF],
-            sel_fg: [0xFA, 0xBD, 0x2F, 0xFF],
-            sel_dim: [0xBD, 0x91, 0x2E, 0xFF],
-            border: [0x48, 0x41, 0x3B, 0xF0],
-            preedit: [0xFE, 0x80, 0x19, 0xFF],
-        }
-    }
-
-    pub fn builtin(name: &str) -> Option<Self> {
-        match name.trim().to_ascii_lowercase().as_str() {
-            "dark" => Some(Self::dark()),
-            "light" => Some(Self::light()),
-            "catppuccin-mocha" => Some(Self::catppuccin_mocha()),
-            "catppuccin-latte" => Some(Self::catppuccin_latte()),
-            "nord" => Some(Self::nord()),
-            "tokyo-night" => Some(Self::tokyo_night()),
-            "gruvbox-dark" => Some(Self::gruvbox_dark()),
-            _ => None,
-        }
-    }
-
-    /// 格式化成 `#RRGGBBAA`（不透明时 `#RRGGBB`），用于模板生成
-    pub fn hex(rgba: [u8; 4]) -> String {
-        if rgba[3] == 0xFF {
-            format!("#{:02x}{:02x}{:02x}", rgba[0], rgba[1], rgba[2])
-        } else {
-            format!(
-                "#{:02x}{:02x}{:02x}{:02x}",
-                rgba[0], rgba[1], rgba[2], rgba[3]
-            )
-        }
-    }
 }
 
 /// 颜色覆盖（TOML 中的 `[colors]` / `[popup.colors]`，每项可选）
@@ -685,52 +564,4 @@ preedit = "{preedit}"
         border = SkinColors::hex(c.border),
         preedit = SkinColors::hex(c.preedit),
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn 十六进制颜色解析支持四种长度() {
-        assert_eq!(parse_hex_color("#fff").unwrap(), [255, 255, 255, 255]);
-        assert_eq!(parse_hex_color("#0f8a").unwrap(), [0, 255, 136, 170]);
-        assert_eq!(
-            parse_hex_color("#1e1e2e").unwrap(),
-            [0x1E, 0x1E, 0x2E, 0xFF]
-        );
-        assert_eq!(
-            parse_hex_color("#1e1e2ef2").unwrap(),
-            [0x1E, 0x1E, 0x2E, 0xF2]
-        );
-        assert!(parse_hex_color("#zzzzzz").is_err());
-        assert!(parse_hex_color("#12").is_err());
-    }
-
-    #[test]
-    fn 皮肤模板解析合法且支持继承和内联覆盖() {
-        let dir = std::env::temp_dir().join(format!("pliers-skin-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = dir.join("neon.toml");
-        std::fs::write(&file, skin_template("neon", "nord", PopupLayout::Vertical)).unwrap();
-
-        let mut popup = PopupConfig {
-            theme: file.display().to_string(),
-            ..PopupConfig::default()
-        };
-        popup.colors.sel_bg = Some("#ff00aa".to_string());
-        popup.radius = Some(14.0);
-
-        let resolved = resolve(&popup).unwrap();
-        assert_eq!(resolved.name, "neon");
-        assert_eq!(resolved.layout, PopupLayout::Vertical);
-        assert!(resolved.show_preedit);
-        assert_eq!(resolved.radius, 14.0);
-        assert_eq!(resolved.colors.sel_bg, [0xFF, 0x00, 0xAA, 0xFF]);
-        assert_eq!(resolved.colors.bg, SkinColors::nord().bg);
-        assert_eq!(resolved.source_path, Some(file));
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 }

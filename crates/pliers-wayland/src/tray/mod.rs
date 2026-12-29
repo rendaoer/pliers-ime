@@ -26,16 +26,15 @@ const CHINESE: u8 = 1;
 const ENGLISH: u8 = 2;
 
 mod icon;
+mod labels;
 mod menu;
 
 #[cfg(test)]
 mod tests;
 
 use icon::{Icons, render_icons};
-use menu::{
-    discover_tray_fonts, footer_items, grouped_items, mode_toggle_item, scheme_label, switch_items,
-    theme_summary,
-};
+use labels::{discover_tray_fonts, scheme_label, theme_summary};
+use menu::{footer_items, grouped_items, mode_toggle_item, switch_items};
 
 /// 托盘菜单要用的那一小份现状（从 `status` 里挑出来）。
 ///

@@ -320,11 +320,13 @@ mod code_table;
 mod double_pinyin;
 mod full_pinyin;
 mod fuzzy;
+mod layout;
 
 pub use code_table::{CodeTable, TableOptions};
-pub use double_pinyin::{DoublePinyin, Layout};
+pub use double_pinyin::DoublePinyin;
 pub use full_pinyin::FullPinyin;
 pub use fuzzy::FuzzyRules;
+pub use layout::Layout;
 
 #[cfg(test)]
 mod tests;

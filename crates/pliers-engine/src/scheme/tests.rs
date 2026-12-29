@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use super::double_pinyin::{NATURAL_FINALS, UNENCODABLE};
+use super::layout::{NATURAL_FINALS, UNENCODABLE};
 use super::*;
 use crate::dict::testing::sample_dict;
 

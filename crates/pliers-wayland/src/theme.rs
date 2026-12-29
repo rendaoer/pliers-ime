@@ -11,15 +11,17 @@
 //! 后台监听线程收到 `SettingChanged` 信号后会更新原子状态并往唤醒管写一个字节，
 //! 主循环 `poll(2)` 立刻醒来切换候选框皮肤与托盘图标，无需重启或轮询。
 
+use std::future::poll_fn;
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 use pliers_engine::skin::SystemColorScheme;
-use zbus::blocking::{Connection, Proxy};
-use zbus::zvariant::{OwnedValue, Value};
+use zbus::export::futures_core::Stream;
+use zbus::{Connection, OwnedVariant, Proxy, Variant, block_on};
 
 const PORTAL_DEST: &str = "org.freedesktop.portal.Desktop";
 const PORTAL_PATH: &str = "/org/freedesktop/portal/desktop";
@@ -45,11 +47,11 @@ fn decode(raw: u8) -> SystemColorScheme {
 }
 
 /// 从可能多层嵌套的 DBus Variant（如 `v(v(u32))`）中取出 `u32`
-fn extract_u32(mut value: &Value<'_>) -> Option<u32> {
+fn extract_u32(mut value: &Variant<'_>) -> Option<u32> {
     loop {
         match value {
-            Value::U32(n) => return Some(*n),
-            Value::Value(inner) => value = inner,
+            Variant::U32(n) => return Some(*n),
+            Variant::Variant(inner) => value = inner,
             _ => return None,
         }
     }
@@ -57,13 +59,15 @@ fn extract_u32(mut value: &Value<'_>) -> Option<u32> {
 
 /// 读取当前系统的浅色/深色偏好；查询失败（无 DBus / 无 Portal）时返回默认 `Light`。
 pub fn detect() -> SystemColorScheme {
-    let Ok(conn) = Connection::session() else {
-        return SystemColorScheme::Light;
-    };
-    read_scheme(&conn).unwrap_or(SystemColorScheme::Light)
+    block_on(async {
+        let Ok(conn) = Connection::session().await else {
+            return SystemColorScheme::Light;
+        };
+        read_scheme(&conn).await.unwrap_or(SystemColorScheme::Light)
+    })
 }
 
-fn read_scheme(conn: &Connection) -> Option<SystemColorScheme> {
+async fn read_scheme(conn: &Connection) -> Option<SystemColorScheme> {
     let reply = conn
         .call_method(
             Some(PORTAL_DEST),
@@ -72,9 +76,10 @@ fn read_scheme(conn: &Connection) -> Option<SystemColorScheme> {
             "Read",
             &(APPEARANCE_NS, COLOR_SCHEME_KEY),
         )
+        .await
         .ok()?;
-    let value: OwnedValue = reply.body().deserialize().ok()?;
-    let raw = extract_u32(&Value::from(value))?;
+    let value: OwnedVariant = reply.body().deserialize().ok()?;
+    let raw = extract_u32(&Variant::from(value))?;
     Some(SystemColorScheme::from_portal_value(raw))
 }
 
@@ -89,17 +94,19 @@ impl Watcher {
     ///
     /// 连不上 session DBus（比如无桌面的 mock 测试环境）时返回 `None`，不影响输入法运行。
     pub fn start(debug: bool) -> Option<Self> {
-        let conn = match Connection::session() {
-            Ok(conn) => conn,
-            Err(e) => {
-                if debug {
-                    eprintln!("pliers: 连不上 session DBus，跳过系统主题监听（{e}）");
+        let (conn, initial) = block_on(async {
+            let conn = match Connection::session().await {
+                Ok(conn) => conn,
+                Err(e) => {
+                    if debug {
+                        eprintln!("pliers: 连不上 session DBus，跳过系统主题监听（{e}）");
+                    }
+                    return None;
                 }
-                return None;
-            }
-        };
-
-        let initial = read_scheme(&conn).unwrap_or(SystemColorScheme::Light);
+            };
+            let initial = read_scheme(&conn).await.unwrap_or(SystemColorScheme::Light);
+            Some((conn, initial))
+        })?;
         if debug {
             eprintln!("pliers: 检测到系统主题 = {}", initial.as_str());
         }
@@ -114,56 +121,62 @@ impl Watcher {
         let spawned = std::thread::Builder::new()
             .name("pliers-theme".into())
             .spawn(move || {
-                let proxy = match Proxy::new(
-                    &conn,
-                    PORTAL_DEST,
-                    PORTAL_PATH,
-                    PORTAL_SETTINGS_IFACE,
-                ) {
-                    Ok(proxy) => proxy,
-                    Err(e) => {
-                        if debug {
-                            eprintln!("pliers: 建立 Portal Settings 代理失败（{e}）");
+                block_on(async move {
+                    let proxy = match Proxy::new(
+                        &conn,
+                        PORTAL_DEST,
+                        PORTAL_PATH,
+                        PORTAL_SETTINGS_IFACE,
+                    )
+                    .await
+                    {
+                        Ok(proxy) => proxy,
+                        Err(e) => {
+                            if debug {
+                                eprintln!("pliers: 建立 Portal Settings 代理失败（{e}）");
+                            }
+                            return;
                         }
-                        return;
-                    }
-                };
-                let signals = match proxy.receive_signal("SettingChanged") {
-                    Ok(signals) => signals,
-                    Err(e) => {
-                        if debug {
-                            eprintln!("pliers: 订阅系统主题变更信号失败（{e}）");
+                    };
+                    let mut signals = match proxy.receive_signal("SettingChanged").await {
+                        Ok(signals) => signals,
+                        Err(e) => {
+                            if debug {
+                                eprintln!("pliers: 订阅系统主题变更信号失败（{e}）");
+                            }
+                            return;
                         }
-                        return;
-                    }
-                };
+                    };
 
-                for msg in signals {
-                    let Ok((ns, key, value)): Result<(String, String, OwnedValue), _> =
-                        msg.body().deserialize()
-                    else {
-                        continue;
-                    };
-                    if ns != APPEARANCE_NS || key != COLOR_SCHEME_KEY {
-                        continue;
-                    }
-                    let Some(raw) = extract_u32(&Value::from(value)) else {
-                        continue;
-                    };
-                    let next = SystemColorScheme::from_portal_value(raw);
-                    let encoded = encode(next);
-                    if shared.swap(encoded, Ordering::SeqCst) != encoded {
-                        if debug {
-                            eprintln!("pliers: 系统主题切换 → {}", next.as_str());
+                    while let Some(msg) =
+                        poll_fn(|cx| Pin::new(&mut signals).poll_next(cx)).await
+                    {
+                        let Ok((ns, key, value)): Result<(String, String, OwnedVariant), _> =
+                            msg.body().deserialize()
+                        else {
+                            continue;
+                        };
+                        if ns != APPEARANCE_NS || key != COLOR_SCHEME_KEY {
+                            continue;
                         }
-                        // 通知主循环立刻醒来刷新皮肤（对端关闭表示进程退出）
-                        match write_end.write(&[encoded]) {
-                            Ok(_) => {}
-                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
-                            Err(_) => return,
+                        let Some(raw) = extract_u32(&Variant::from(value)) else {
+                            continue;
+                        };
+                        let next = SystemColorScheme::from_portal_value(raw);
+                        let encoded = encode(next);
+                        if shared.swap(encoded, Ordering::SeqCst) != encoded {
+                            if debug {
+                                eprintln!("pliers: 系统主题切换 → {}", next.as_str());
+                            }
+                            // 通知主循环立刻醒来刷新皮肤（对端关闭表示进程退出）
+                            match write_end.write(&[encoded]) {
+                                Ok(_) => {}
+                                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                                Err(_) => return,
+                            }
                         }
                     }
-                }
+                });
             });
 
         if let Err(e) = spawned {
@@ -203,16 +216,16 @@ mod tests {
 
     #[test]
     fn 解析多层嵌套的_portal_color_scheme() {
-        let direct = Value::U32(1);
+        let direct = Variant::U32(1);
         assert_eq!(extract_u32(&direct), Some(1));
 
-        let nested = Value::Value(Box::new(Value::U32(2)));
+        let nested = Variant::Variant(Box::new(Variant::U32(2)));
         assert_eq!(extract_u32(&nested), Some(2));
 
-        let double_nested = Value::Value(Box::new(Value::Value(Box::new(Value::U32(1)))));
+        let double_nested = Variant::Variant(Box::new(Variant::Variant(Box::new(Variant::U32(1)))));
         assert_eq!(extract_u32(&double_nested), Some(1));
 
-        let wrong = Value::from("dark");
+        let wrong = Variant::from("dark");
         assert_eq!(extract_u32(&wrong), None);
     }
 

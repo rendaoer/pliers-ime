@@ -125,7 +125,7 @@ impl GlyphCache {
         cache_key: CacheKey,
     ) -> &Option<SwashImage> {
         self.images.entry(cache_key).or_insert_with(|| {
-            let font = font_system.get_font(cache_key.font_id)?;
+            let font = font_system.get_font(cache_key.font_id, cache_key.font_weight)?;
             let swash_font = font.as_swash();
             let mut builder = self
                 .context
@@ -405,13 +405,8 @@ impl Font {
             return true;
         };
         let mut buffer = Buffer::new(&mut state.font_system, Metrics::new(20.0, 28.0));
-        buffer.set_size(&mut state.font_system, None, None);
-        buffer.set_text(
-            &mut state.font_system,
-            &visible,
-            &self.attrs(),
-            Shaping::Advanced,
-        );
+        buffer.set_size(None, None);
+        buffer.set_text(&visible, &self.attrs(), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut state.font_system, false);
 
         let mut covered = vec![false; visible.len()];
@@ -441,13 +436,8 @@ impl Font {
             return 0.0;
         };
         let mut buffer = Buffer::new(&mut state.font_system, Metrics::new(size, size * 1.4));
-        buffer.set_size(&mut state.font_system, None, None);
-        buffer.set_text(
-            &mut state.font_system,
-            text,
-            &self.attrs(),
-            Shaping::Advanced,
-        );
+        buffer.set_size(None, None);
+        buffer.set_text(text, &self.attrs(), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut state.font_system, false);
         buffer
             .layout_runs()
@@ -469,8 +459,8 @@ impl Font {
         } = &mut *state;
 
         let mut buffer = Buffer::new(font_system, Metrics::new(size, size * 1.4));
-        buffer.set_size(font_system, None, None);
-        buffer.set_text(font_system, text, &self.attrs(), Shaping::Advanced);
+        buffer.set_size(None, None);
+        buffer.set_text(text, &self.attrs(), Shaping::Advanced, None);
         buffer.shape_until_scroll(font_system, false);
 
         let mut rasters = Vec::new();
@@ -1079,13 +1069,8 @@ mod tests {
         // 验证 cosmic-text 实际整形「你」时命中的就是主字体家族（而非误落到 JP 等宽回退）
         let mut state = font.state.lock().unwrap();
         let mut buffer = Buffer::new(&mut state.font_system, Metrics::new(20.0, 28.0));
-        buffer.set_size(&mut state.font_system, None, None);
-        buffer.set_text(
-            &mut state.font_system,
-            "你好",
-            &font.attrs(),
-            Shaping::Advanced,
-        );
+        buffer.set_size(None, None);
+        buffer.set_text("你好", &font.attrs(), Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut state.font_system, false);
         let run = buffer.layout_runs().next().expect("应产出整形行");
         let face = state

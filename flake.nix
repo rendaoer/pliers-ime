@@ -60,13 +60,10 @@
 
           nativeBuildInputs = [
             pkgs.pkg-config
-            pkgs.wayland-scanner
-            pkgs.rustPlatform.bindgenHook
             pkgs.installShellFiles
           ];
           buildInputs = [
             pkgs.libxkbcommon
-            pkgs.wayland
             pkgs.sqlite
           ];
 
@@ -77,7 +74,7 @@
             mkdir -p $out/bin
             install -m755 target/${pkgs.stdenv.hostPlatform.rust.cargoShortTarget}/release/pliers $out/bin/pliers
             install -m755 target/${pkgs.stdenv.hostPlatform.rust.cargoShortTarget}/release/pliers-dict $out/bin/pliers-dict
-            LD_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libxkbcommon pkgs.wayland ]} \
+            LD_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.libxkbcommon pkgs.sqlite ]} \
               installShellCompletion --cmd pliers \
                 --bash <($out/bin/pliers completions bash) \
                 --zsh <($out/bin/pliers completions zsh) \
@@ -118,16 +115,12 @@
             pkgs.clang
             pkgs.lld
             pkgs.libxkbcommon
-            pkgs.wayland
             pkgs.sqlite
-            pkgs.wayland-scanner
-            pkgs.rustPlatform.bindgenHook
           ];
 
           RUST_SRC_PATH = pkgs.rustPlatform.rustLibSrc;
           LD_LIBRARY_PATH = lib.makeLibraryPath [
             pkgs.libxkbcommon
-            pkgs.wayland
             pkgs.sqlite
           ];
         };

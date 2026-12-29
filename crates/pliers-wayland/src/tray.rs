@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ksni::blocking::{Handle, TrayMethods};
-use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, SubMenu};
+use ksni::menu::{CheckmarkItem, MenuItem, RadioGroup, RadioItem, StandardItem, Submenu};
 use ksni::{Icon, ToolTip, Tray};
 use pliers_engine::skin::{self, SystemColorScheme};
 
@@ -231,7 +231,7 @@ impl Tray for PliersTray {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         self.toggle_mode();
     }
 
@@ -268,7 +268,7 @@ fn mode_toggle_item(s: &Snapshot) -> MenuItem<PliersTray> {
     StandardItem {
         label: label.into(),
         enabled,
-        activate: Box::new(|tray: &mut PliersTray| {
+        activate: Box::new(|tray: &mut PliersTray, _| {
             tray.toggle_mode();
         }),
         ..Default::default()
@@ -280,10 +280,10 @@ fn mode_toggle_item(s: &Snapshot) -> MenuItem<PliersTray> {
 fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<PliersTray>> {
     let mut items: Vec<MenuItem<PliersTray>> = vec![
         // Noctalia 里任何“叶子项”点下去都会关掉整个菜单；所以这个“关闭”项得
-        // 做成一个带隐藏子项的 SubMenu：点击时宿主走 openSubmenuAtLevel(0, ...)，
+        // 做成一个带隐藏子项的 Submenu：点击时宿主走 openSubmenuAtLevel(0, ...)，
         // 先把已经打开的子菜单收掉，再发现这层没有可显示的子项，就不会再开新的。
         // 它必须放在所有分组**上面**：子菜单是从分组行往下弹的，放在下面会被盖住。
-        SubMenu {
+        Submenu {
             label: "关闭二级菜单".into(),
             submenu: vec![
                 StandardItem {
@@ -296,7 +296,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
             ..Default::default()
         }
         .into(),
-        SubMenu {
+        Submenu {
             label: format!("输入方案：{}", scheme_label(s)),
             submenu: vec![scheme_radio(s)],
             ..Default::default()
@@ -307,7 +307,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
     // 仅双拼时展示键位分组，避免全拼/五笔时灰占一行
     if s.kind == "double-pinyin" {
         items.push(
-            SubMenu {
+            Submenu {
                 label: format!("双拼键位：{}", layout_label(&s.layout)),
                 submenu: vec![layout_radio(s)],
                 ..Default::default()
@@ -317,7 +317,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
     }
 
     items.push(
-        SubMenu {
+        Submenu {
             label: format!("外观主题：{}", theme_summary(s)),
             submenu: vec![theme_radio(s)],
             ..Default::default()
@@ -325,7 +325,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
         .into(),
     );
     items.push(
-        SubMenu {
+        Submenu {
             label: format!("候选布局：{}", popup_layout_label(&s.popup_layout)),
             submenu: vec![popup_layout_radio(s)],
             ..Default::default()
@@ -334,7 +334,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
     );
     if !font_choices.is_empty() {
         items.push(
-            SubMenu {
+            Submenu {
                 label: format!("候选字体：{}", font_summary(s)),
                 submenu: vec![popup_font_radio(s, Arc::clone(font_choices))],
                 ..Default::default()
@@ -343,7 +343,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
         );
     }
     items.push(
-        SubMenu {
+        Submenu {
             label: format!("中英切换键：{}", toggle_label(&s.toggle)),
             submenu: vec![toggle_radio(s)],
             ..Default::default()
@@ -351,7 +351,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
         .into(),
     );
     items.push(
-        SubMenu {
+        Submenu {
             label: format!("候选翻页键：{}", page_keys_label(&s.page_keys)),
             submenu: vec![page_keys_radio(s)],
             ..Default::default()
@@ -359,7 +359,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
         .into(),
     );
     items.push(
-        SubMenu {
+        Submenu {
             label: format!("候选个数：{} 个", s.candidates),
             submenu: vec![candidates_radio(s)],
             ..Default::default()
@@ -374,7 +374,7 @@ fn grouped_items(s: &Snapshot, font_choices: &Arc<Vec<String>>) -> Vec<MenuItem<
 fn scheme_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     RadioGroup {
         selected: kind_index(&s.kind),
-        select: Box::new(|tray: &mut PliersTray, index: usize| {
+        select: Box::new(|tray: &mut PliersTray, index: usize, _| {
             let kind = ["full-pinyin", "double-pinyin", "wubi"][index.min(2)];
             tray.snapshot.kind = kind.into();
             if kind != "double-pinyin" {
@@ -412,7 +412,7 @@ fn scheme_radio(s: &Snapshot) -> MenuItem<PliersTray> {
 fn layout_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     RadioGroup {
         selected: layout_index(&s.layout),
-        select: Box::new(|tray: &mut PliersTray, index: usize| {
+        select: Box::new(|tray: &mut PliersTray, index: usize, _| {
             let layout = ["natural", "flypy", "mspy"][index.min(2)];
             tray.snapshot.layout = layout.into();
             save(tray, format!("scheme.layout {layout}"));
@@ -464,7 +464,7 @@ fn theme_radio(s: &Snapshot) -> MenuItem<PliersTray> {
 
     RadioGroup {
         selected: theme_index(&s.popup_theme, keys),
-        select: Box::new(move |tray: &mut PliersTray, index: usize| {
+        select: Box::new(move |tray: &mut PliersTray, index: usize, _| {
             let chosen = keys[index.min(keys.len() - 1)];
             tray.snapshot.popup_theme = chosen.into();
             tray.snapshot.effective_theme = if chosen == "auto" {
@@ -483,7 +483,7 @@ fn theme_radio(s: &Snapshot) -> MenuItem<PliersTray> {
 fn popup_layout_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     RadioGroup {
         selected: popup_layout_index(&s.popup_layout),
-        select: Box::new(|tray: &mut PliersTray, index: usize| {
+        select: Box::new(|tray: &mut PliersTray, index: usize, _| {
             let layout = ["horizontal", "vertical"][index.min(1)];
             tray.snapshot.popup_layout = layout.into();
             save(tray, format!("popup.layout {layout}"));
@@ -530,7 +530,7 @@ fn popup_font_radio(s: &Snapshot, choices: Arc<Vec<String>>) -> MenuItem<PliersT
     };
     RadioGroup {
         selected,
-        select: Box::new(move |tray: &mut PliersTray, index: usize| {
+        select: Box::new(move |tray: &mut PliersTray, index: usize, _| {
             if index == 0 {
                 tray.snapshot.popup_font.clear();
                 save(tray, "popup.font auto".to_string());
@@ -549,7 +549,7 @@ fn popup_font_radio(s: &Snapshot, choices: Arc<Vec<String>>) -> MenuItem<PliersT
 fn toggle_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     RadioGroup {
         selected: toggle_index(&s.toggle),
-        select: Box::new(|tray: &mut PliersTray, index: usize| {
+        select: Box::new(|tray: &mut PliersTray, index: usize, _| {
             let keys = ["ctrl+space", "shift", "ctrl+space,shift"][index.min(2)];
             tray.snapshot.toggle = keys.into();
             save(tray, format!("engine.toggle_keys {keys}"));
@@ -582,7 +582,7 @@ fn page_keys_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     ];
     RadioGroup {
         selected: page_keys_index(&s.page_keys),
-        select: Box::new(|tray: &mut PliersTray, index: usize| {
+        select: Box::new(|tray: &mut PliersTray, index: usize, _| {
             let keys = PRESETS[index.min(PRESETS.len() - 1)];
             tray.snapshot.page_keys = keys.into();
             save(tray, format!("engine.page_keys {keys}"));
@@ -613,7 +613,7 @@ fn page_keys_radio(s: &Snapshot) -> MenuItem<PliersTray> {
 fn candidates_radio(s: &Snapshot) -> MenuItem<PliersTray> {
     RadioGroup {
         selected: candidates_index(s.candidates),
-        select: Box::new(|tray: &mut PliersTray, index: usize| {
+        select: Box::new(|tray: &mut PliersTray, index: usize, _| {
             let count = [5, 7, 9][index.min(2)];
             tray.snapshot.candidates = count;
             save(tray, format!("dict.max_candidates {count}"));
@@ -643,7 +643,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
             label: "整句候选".into(),
             checked: s.sentence,
             enabled: s.kind != "wubi" && s.kind != "custom",
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.sentence;
                 tray.snapshot.sentence = next;
                 save(tray, format!("scheme.sentence {next}"));
@@ -654,7 +654,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         CheckmarkItem {
             label: "中文标点".into(),
             checked: s.punctuation,
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.punctuation;
                 tray.snapshot.punctuation = next;
                 save(tray, format!("engine.chinese_punctuation {next}"));
@@ -665,7 +665,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         CheckmarkItem {
             label: "英文候选".into(),
             checked: s.english,
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.english;
                 tray.snapshot.english = next;
                 save(tray, format!("english.enabled {next}"));
@@ -676,7 +676,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         CheckmarkItem {
             label: "繁体输出".into(),
             checked: s.traditional,
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.traditional;
                 tray.snapshot.traditional = next;
                 save(tray, format!("engine.traditional {next}"));
@@ -687,7 +687,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         CheckmarkItem {
             label: "中英自动空格".into(),
             checked: s.auto_space,
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.auto_space;
                 tray.snapshot.auto_space = next;
                 save(tray, format!("engine.auto_space {next}"));
@@ -698,7 +698,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         CheckmarkItem {
             label: "联想候选".into(),
             checked: s.predict,
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.predict;
                 tray.snapshot.predict = next;
                 save(tray, format!("engine.predict {next}"));
@@ -709,7 +709,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         CheckmarkItem {
             label: "隐私模式（暂停学习）".into(),
             checked: !s.learn,
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.learn;
                 tray.snapshot.learn = next;
                 save(tray, format!("engine.learn {next}"));
@@ -720,7 +720,7 @@ fn switch_items(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
         CheckmarkItem {
             label: "中英提示".into(),
             checked: s.indicator,
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 let next = !tray.snapshot.indicator;
                 tray.snapshot.indicator = next;
                 save(tray, format!("engine.indicator {next}"));
@@ -736,7 +736,7 @@ fn footer_items() -> Vec<MenuItem<PliersTray>> {
     vec![
         StandardItem {
             label: "重新读配置".into(),
-            activate: Box::new(|tray: &mut PliersTray| {
+            activate: Box::new(|tray: &mut PliersTray, _| {
                 fire(tray.socket.clone(), "reload");
             }),
             ..Default::default()
@@ -1246,7 +1246,7 @@ mod tests {
     fn submenu_radio_groups(menu: &[MenuItem<PliersTray>]) -> Vec<(&str, &RadioGroup<PliersTray>)> {
         menu.iter()
             .filter_map(|item| match item {
-                MenuItem::SubMenu(sub) => sub.submenu.iter().find_map(|child| match child {
+                MenuItem::Submenu(sub) => sub.submenu.iter().find_map(|child| match child {
                     MenuItem::RadioGroup(group) => Some((sub.label.as_str(), group)),
                     _ => None,
                 }),
@@ -1258,10 +1258,10 @@ mod tests {
     #[test]
     fn 分组菜单包含主题布局字体且非双拼隐藏键位() {
         let menu = tray_with("double-pinyin").menu();
-        let submenus: Vec<&ksni::menu::SubMenu<PliersTray>> = menu
+        let submenus: Vec<&ksni::menu::Submenu<PliersTray>> = menu
             .iter()
             .filter_map(|item| match item {
-                MenuItem::SubMenu(submenu) => Some(submenu),
+                MenuItem::Submenu(submenu) => Some(submenu),
                 _ => None,
             })
             .collect();
@@ -1291,10 +1291,10 @@ mod tests {
 
         // 非双拼时隐藏双拼键位分组
         let full_menu = tray_with("full-pinyin").menu();
-        let full_submenus: Vec<&ksni::menu::SubMenu<PliersTray>> = full_menu
+        let full_submenus: Vec<&ksni::menu::Submenu<PliersTray>> = full_menu
             .iter()
             .filter_map(|item| match item {
-                MenuItem::SubMenu(submenu) => Some(submenu),
+                MenuItem::Submenu(submenu) => Some(submenu),
                 _ => None,
             })
             .collect();
@@ -1309,7 +1309,7 @@ mod tests {
         let close = menu
             .iter()
             .find_map(|item| match item {
-                MenuItem::SubMenu(submenu) if submenu.label == "关闭二级菜单" => {
+                MenuItem::Submenu(submenu) if submenu.label == "关闭二级菜单" => {
                     Some(submenu)
                 }
                 _ => None,
@@ -1377,7 +1377,7 @@ mod tests {
         assert_ne!(light_icon[0].data, dark_icon[0].data);
         let menu = tray.menu();
         let has_dark_label = menu.iter().any(|item| match item {
-            MenuItem::SubMenu(sub) => sub.label == "外观主题：跟随系统（深色）",
+            MenuItem::Submenu(sub) => sub.label == "外观主题：跟随系统（深色）",
             _ => false,
         });
         assert!(has_dark_label, "系统切深色后菜单标题应同步显示深色");

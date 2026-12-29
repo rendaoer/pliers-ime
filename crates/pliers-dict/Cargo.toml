@@ -8,5 +8,5 @@ repository.workspace = true
 
 [dependencies]
 clap = { version = "4", features = ["derive", "wrap_help"] }
-rusqlite = "0.37"
+rusqlite = "0.44"
 pliers-engine.workspace = true

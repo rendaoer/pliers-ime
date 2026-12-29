@@ -317,8 +317,8 @@ fn draw_text_at(
         attrs = attrs.family(Family::Name(fam));
     }
     let mut buffer = Buffer::new(font_system, Metrics::new(size, size * 1.25));
-    buffer.set_size(font_system, None, None);
-    buffer.set_text(font_system, text, &attrs, Shaping::Advanced);
+    buffer.set_size(None, None);
+    buffer.set_text(text, &attrs, Shaping::Advanced, None);
     buffer.shape_until_scroll(font_system, false);
 
     let Some(run) = buffer.layout_runs().next() else {
@@ -332,7 +332,9 @@ fn draw_text_at(
 
     for glyph in run.glyphs {
         let physical = glyph.physical((x, baseline), 1.0);
-        let Some(font) = font_system.get_font(physical.cache_key.font_id) else {
+        let Some(font) =
+            font_system.get_font(physical.cache_key.font_id, physical.cache_key.font_weight)
+        else {
             continue;
         };
         let swash_font = font.as_swash();

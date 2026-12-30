@@ -362,13 +362,18 @@ impl State {
             ),
             Err(_) => format!("{}（还没有，用着会自动建）", user_path.display()),
         };
-        let (kind, layout, name, sentence, fuzzy) = match &config.scheme {
-            pliers_engine::SchemeConfig::FullPinyin { sentence, fuzzy } => (
+        let (kind, layout, name, sentence, fuzzy, typo_correct) = match &config.scheme {
+            pliers_engine::SchemeConfig::FullPinyin {
+                sentence,
+                fuzzy,
+                typo_correct,
+            } => (
                 "full-pinyin",
                 String::new(),
                 String::new(),
                 *sentence,
                 fuzzy.join(","),
+                *typo_correct,
             ),
             pliers_engine::SchemeConfig::DoublePinyin {
                 layout, sentence, ..
@@ -378,13 +383,24 @@ impl State {
                 String::new(),
                 *sentence,
                 String::new(),
+                false,
             ),
-            pliers_engine::SchemeConfig::Wubi { name, .. } => {
-                ("wubi", String::new(), name.clone(), false, String::new())
-            }
-            pliers_engine::SchemeConfig::Custom { name } => {
-                ("custom", String::new(), name.clone(), false, String::new())
-            }
+            pliers_engine::SchemeConfig::Wubi { name, .. } => (
+                "wubi",
+                String::new(),
+                name.clone(),
+                false,
+                String::new(),
+                false,
+            ),
+            pliers_engine::SchemeConfig::Custom { name } => (
+                "custom",
+                String::new(),
+                name.clone(),
+                false,
+                String::new(),
+                false,
+            ),
         };
         [
             format!("kind={kind}"),
@@ -393,6 +409,7 @@ impl State {
             format!("scheme_label={scheme_label}"),
             format!("sentence={sentence}"),
             format!("fuzzy={fuzzy}"),
+            format!("typo_correct={typo_correct}"),
             format!("dict={dict}"),
             format!("dict_path={}", dict_path.display()),
             // 词条数（实例自己报，命令行就不用再去开一次词库、还被锁住）

@@ -31,9 +31,17 @@ impl Config {
     pub fn build_scheme(&self, dict: &Dict) -> Result<Box<dyn Scheme>> {
         let syllables = dict.syllables();
         Ok(match &self.scheme {
-            SchemeConfig::FullPinyin { sentence, fuzzy } => {
+            SchemeConfig::FullPinyin {
+                sentence,
+                fuzzy,
+                typo_correct,
+            } => {
                 let rules = FuzzyRules::parse(fuzzy)?;
-                Box::new(FullPinyin::new(syllables, *sentence).with_fuzzy(rules))
+                Box::new(
+                    FullPinyin::new(syllables, *sentence)
+                        .with_fuzzy(rules)
+                        .with_typo_correct(*typo_correct),
+                )
             }
             SchemeConfig::DoublePinyin {
                 layout,

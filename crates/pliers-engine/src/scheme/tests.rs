@@ -380,3 +380,56 @@ fn 自定义内存码表支持自定义字符集与前缀开关() {
         .collect();
     assert_eq!(out, vec!["α"]);
 }
+
+#[test]
+fn 全拼拼写纠错支持常见误拼与相邻换位() {
+    let dict = sample_dict();
+    let pinyin = FullPinyin::new(&syllables(), true);
+
+    // 相邻字母颠倒：nihoa → nihao → 你好
+    let out: Vec<String> = pinyin
+        .candidates(&dict, "nihoa", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert_eq!(out.first().map(String::as_str), Some("你好"), "{out:?}");
+
+    // 整句中的相邻颠倒：nihoama → nihaoma → 你好吗
+    let sent: Vec<String> = pinyin
+        .candidates(&dict, "nihoama", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(sent.contains(&"你好吗".to_string()), "{sent:?}");
+
+    // gn/mg 尾音误拼：shijain → shijian → 时间，buneign/zhogn
+    let time: Vec<String> = pinyin
+        .candidates(&dict, "shijain", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(time.contains(&"时间".to_string()), "{time:?}");
+
+    let neng_gn: Vec<String> = pinyin
+        .candidates(&dict, "bunegn", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(neng_gn.contains(&"不能".to_string()), "{neng_gn:?}");
+
+    let neng_mg: Vec<String> = pinyin
+        .candidates(&dict, "bunemg", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(neng_mg.contains(&"不能".to_string()), "{neng_mg:?}");
+
+    // 关闭 typo_correct 后不再纠错
+    let strict = FullPinyin::new(&syllables(), true).with_typo_correct(false);
+    let strict_out: Vec<String> = strict
+        .candidates(&dict, "nihoa", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(!strict_out.contains(&"你好".to_string()), "{strict_out:?}");
+}

@@ -308,10 +308,19 @@ pub fn print_reply(command: &str, payload: &str) {
 
 /// 从配置文件内容算出"现状"字段：没有实例在跑、或者改的就是文件时用它
 pub fn fields_from_config(config: &Config) -> Fields {
-    let (kind, layout, name, sentence, fuzzy) = match &config.scheme {
-        pliers_engine::SchemeConfig::FullPinyin { sentence, fuzzy } => {
-            ("full-pinyin", "", "", *sentence, fuzzy.join(","))
-        }
+    let (kind, layout, name, sentence, fuzzy, typo_correct) = match &config.scheme {
+        pliers_engine::SchemeConfig::FullPinyin {
+            sentence,
+            fuzzy,
+            typo_correct,
+        } => (
+            "full-pinyin",
+            "",
+            "",
+            *sentence,
+            fuzzy.join(","),
+            *typo_correct,
+        ),
         pliers_engine::SchemeConfig::DoublePinyin {
             layout, sentence, ..
         } => (
@@ -320,12 +329,13 @@ pub fn fields_from_config(config: &Config) -> Fields {
             "",
             *sentence,
             String::new(),
+            false,
         ),
         pliers_engine::SchemeConfig::Wubi { name, .. } => {
-            ("wubi", "", name.as_str(), false, String::new())
+            ("wubi", "", name.as_str(), false, String::new(), false)
         }
         pliers_engine::SchemeConfig::Custom { name } => {
-            ("custom", "", name.as_str(), false, String::new())
+            ("custom", "", name.as_str(), false, String::new(), false)
         }
     };
     let resolved_skin = config.resolve_skin().unwrap_or_default();
@@ -351,6 +361,7 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("name={name}"),
         format!("sentence={sentence}"),
         format!("fuzzy={fuzzy}"),
+        format!("typo_correct={typo_correct}"),
         format!("dict={dict_str}"),
         format!("dict_path={}", config.dict_path().display()),
         format!("wubi_path={}", config.wubi_path().display()),

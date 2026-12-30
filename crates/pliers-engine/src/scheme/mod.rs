@@ -321,6 +321,7 @@ mod double_pinyin;
 mod full_pinyin;
 mod fuzzy;
 mod layout;
+mod typo;
 
 pub use code_table::{CodeTable, TableOptions};
 pub use double_pinyin::DoublePinyin;

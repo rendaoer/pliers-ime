@@ -57,6 +57,10 @@ impl Config {
                             SchemeConfig::FullPinyin { fuzzy, .. } => fuzzy.clone(),
                             _ => Vec::new(),
                         },
+                        typo_correct: match &self.scheme {
+                            SchemeConfig::FullPinyin { typo_correct, .. } => *typo_correct,
+                            _ => true,
+                        },
                     },
                     "double-pinyin" => SchemeConfig::DoublePinyin {
                         layout,
@@ -129,6 +133,17 @@ impl Config {
                 match &mut self.scheme {
                     SchemeConfig::FullPinyin { fuzzy, .. } => *fuzzy = list,
                     _ => return Err("scheme.fuzzy 只在全拼（kind = \"full-pinyin\"）里生效".into()),
+                }
+            }
+            "scheme.typo_correct" => {
+                let flag = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+                match &mut self.scheme {
+                    SchemeConfig::FullPinyin { typo_correct, .. } => *typo_correct = flag,
+                    _ => {
+                        return Err(
+                            "scheme.typo_correct 只在全拼（kind = \"full-pinyin\"）里生效".into(),
+                        );
+                    }
                 }
             }
             "scheme.name" => match &mut self.scheme {
@@ -420,6 +435,7 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
             Err(_) => toml_edit::value(value),
         },
         "scheme.sentence"
+        | "scheme.typo_correct"
         | "engine.indicator"
         | "engine.chinese_punctuation"
         | "engine.predict"

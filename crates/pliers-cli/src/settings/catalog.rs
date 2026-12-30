@@ -302,4 +302,12 @@ pub const SETTINGS: &[SettingSpec] = &[
         kind: ValueKind::Text,
         desc: "启用的英文分类词包（逗号分隔，如 en-os,en-dev,en-ai,en-acronyms；留空自动加载全部）",
     },
+    SettingSpec {
+        key: "scheme.typo_correct",
+        label: "拼写纠错",
+        group: "方案",
+        status_field: "typo_correct",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "全拼常见误拼自动纠错（如 gn→ng、mg→ng、nihoa→nihao、woemn→women）",
+    },
 ];

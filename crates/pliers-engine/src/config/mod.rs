@@ -278,6 +278,9 @@ pub enum SchemeConfig {
         /// 可选模糊音规则（如 `["zh=z", "ch=c", "sh=s", "in=ing"]`）
         #[serde(default)]
         fuzzy: Vec<String>,
+        /// 是否启用常见全拼拼写纠错（如 `gn→ng`、`mg→ng`、相邻字母误颠倒 `nihoa→nihao`，默认开启）
+        #[serde(default = "default_true")]
+        typo_correct: bool,
     },
     /// 双拼：两键一个音节
     DoublePinyin {
@@ -333,6 +336,7 @@ impl Default for SchemeConfig {
         Self::FullPinyin {
             sentence: true,
             fuzzy: Vec::new(),
+            typo_correct: true,
         }
     }
 }

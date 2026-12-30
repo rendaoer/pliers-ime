@@ -215,6 +215,10 @@ impl SettingSpec {
                 SchemeConfig::FullPinyin { fuzzy, .. } => fuzzy.join(","),
                 _ => String::new(),
             },
+            "scheme.typo_correct" => match &config.scheme {
+                SchemeConfig::FullPinyin { typo_correct, .. } => typo_correct.to_string(),
+                _ => "false".into(),
+            },
             "scheme.name" => match &config.scheme {
                 SchemeConfig::Wubi { name, .. } | SchemeConfig::Custom { name } => name.clone(),
                 _ => String::new(),

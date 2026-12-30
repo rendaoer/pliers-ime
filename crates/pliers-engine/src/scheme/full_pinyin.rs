@@ -1,12 +1,12 @@
 //! 全拼方案：`nihao` → 切词 → 查 `ni hao`（支持模糊音扩展与整句候选）。
 
-use super::{FuzzyRules, Scheme, merge, prefix_candidates, push_sentences_with_tail, whole};
+use super::{FuzzyRules, Scheme, merge, prefix_candidates, push_sentences_with_tail, typo, whole};
 use crate::Candidate;
 use crate::dict::Dict;
 use crate::pinyin::Segmenter;
 use crate::sentence;
 
-/// 全拼：`nihao` → 切词 → 查 `ni hao`（可选模糊音扩展）
+/// 全拼：`nihao` → 切词 → 查 `ni hao`（可选模糊音扩展与拼写纠错）
 pub struct FullPinyin {
     segmenter: Segmenter,
     valid_syllables: std::collections::HashSet<String>,
@@ -14,6 +14,8 @@ pub struct FullPinyin {
     label: Option<String>,
     /// 要不要给"整句"候选（`nihaoma` → 你好吗）
     sentence: bool,
+    /// 要不要启用常见拼音误拼自动纠错（如 `gn→ng`、`nihoa→nihao`）
+    typo_correct: bool,
 }
 
 impl FullPinyin {
@@ -24,11 +26,17 @@ impl FullPinyin {
             fuzzy: FuzzyRules::default(),
             label: None,
             sentence,
+            typo_correct: true,
         }
     }
 
     pub fn with_fuzzy(mut self, fuzzy: FuzzyRules) -> Self {
         self.fuzzy = fuzzy;
+        self
+    }
+
+    pub fn with_typo_correct(mut self, typo_correct: bool) -> Self {
+        self.typo_correct = typo_correct;
         self
     }
 
@@ -137,13 +145,60 @@ impl Scheme for FullPinyin {
             }
         }
 
-        // 4. 全拼首字母简拼（nh → 你好、wsm → 为什么、zmy → 怎么样、jjfa → 解决方案）：
-        //    只在「整串全拼（精确词 / 整句 / 补全词）都查不到」或「只切出单字母感叹音节组合（如 nm → n m）」
-        //    时按需触发，确保正常全拼打字（zh / woz / gaiz）零简拼扫描开销，也不干扰任何正常全拼词
+        // 4. 拼写纠错：仅当原始输入无法完整切分出正常音节（且未命中精确整词/整句）时触发，
+        //    支持常见误拼（gn→ng / mg→ng / iou→iu / uei→ui / uen→un）与单次相邻字母颠倒（nihoa→nihao）。
+        //    正常拼对的候选永远排在前面，纠错结果作为无命中兜底直接顶上。
         let only_interjection_split = !complete.is_empty()
             && complete
                 .iter()
                 .all(|seq| seq.len() >= 2 && seq.iter().all(|s| s.len() == 1));
+        if self.typo_correct && (complete.is_empty() || only_interjection_split) && out.is_empty() {
+            let mut corrected = typo::correct_segmentations(input, &self.segmenter, 4);
+            if !self.fuzzy.is_empty() && !corrected.is_empty() {
+                let mut expanded = Vec::new();
+                for seq in &corrected {
+                    for variant in self.fuzzy.expand_sequence(seq, &self.valid_syllables, 4) {
+                        if !expanded.contains(&variant) {
+                            expanded.push(variant);
+                            if expanded.len() >= 8 {
+                                break;
+                            }
+                        }
+                    }
+                }
+                corrected = expanded;
+            }
+            if !corrected.is_empty() {
+                let corr_codes: Vec<String> = corrected.iter().map(|s| s.join(" ")).collect();
+                let corr_words = merge(dict, self.name(), &corr_codes, limit);
+                let mut corr_built: Vec<sentence::SentenceCandidate> = Vec::new();
+                if self.sentence {
+                    for item in sentence::detailed_candidates_multi(
+                        dict,
+                        self.name(),
+                        &corrected,
+                        prev_word,
+                        limit,
+                    ) {
+                        if !corr_built.iter().any(|old| old.text == item.text) {
+                            corr_built.push(item);
+                            if corr_built.len() >= limit {
+                                break;
+                            }
+                        }
+                    }
+                }
+                for cand in whole(dict, input, corr_words, corr_built) {
+                    if !out.iter().any(|c| c.text == cand.text) {
+                        out.push(cand);
+                    }
+                }
+            }
+        }
+
+        // 5. 全拼首字母简拼（nh → 你好、wsm → 为什么、zmy → 怎么样、jjfa → 解决方案）：
+        //    只在「整串全拼（精确词 / 整句 / 补全词 / 纠错词）都查不到」或「只切出单字母感叹音节组合（如 nm → n m）」
+        //    时按需触发，确保正常全拼打字（zh / woz / gaiz）零简拼扫描开销，也不干扰任何正常全拼词
         if (out.is_empty() || only_interjection_split)
             && (2..=6).contains(&input.len())
             && input.bytes().all(|b| b.is_ascii_lowercase())

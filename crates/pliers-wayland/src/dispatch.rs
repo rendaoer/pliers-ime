@@ -7,6 +7,10 @@ use wayland_client::protocol::{
     wl_surface,
 };
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1 as frac_manager, wp_fractional_scale_v1 as frac_scale,
+};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_keyboard_grab_v2 as grab, zwp_input_method_manager_v2 as im_manager,
     zwp_input_method_v2 as im,
@@ -19,7 +23,7 @@ use xkbcommon::xkb;
 use crate::KEYMAP_FORMAT_XKB_V1;
 use crate::keyboard::Keyboard;
 use crate::state::State;
-use pliers_engine::{Key, Preedit};
+use pliers_engine::{Key, Mode, Preedit};
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
@@ -47,8 +51,12 @@ impl Dispatch<wl_registry::WlRegistry, ()> for State {
             "zwp_virtual_keyboard_manager_v1" => {
                 state.vk_manager = Some(registry.bind(name, 1, qh, ()))
             }
-            "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(5), qh, ())),
+            "wl_compositor" => state.compositor = Some(registry.bind(name, version.min(6), qh, ())),
             "wl_shm" => state.shm = Some(registry.bind(name, 1, qh, ())),
+            "wp_viewporter" => state.viewporter = Some(registry.bind(name, 1, qh, ())),
+            "wp_fractional_scale_manager_v1" => {
+                state.fractional_scale_manager = Some(registry.bind(name, 1, qh, ()))
+            }
             "wl_output" => {
                 // 缩放要 v2 才有（v4 还多了显示器名字，顺手 bind 上）
                 state
@@ -115,6 +123,13 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
                 }
                 state.engine().set_sensitive(false);
                 state.engine().reset();
+                // 若此前因 URL / Email / Terminal 等输入框自动临时切英文，离开焦点时恢复原模式
+                if let Some(saved) = state.auto_english_saved_mode.take()
+                    && state.engine().mode() != saved
+                {
+                    state.engine().set_mode(saved);
+                    state.notify_tray();
+                }
                 state.sync_popup(&Preedit::default());
             }
 
@@ -136,6 +151,28 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
                 if password && !state.engine().text().is_empty() {
                     state.engine().reset();
                     state.sync_popup(&Preedit::default());
+                }
+                // URL / Email / Number / Terminal 等标准输入框：按配置自动临时切英文，切回普通框自动恢复
+                if state.is_english_purpose_field() {
+                    if state.auto_english_saved_mode.is_none()
+                        && state.engine().mode() == Mode::Chinese
+                    {
+                        state.auto_english_saved_mode = Some(Mode::Chinese);
+                        state.engine().set_mode(Mode::English);
+                        state.sync_popup(&Preedit::default());
+                        state.notify_tray();
+                        if state.debug {
+                            eprintln!(
+                                "pliers: 检测到英文优先输入框（purpose={}），临时切换为英文模式",
+                                state.active_content_purpose
+                            );
+                        }
+                    }
+                } else if let Some(saved) = state.auto_english_saved_mode.take()
+                    && state.engine().mode() != saved
+                {
+                    state.engine().set_mode(saved);
+                    state.notify_tray();
                 }
                 if state.debug && sensitive {
                     eprintln!(
@@ -312,6 +349,50 @@ impl Dispatch<wl_buffer::WlBuffer, ()> for State {
     }
 }
 
+impl Dispatch<wl_surface::WlSurface, ()> for State {
+    fn event(
+        state: &mut Self,
+        surface: &wl_surface::WlSurface,
+        event: wl_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_surface::Event::PreferredBufferScale { factor } = event
+            && let Some(popup) = &mut state.popup
+            && popup.surface_id() == surface.id()
+        {
+            popup.set_preferred_scale(factor);
+            if state.debug {
+                eprintln!("pliers: 候选框表面首选整数缩放 {factor}x");
+            }
+        }
+    }
+}
+
+impl Dispatch<frac_scale::WpFractionalScaleV1, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &frac_scale::WpFractionalScaleV1,
+        event: frac_scale::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let frac_scale::Event::PreferredScale { scale } = event
+            && let Some(popup) = &mut state.popup
+        {
+            popup.set_fractional_scale(scale);
+            if state.debug {
+                eprintln!(
+                    "pliers: 候选框分数缩放 {:.3}x ({scale}/120)",
+                    scale as f32 / 120.0
+                );
+            }
+        }
+    }
+}
+
 // 下面这些对象只有请求、没有我们在意的事件，实现一个空的 Dispatch 就能 bind / 创建
 macro_rules! ignore {
     ($($iface:ty),* $(,)?) => {$(
@@ -327,7 +408,9 @@ ignore!(
     vk_manager::ZwpVirtualKeyboardManagerV1,
     vk::ZwpVirtualKeyboardV1,
     wl_compositor::WlCompositor,
-    wl_surface::WlSurface,
     wl_shm::WlShm,
     wl_shm_pool::WlShmPool,
+    wp_viewporter::WpViewporter,
+    wp_viewport::WpViewport,
+    frac_manager::WpFractionalScaleManagerV1,
 );

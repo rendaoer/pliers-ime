@@ -1334,6 +1334,7 @@ dependencies = [
  "pliers-engine",
  "pliers-popup",
  "wayland-client",
+ "wayland-protocols",
  "wayland-protocols-misc",
  "xkbcommon",
  "zbus",

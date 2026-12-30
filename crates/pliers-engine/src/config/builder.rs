@@ -47,7 +47,17 @@ impl Config {
                 layout,
                 keys,
                 sentence,
-            } => build_double_pinyin(layout, keys, *sentence, None, syllables)?,
+                fuzzy,
+                typo_correct,
+            } => build_double_pinyin(
+                layout,
+                keys,
+                *sentence,
+                fuzzy,
+                *typo_correct,
+                None,
+                syllables,
+            )?,
             SchemeConfig::Wubi {
                 name,
                 alphabet,
@@ -101,6 +111,8 @@ impl Config {
             traditional: self.engine.traditional,
             capital_english: self.engine.capital_english,
             toggle_keys: ToggleKeys::parse(&self.engine.toggle_keys)?,
+            shift_tap_ms: self.engine.shift_tap_ms,
+            auto_english_purpose: self.engine.auto_english_purpose,
             page_keys: PageKeys::parse(&self.engine.page_keys)?,
             left_right: self.engine.left_right,
             start_mode: self.engine.start_mode,
@@ -231,6 +243,8 @@ fn build_double_pinyin(
     layout: &str,
     keys: &BTreeMap<String, String>,
     sentence: bool,
+    fuzzy: &[String],
+    typo_correct: bool,
     label: Option<String>,
     syllables: &[String],
 ) -> Result<Box<dyn Scheme>> {
@@ -257,7 +271,10 @@ fn build_double_pinyin(
         )
         .into());
     }
-    let mut dp = DoublePinyin::new(layout, syllables, sentence);
+    let rules = FuzzyRules::parse(fuzzy)?;
+    let mut dp = DoublePinyin::new(layout, syllables, sentence)
+        .with_fuzzy(rules)
+        .with_typo_correct(typo_correct);
     if let Some(label) = label {
         dp = dp.with_label(label);
     }
@@ -310,13 +327,22 @@ fn build_custom_scheme(
         }
         "double-pinyin" => {
             let layout = file.layout.as_deref().unwrap_or("natural");
-            build_double_pinyin(layout, &file.keys, file.sentence, Some(label), syllables)
+            build_double_pinyin(
+                layout,
+                &file.keys,
+                file.sentence,
+                &file.fuzzy,
+                file.typo_correct,
+                Some(label),
+                syllables,
+            )
         }
         "full-pinyin" => {
             let rules = FuzzyRules::parse(&file.fuzzy)?;
             Ok(Box::new(
                 FullPinyin::new(syllables, file.sentence)
                     .with_fuzzy(rules)
+                    .with_typo_correct(file.typo_correct)
                     .with_label(label),
             ))
         }

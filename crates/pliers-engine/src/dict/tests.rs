@@ -459,6 +459,66 @@ fn 用户库权限自动收紧为0600且支持淘汰与清理() {
 }
 
 #[test]
+fn 用户数据支持导出与合并或覆盖导入() {
+    let dir = temp_dir("export-import");
+    let dict_path = dir.join("pinyin.db");
+    let src_user = dir.join("src-user.db");
+    let dst_user = dir.join("dst-user.db");
+    make_dict(&dict_path, false);
+
+    {
+        let dict = Dict::open(&dict_path, &src_user).unwrap();
+        dict.note_used("Rust").unwrap();
+        dict.note_used("Rust").unwrap();
+        dict.note_used_for("ni hao", "你好").unwrap();
+        dict.note_phrase("nihaoma", "你好吗").unwrap();
+        dict.note_bigram("你", "好").unwrap();
+        dict.hide("nihaoma", "你号码").unwrap();
+    }
+    let backup = export_user_data_at(&src_user).unwrap();
+    assert_eq!(backup.version, 1);
+    assert_eq!(backup.words.len(), 1);
+    assert_eq!(backup.words[0].count, 2);
+    assert_eq!(backup.code_words.len(), 1);
+    assert_eq!(backup.phrases.len(), 1);
+    assert_eq!(backup.bigrams.len(), 1);
+    assert_eq!(backup.hidden.len(), 1);
+
+    // 先往目标库写一条同名词频，验证合并累加
+    {
+        let dict = Dict::open(&dict_path, &dst_user).unwrap();
+        dict.note_used("Rust").unwrap();
+    }
+    let report = import_user_data_at(&dst_user, &backup, false).unwrap();
+    assert_eq!(report.total(), 5);
+    let merged = export_user_data_at(&dst_user).unwrap();
+    assert_eq!(
+        merged
+            .words
+            .iter()
+            .find(|w| w.text == "Rust")
+            .unwrap()
+            .count,
+        3,
+        "合并导入应累加词频"
+    );
+
+    // 覆盖导入应重置为备份里的原始次数（2）
+    import_user_data_at(&dst_user, &backup, true).unwrap();
+    let replaced = export_user_data_at(&dst_user).unwrap();
+    assert_eq!(
+        replaced
+            .words
+            .iter()
+            .find(|w| w.text == "Rust")
+            .unwrap()
+            .count,
+        2,
+        "覆盖导入应以备份数据为准"
+    );
+}
+
+#[test]
 fn 多个分类中文词包可独立挂载并合并查词与调频() {
     let dir = temp_dir("multipack");
     let packs_dir = dir.join("packs");

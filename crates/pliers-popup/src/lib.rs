@@ -60,8 +60,14 @@ const MAX_CHARS: usize = 24;
 
 /// 一帧画好的候选框，`pixels` 就是 `wl_shm` 里要的那块字节
 pub struct Image {
+    /// 物理像素宽度（`wl_shm` buffer 宽）
     pub width: i32,
+    /// 物理像素高度（`wl_shm` buffer 高）
     pub height: i32,
+    /// 逻辑像素宽度（供 `wp_viewporter.set_destination` 与 `wl_surface.damage` 使用）
+    pub logical_width: i32,
+    /// 逻辑像素高度
+    pub logical_height: i32,
     pub pixels: Vec<u8>,
 }
 
@@ -160,10 +166,15 @@ impl Painter {
         self.font.as_ref().is_some_and(|font| font.covers('你'))
     }
 
-    /// 画一帧。`scale` 是屏幕缩放：2 表示每个逻辑像素画成 2×2 个物理像素
+    /// 画一帧（整数倍缩放兼容入口）。`scale` 是屏幕缩放：2 表示每个逻辑像素画成 2×2 个物理像素
     /// （合成器那边配 `wl_surface.set_buffer_scale`，不然会被当成两倍大）
     pub fn render(&self, preedit: &Preedit, scale: i32) -> Image {
-        let scale = scale.clamp(1, 4) as f32;
+        self.render_scaled(preedit, scale.clamp(1, 4) as f32)
+    }
+
+    /// 画一帧（支持 1.25 / 1.5 / 1.75 等任意浮点分数缩放，配合 Wayland `wp_fractional_scale_v1` + `wp_viewporter`）
+    pub fn render_scaled(&self, preedit: &Preedit, scale: f32) -> Image {
+        let scale = scale.clamp(1.0, 4.0);
         let items: Vec<Item> = preedit
             .candidates
             .iter()
@@ -179,8 +190,26 @@ impl Painter {
             })
             .collect();
         let page = (preedit.pages > 1).then_some((preedit.page, preedit.pages));
-        let preedit_info = (self.skin.show_preedit && !preedit.text.is_empty())
-            .then_some((preedit.text.as_str(), preedit.cursor_byte));
+        let preedit_info = (self.skin.show_preedit && !preedit.text.is_empty()).then(|| {
+            let text = preedit
+                .display_text
+                .as_deref()
+                .unwrap_or(preedit.text.as_str());
+            let cursor_byte = preedit
+                .display_cursor_byte
+                .unwrap_or(preedit.cursor_byte)
+                .min(text.len());
+            let hint = self
+                .skin
+                .preedit_pinyin
+                .then_some(preedit.pinyin_hint.as_deref())
+                .flatten();
+            layout::PreeditHeader {
+                text,
+                cursor_byte,
+                hint,
+            }
+        });
         match self.skin.layout {
             PopupLayout::Horizontal => self.draw_horizontal(items, page, preedit_info, scale),
             PopupLayout::Vertical => self.draw_vertical(items, page, preedit_info, scale),
@@ -189,7 +218,12 @@ impl Painter {
 
     /// 中英文模式提示（就一个「中」/「英」）：不带序号，始终以紧凑单行胶囊渲染
     pub fn render_notice(&self, label: &str, scale: i32) -> Image {
-        let scale = scale.clamp(1, 4) as f32;
+        self.render_notice_scaled(label, scale.clamp(1, 4) as f32)
+    }
+
+    /// 中英文模式提示（支持浮点分数缩放）
+    pub fn render_notice_scaled(&self, label: &str, scale: f32) -> Image {
+        let scale = scale.clamp(1.0, 4.0);
         self.draw_horizontal(vec![self.item("", label, true, scale)], None, None, scale)
     }
 
@@ -241,6 +275,8 @@ impl Painter {
         Image {
             width: size,
             height: size,
+            logical_width: size,
+            logical_height: size,
             pixels: canvas.into_bgra(),
         }
     }

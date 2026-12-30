@@ -116,6 +116,12 @@ pub struct PopupConfig {
     /// 主题名或自定义皮肤名/路径（默认 `auto`：默认浅色 `light`，系统切深色自动切 `dark`）
     #[serde(default = "default_popup_theme")]
     pub theme: String,
+    /// `theme = "auto"` 时系统处于浅色偏好时使用的主题/皮肤名（留空默认 `light`）
+    #[serde(default)]
+    pub theme_light: Option<String>,
+    /// `theme = "auto"` 时系统处于深色偏好时使用的主题/皮肤名（留空默认 `dark`）
+    #[serde(default)]
+    pub theme_dark: Option<String>,
     /// 可选：排列方向覆盖（`horizontal` 横排 | `vertical` 竖排）
     #[serde(default)]
     pub layout: Option<PopupLayout>,
@@ -149,6 +155,12 @@ pub struct PopupConfig {
     /// 可选：是否在候选框顶部显示编码栏（竖排推荐开启）
     #[serde(default)]
     pub show_preedit: Option<bool>,
+    /// 可选：开启编码栏时，双拼模式是否在编码旁显示解码后的全拼提示（默认关闭）
+    #[serde(default)]
+    pub preedit_pinyin: Option<bool>,
+    /// 可选：是否绘制候选框柔和底部阴影（默认关闭）
+    #[serde(default)]
+    pub shadow: Option<bool>,
     /// 可选：内联配色覆盖（叠加在 `theme` 之上）
     #[serde(default)]
     pub colors: ColorOverrides,
@@ -158,6 +170,8 @@ impl Default for PopupConfig {
     fn default() -> Self {
         Self {
             theme: default_popup_theme(),
+            theme_light: None,
+            theme_dark: None,
             layout: None,
             font: None,
             font_size: None,
@@ -169,6 +183,8 @@ impl Default for PopupConfig {
             item_padding: None,
             gap: None,
             show_preedit: None,
+            preedit_pinyin: None,
+            shadow: None,
             colors: ColorOverrides::default(),
         }
     }
@@ -181,9 +197,15 @@ fn default_popup_theme() -> String {
 /// 引擎行为：中英文怎么切之类
 #[derive(Debug, Clone, Deserialize)]
 pub struct EngineConfig {
-    /// 中英文切换键，可以写多个：`"ctrl+space"`、`"shift"`。空数组 = 不要切换键
+    /// 中英文切换键，可以写多个：`"ctrl+space"`、`"shift"`、`"lshift"`、`"rshift"`。空数组 = 不要切换键
     #[serde(default = "default_toggle_keys")]
     pub toggle_keys: Vec<String>,
+    /// 轻按 Shift 切中英文的最大按住时长（毫秒，默认 300；0 表示不限时），防止按住犹豫后误切
+    #[serde(default = "default_shift_tap_ms")]
+    pub shift_tap_ms: u64,
+    /// 在 URL 栏 / 邮箱框 / 数字框 / 终端等声明了标准 `content_purpose` 的输入框自动临时切英文
+    #[serde(default = "default_true")]
+    pub auto_english_purpose: bool,
     /// 候选框整页翻页键，默认 `["arrows", "page"]`（↑/↓、PageUp/PageDown 翻页；Tab 默认逐个选词，释放 `-` `=` 与 `[` `]`）；
     /// 可选：`"arrows"`（↑/↓，关闭后改为上下逐个选词）、`"page"`（PageUp/PageDown）、
     /// `"tab"`（Tab/Shift+Tab 整页翻页，默认关闭即逐个选词）、`"minus_equal"`（-/=）、
@@ -236,6 +258,8 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             toggle_keys: default_toggle_keys(),
+            shift_tap_ms: default_shift_tap_ms(),
+            auto_english_purpose: true,
             page_keys: default_page_keys(),
             left_right: LeftRightMode::default(),
             start_mode: Mode::default(),
@@ -256,6 +280,10 @@ impl Default for EngineConfig {
 
 fn default_toggle_keys() -> Vec<String> {
     vec!["ctrl+space".to_string()]
+}
+
+fn default_shift_tap_ms() -> u64 {
+    300
 }
 
 fn default_page_keys() -> Vec<String> {
@@ -296,6 +324,12 @@ pub enum SchemeConfig {
         /// 同全拼：要不要整句候选
         #[serde(default = "default_sentence")]
         sentence: bool,
+        /// 可选模糊音规则（双向互通，如 `["zh=z", "ch=c", "sh=s", "in=ing"]`）
+        #[serde(default)]
+        fuzzy: Vec<String>,
+        /// 是否启用双拼相邻键误颠倒纠错（如小鹤 `nich` → `nihc` → 你好，默认开启）
+        #[serde(default = "default_true")]
+        typo_correct: bool,
     },
     /// 五笔（以及郑码、仓颉这类"键本身就是码"的码表方案）
     ///

@@ -1,7 +1,8 @@
-//! 双拼方案解码与候选词生成。
+//! 双拼方案解码与候选词生成（支持模糊音、漏键容错、相邻键颠倒纠错与音节分隔展示）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+use super::fuzzy::FuzzyRules;
 use super::layout::{LENIENT_ALTERNATIVES, Layout, UNENCODABLE, ZERO_INITIAL_FULL};
 use super::{Scheme, merge, prefix_candidates, push_sentences, push_sentences_with_tail, whole};
 use crate::Candidate;
@@ -22,10 +23,16 @@ pub struct DoublePinyin {
     by_code: HashMap<String, String>,
     /// 首键 → 以它开头的所有音节（最后一组还没打完的时候补全用）
     by_first: HashMap<char, Vec<String>>,
+    /// 词库内全部合法音节（模糊音展开时过滤非法音节用）
+    valid_syllables: HashSet<String>,
+    /// 可选模糊音规则（双向互通，如 `zh=z`、`in=ing`）
+    fuzzy: FuzzyRules,
     /// 这套键位用到分号吗（微软双拼的 ing 在分号上）
     semicolon: bool,
     /// 要不要给"整句"候选（`nihcma` → 你好吗）
     sentence: bool,
+    /// 是否启用双拼相邻键误颠倒纠错（如小鹤 `nich` → `nihc` → 你好）
+    typo_correct: bool,
     /// 可选自定义展示名
     label: Option<String>,
 }
@@ -34,6 +41,7 @@ impl DoublePinyin {
     pub fn new(layout: Layout, syllables: &[String], sentence: bool) -> Self {
         let mut by_code = HashMap::with_capacity(syllables.len() * 2);
         let mut by_first: HashMap<char, Vec<String>> = HashMap::new();
+        let valid_syllables: HashSet<String> = syllables.iter().cloned().collect();
         let mut semicolon = false;
         for syllable in syllables {
             // 感叹词音节（嗯 ng / 呣 m）要跳过：它们的码会跟正常音节撞车 ——
@@ -73,10 +81,23 @@ impl DoublePinyin {
         Self {
             by_code,
             by_first,
+            valid_syllables,
+            fuzzy: FuzzyRules::default(),
             semicolon,
             sentence,
+            typo_correct: true,
             label: None,
         }
+    }
+
+    pub fn with_fuzzy(mut self, fuzzy: FuzzyRules) -> Self {
+        self.fuzzy = fuzzy;
+        self
+    }
+
+    pub fn with_typo_correct(mut self, typo_correct: bool) -> Self {
+        self.typo_correct = typo_correct;
+        self
     }
 
     pub fn with_label(mut self, label: impl Into<String>) -> Self {
@@ -87,6 +108,36 @@ impl DoublePinyin {
     /// 两键码 → 音节（`ni` → `ni`，`hc` → `hao`）
     pub fn decode_syllable(&self, code: &str) -> Option<&str> {
         self.by_code.get(code).map(String::as_str)
+    }
+
+    /// 按模糊音展开完整音节序列（无模糊音时原样返回单元素 Vec）
+    fn expand_fuzzy(&self, seq: &[String], max_out: usize) -> Vec<Vec<String>> {
+        if self.fuzzy.is_empty() || seq.is_empty() {
+            return vec![seq.to_vec()];
+        }
+        self.fuzzy
+            .expand_sequence(seq, &self.valid_syllables, max_out)
+    }
+
+    /// 按模糊音展开单音节候选列表（供尾键补全用）
+    fn expand_tails(&self, tails: &[String]) -> Vec<String> {
+        if self.fuzzy.is_empty() {
+            return tails.to_vec();
+        }
+        let mut out = Vec::with_capacity(tails.len());
+        for syl in tails {
+            for variant in
+                self.fuzzy
+                    .expand_sequence(std::slice::from_ref(syl), &self.valid_syllables, 6)
+            {
+                if let Some(first) = variant.into_iter().next()
+                    && !out.contains(&first)
+                {
+                    out.push(first);
+                }
+            }
+        }
+        out
     }
 
     /// 把输入两个一组解成音节。
@@ -106,6 +157,42 @@ impl DoublePinyin {
             index += 2;
         }
         Some((complete, chars.get(index).copied()))
+    }
+
+    /// 双拼单次相邻键颠倒纠错：仅在严格解码失败时调用。
+    /// 尝试交换相邻两个字符（例如小鹤 `ch` → `hc` [hao]、`nich` → `nihc` [ni hao]、
+    /// `nhic` → `nihc` [ni hao]），返回所有能被完整解出成对音节的切分序列。
+    fn decode_transposed(&self, input: &str, max_out: usize) -> Vec<Vec<String>> {
+        let chars: Vec<char> = input.chars().collect();
+        if !self.typo_correct
+            || chars.len() < 2
+            || !chars.len().is_multiple_of(2)
+            || chars.len() > 16
+        {
+            return Vec::new();
+        }
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for i in 0..chars.len() - 1 {
+            if chars[i] == chars[i + 1] {
+                continue;
+            }
+            let mut swapped = chars.clone();
+            swapped.swap(i, i + 1);
+            let candidate: String = swapped.into_iter().collect();
+            if let Some((syllables, None)) = self.decode_pairs(&candidate)
+                && !syllables.is_empty()
+            {
+                for seq in self.expand_fuzzy(&syllables, 4) {
+                    if !out.contains(&seq) {
+                        out.push(seq);
+                        if out.len() >= max_out {
+                            return out;
+                        }
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// 容错解码：两键一组解到某一组**解不出音节**时，假设用户漏打了那个音节的第二个键
@@ -168,7 +255,10 @@ impl DoublePinyin {
             return Vec::new();
         }
         let tails: Vec<String> = tail
-            .map(|key| self.by_first.get(&key).cloned().unwrap_or_default())
+            .map(|key| {
+                let raw = self.by_first.get(&key).cloned().unwrap_or_default();
+                self.expand_tails(&raw)
+            })
             .unwrap_or_default();
 
         // 通配的音节取哪几个：按「这个音节最常用的字有多常用」排，取前几个
@@ -206,7 +296,7 @@ impl DoublePinyin {
             out.extend(found);
         }
         out.sort_by(|a, b| b.score.total_cmp(&a.score));
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         out.retain(|item| seen.insert(item.text.clone()));
         out.truncate(limit);
         out
@@ -224,7 +314,12 @@ impl DoublePinyin {
             if let Some((syllables, None)) = self.decode_pairs(&head)
                 && !syllables.is_empty()
             {
-                out.push((syllables.join(" "), cut));
+                for seq in self.expand_fuzzy(&syllables, 4) {
+                    let code = seq.join(" ");
+                    if !out.iter().any(|(old, c)| old == &code && *c == cut) {
+                        out.push((code, cut));
+                    }
+                }
             }
             cut -= 1;
         }
@@ -236,22 +331,37 @@ impl DoublePinyin {
         let Some((complete, tail)) = self.decode_pairs(input) else {
             return Vec::new();
         };
+        let expanded_prefixes = if complete.is_empty() {
+            vec![Vec::new()]
+        } else {
+            self.expand_fuzzy(&complete, 8)
+        };
         let Some(first) = tail else {
             // 正好解完，不再往后联想（跟全拼一个规矩：打 ni 就只查 ni）
-            return vec![complete.join(" ")];
+            return expanded_prefixes
+                .into_iter()
+                .map(|seq| seq.join(" "))
+                .collect();
         };
 
         // 剩一个键：把它当作某个音节的第一个键，枚举可能的音节
+        let raw_tails: Vec<String> = self.by_first.get(&first).cloned().unwrap_or_default();
+        let tails = self.expand_tails(&raw_tails);
         let mut codes = Vec::new();
-        for syllable in self.by_first.get(&first).into_iter().flatten() {
-            let mut code = complete.join(" ");
-            if !code.is_empty() {
-                code.push(' ');
-            }
-            code.push_str(syllable);
-            codes.push(code);
-            if codes.len() >= crate::pinyin::MAX_CODES {
-                break;
+        'outer: for prefix in &expanded_prefixes {
+            let head = prefix.join(" ");
+            for syllable in &tails {
+                let code = if head.is_empty() {
+                    syllable.clone()
+                } else {
+                    format!("{head} {syllable}")
+                };
+                if !codes.contains(&code) {
+                    codes.push(code);
+                    if codes.len() >= crate::pinyin::MAX_CODES {
+                        break 'outer;
+                    }
+                }
             }
         }
         codes
@@ -272,8 +382,63 @@ impl Scheme for DoublePinyin {
     }
 
     fn looks_pinyin(&self, input: &str) -> bool {
-        // 双拼两键一个音节：键正好两两解完才算"还在打中文"
-        matches!(self.decode_pairs(input), Some((_, None)))
+        // 双拼两键一个音节：
+        // 1) 正好两两解完（偶数键，如 `nihc`）→ 正在打中文；
+        // 2) 前面成对音节全合法，且末尾奇数键是辅音声母（如打“我们” `womf` 敲到 `wom`、
+        //    打“可以” `keyi` 敲到 `key`、打“这个” `vege` 敲到 `veg`）→ 仍在打中文，
+        //    不让英文补全在奇数键时闪跳抢首位；
+        // 3) 末尾为元音零声母（如小鹤 `hello` = `he`+`liang`+`o`）或含非法键组（如 `rust`/`nixos`）
+        //    返回 false，正常放行英文补全。
+        match self.decode_pairs(input) {
+            Some((_, None)) => true,
+            Some((complete, Some(tail))) => {
+                !complete.is_empty()
+                    && self.by_first.contains_key(&tail)
+                    && !matches!(tail, 'a' | 'e' | 'o')
+            }
+            None => false,
+        }
+    }
+
+    fn format_preedit(&self, input: &str, cursor_char: usize) -> Option<(String, usize)> {
+        let chars: Vec<char> = input.chars().collect();
+        if chars.len() <= 2 {
+            return None;
+        }
+        let clamped_cursor = cursor_char.min(chars.len());
+        let mut out = String::with_capacity(input.len() + chars.len() / 2);
+        let mut mapped_cursor = 0usize;
+        for (i, &ch) in chars.iter().enumerate() {
+            if i == clamped_cursor {
+                mapped_cursor = out.len();
+            }
+            if i > 0 && i % 2 == 0 {
+                out.push(' ');
+            }
+            out.push(ch);
+        }
+        if clamped_cursor == chars.len() {
+            mapped_cursor = out.len();
+        }
+        Some((out, mapped_cursor))
+    }
+
+    fn pinyin_hint(&self, input: &str) -> Option<String> {
+        let (complete, tail) = self.decode_pairs(input)?;
+        if complete.is_empty() {
+            return None;
+        }
+        let mut hint = complete.join(" ");
+        if let Some(ch) = tail {
+            hint.push(' ');
+            hint.push(ch);
+        }
+        // 与分组原文完全一致时（如纯 `ni`）无需重复提示
+        let grouped = self
+            .format_preedit(input, 0)
+            .map(|(s, _)| s)
+            .unwrap_or_else(|| input.to_string());
+        (hint != grouped).then_some(hint)
     }
 
     fn candidates(&self, dict: &Dict, input: &str, limit: usize) -> Vec<Candidate> {
@@ -288,37 +453,84 @@ impl Scheme for DoublePinyin {
         limit: usize,
     ) -> Vec<Candidate> {
         let codes = self.lookup_codes(input);
-        let words = merge(dict, self.name(), &codes, limit);
+        let mut words = merge(dict, self.name(), &codes, limit);
         // 整句候选：键正好两两解完（一组一个音节）时才有得拼，并透传上文 prev_word
         let mut built: Vec<sentence::SentenceCandidate> = Vec::new();
-        if self.sentence {
-            match self.decode_pairs(input) {
-                Some((syllables, None)) if syllables.len() >= 2 => {
+        match self.decode_pairs(input) {
+            Some((syllables, None)) if self.sentence && syllables.len() >= 2 => {
+                let expanded = self.expand_fuzzy(&syllables, 8);
+                if expanded.len() <= 1 {
                     push_sentences(&mut built, dict, self.name(), &syllables, prev_word, limit);
+                } else {
+                    for item in sentence::detailed_candidates_multi(
+                        dict,
+                        self.name(),
+                        &expanded,
+                        prev_word,
+                        limit,
+                    ) {
+                        if !built.iter().any(|old| old.text == item.text) {
+                            built.push(item);
+                            if built.len() >= limit {
+                                break;
+                            }
+                        }
+                    }
                 }
-                // 最后还剩一个键（`nawoxmz` 的 `z`）：每种补全都当句尾拼一次
-                Some((syllables, Some(first))) if !syllables.is_empty() => {
-                    let tails: Vec<String> = self.by_first.get(&first).cloned().unwrap_or_default();
+            }
+            // 最后还剩一个键（`nawoxmz` 的 `z`）：每种补全都当句尾拼一次
+            Some((syllables, Some(first))) if self.sentence && !syllables.is_empty() => {
+                let raw_tails: Vec<String> = self.by_first.get(&first).cloned().unwrap_or_default();
+                let tails = self.expand_tails(&raw_tails);
+                for prefix in self.expand_fuzzy(&syllables, 4) {
                     push_sentences_with_tail(
                         &mut built,
                         dict,
                         self.name(),
-                        &syllables,
+                        &prefix,
                         &tails,
                         prev_word,
                         limit,
                     );
                 }
-                // 严格解码失败（某一组解不出音节）：多半是漏打了一个键，试着容错
-                None => {
+            }
+            // 严格解码失败（某一组解不出音节）：先试单次相邻键颠倒纠错（如 `nich`→`nihc`），
+            // 再合并漏键容错整句（如 `nawoxzd`→`那我现在`）
+            None => {
+                let transposed = self.decode_transposed(input, 4);
+                if !transposed.is_empty() {
+                    let corr_codes: Vec<String> = transposed.iter().map(|s| s.join(" ")).collect();
+                    words = merge(dict, self.name(), &corr_codes, limit);
+                    if self.sentence {
+                        let multi_syl: Vec<Vec<String>> =
+                            transposed.into_iter().filter(|s| s.len() >= 2).collect();
+                        if !multi_syl.is_empty() {
+                            for item in sentence::detailed_candidates_multi(
+                                dict,
+                                self.name(),
+                                &multi_syl,
+                                prev_word,
+                                limit,
+                            ) {
+                                if !built.iter().any(|old| old.text == item.text) {
+                                    built.push(item);
+                                    if built.len() >= limit {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if self.sentence {
                     for item in self.lenient_sentences(dict, input, prev_word, limit) {
                         if !built.iter().any(|old| old.text == item.text) {
                             built.push(item);
                         }
                     }
                 }
-                _ => {}
             }
+            _ => {}
         }
 
         let has_sentence = !built.is_empty();

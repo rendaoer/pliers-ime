@@ -48,10 +48,12 @@ mod user_db;
 use lm_query::table_exists;
 pub(crate) use query::is_symbol_only_text;
 pub use stats::{ClearScope, LocalDateTime, Stats, UserStats};
-use user_db::{attach_user, tune_user_db};
 pub use user_db::{
-    clear_user_data_at, prune_user_data_at, restrict_private_permissions, user_stats_at,
+    UserBackup, UserBigramRow, UserCodeWordRow, UserHiddenRow, UserImportReport, UserPhraseRow,
+    UserWordRow, clear_user_data_at, export_user_data_at, import_user_data_at, prune_user_data_at,
+    restrict_private_permissions, user_stats_at,
 };
+use user_db::{attach_user, tune_user_db};
 
 #[cfg(test)]
 pub(crate) mod testing;
@@ -181,13 +183,30 @@ const ABBR_PER_KEY: usize = 16;
 const EXACT_CACHE_PER_CODE: i64 = 64;
 const EXACT_CACHE_MAX_KEYS: usize = 8_192;
 
-/// 为只读词库连接开启大内存映射与页缓存，避免频繁 `read()` 系统调用与页抖动
-fn tune_read_conn(conn: &Connection, read_only: bool) {
-    let _ = conn.execute_batch(
-        "PRAGMA mmap_size = 268435456;
-         PRAGMA cache_size = -32000;
-         PRAGMA temp_store = MEMORY;",
-    );
+/// 为只读词库连接开启内存映射与自适应页缓存，避免频繁 `read()` 系统调用与小词包过度占内存
+fn tune_read_conn(conn: &Connection, path: Option<&Path>, read_only: bool) {
+    let file_bytes = path
+        .and_then(|p| std::fs::metadata(p).ok())
+        .map(|m| m.len())
+        .unwrap_or(0);
+    // 按文件大小自适应 SQLite 页缓存（负值单位 KB）：小词包（如 emoji）只给 2MB，大词库给 32MB
+    let cache_kb: i64 = if file_bytes == 0 || file_bytes >= 32 * 1024 * 1024 {
+        -32_000
+    } else if file_bytes >= 4 * 1024 * 1024 {
+        -8_000
+    } else {
+        -2_000
+    };
+    let mmap_bytes: u64 = if file_bytes == 0 {
+        268_435_456
+    } else {
+        file_bytes.min(268_435_456)
+    };
+    let _ = conn.execute_batch(&format!(
+        "PRAGMA mmap_size = {mmap_bytes};
+         PRAGMA cache_size = {cache_kb};
+         PRAGMA temp_store = MEMORY;"
+    ));
     if read_only {
         let _ = conn.execute_batch("PRAGMA query_only = ON;");
     }
@@ -299,7 +318,7 @@ impl Dict {
         }
         // `ATTACH` 是标准 SQLite 语法，直接认 `user.xxx` 这种跨库写法
         let conn = Connection::open(path)?;
-        tune_read_conn(&conn, false);
+        tune_read_conn(&conn, Some(path), false);
         // 用户数据那个文件挂成 `user` 库（文件不存在的话 SQLite 会建一个）
         conn.execute(&attach_user(user_path), ())
             .map_err(|e| format!("挂不上用户数据 {}：{e}", user_path.display()))?;
@@ -416,7 +435,7 @@ impl Dict {
                     | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
             )
             .map_err(|e| format!("打不开词包 {}：{e}", pack.display()))?;
-            tune_read_conn(&conn, true);
+            tune_read_conn(&conn, Some(pack), true);
             let has_word = table_exists(&conn, "word");
             let has_bigram = table_exists(&conn, "bigram");
             if has_word {

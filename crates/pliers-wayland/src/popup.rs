@@ -9,8 +9,9 @@
 //!
 //! * **缓冲区轮换**：内容每敲一个字就变，不能一边被合成器显示一边改写，
 //!   所以只在收到 `wl_buffer.release`（合成器用完了）之后才重用那块内存
-//! * **缩放**：屏幕是 1.5x / 2x 的时候要按倍数多画几倍像素，
-//!   再用 `set_buffer_scale` 告诉合成器"这块 buffer 的像素密度是 2 倍"
+//! * **整数与分数缩放**：优先使用 Wayland `wp_fractional_scale_v1` + `wp_viewporter`
+//!   按 1.25x / 1.5x / 1.75x 等实际屏幕缩放 1:1 渲染物理像素；合成器不支持时自动回退
+//!   `wl_surface.preferred_buffer_scale`（v6）或 `wl_output.scale` 整数倍缩放。
 
 use std::error::Error;
 use std::fs::File;
@@ -20,6 +21,10 @@ use pliers_engine::Preedit;
 use pliers_popup::Painter;
 use wayland_client::protocol::{wl_buffer, wl_compositor, wl_shm, wl_shm_pool, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_protocols::wp::fractional_scale::v1::client::{
+    wp_fractional_scale_manager_v1 as frac_manager, wp_fractional_scale_v1 as frac_scale,
+};
+use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_v2 as im, zwp_input_popup_surface_v2 as popup,
 };
@@ -46,12 +51,22 @@ pub struct PopupSurface {
     surface: wl_surface::WlSurface,
     /// 留着别 drop：drop 掉候选框就没了
     _popup: popup::ZwpInputPopupSurfaceV2,
+    /// 可选 viewporter，用于配合 fractional_scale 设置精确逻辑目标尺寸
+    viewport: Option<wp_viewport::WpViewport>,
+    /// 留着别 drop：drop 后合成器停止发送分数缩放事件
+    _fractional: Option<frac_scale::WpFractionalScaleV1>,
     /// 建新缓冲区的时候要用（存着就不用一路传参）
     shm: wl_shm::WlShm,
     qh: QueueHandle<State>,
     slots: Vec<Slot>,
-    /// 上一次告诉合成器的缩放
+    /// 上一次告诉合成器的整数 buffer_scale
     scale: i32,
+    /// 当前是否对 viewport 设置过非默认 destination
+    viewport_active: bool,
+    /// `wl_surface::preferred_buffer_scale`（v6 逐屏幕整数缩放）
+    preferred_scale: Option<i32>,
+    /// `wp_fractional_scale_v1::preferred_scale`（单位 1/120，如 180 = 1.5x）
+    fractional_scale_120: Option<u32>,
 }
 
 impl PopupSurface {
@@ -59,42 +74,120 @@ impl PopupSurface {
         compositor: &wl_compositor::WlCompositor,
         shm: &wl_shm::WlShm,
         im_obj: &im::ZwpInputMethodV2,
+        viewporter: Option<&wp_viewporter::WpViewporter>,
+        fractional_manager: Option<&frac_manager::WpFractionalScaleManagerV1>,
         qh: &QueueHandle<State>,
     ) -> Result<Self, Box<dyn Error>> {
         let surface = compositor.create_surface(qh, ());
         // 这一步把 surface 定成 input_popup role（一个 surface 只能定一次 role）
         let popup_obj = im_obj.get_input_popup_surface(&surface, qh, ());
+        let viewport = viewporter.map(|vp| vp.get_viewport(&surface, qh, ()));
+        let fractional = fractional_manager
+            .filter(|_| viewport.is_some())
+            .map(|fm| fm.get_fractional_scale(&surface, qh, ()));
         Ok(Self {
             surface,
             _popup: popup_obj,
+            viewport,
+            _fractional: fractional,
             shm: shm.clone(),
             qh: qh.clone(),
             slots: Vec::new(),
             scale: 1,
+            viewport_active: false,
+            preferred_scale: None,
+            fractional_scale_120: None,
         })
     }
 
-    /// 贴一帧候选框：按 `scale` 画好像素，挑一块能用的缓冲区写进去
-    pub fn show(&mut self, painter: &Painter, preedit: &Preedit, scale: i32) {
-        self.show_image(painter.render(preedit, scale), scale);
+    pub fn surface_id(&self) -> wayland_client::backend::ObjectId {
+        self.surface.id()
+    }
+
+    pub fn set_preferred_scale(&mut self, factor: i32) {
+        if factor > 0 {
+            self.preferred_scale = Some(factor.clamp(1, 4));
+        }
+    }
+
+    pub fn set_fractional_scale(&mut self, scale_120: u32) {
+        if scale_120 > 0 {
+            self.fractional_scale_120 = Some(scale_120.clamp(120, 480));
+        }
+    }
+
+    /// 决定本帧渲染缩放比例及是否走 `wp_viewport` 分数缩放路径
+    fn resolve_scale(&self, fallback: i32, scale_override: Option<i32>) -> (f32, bool) {
+        if let Some(ov) = scale_override {
+            return (ov.clamp(1, 4) as f32, false);
+        }
+        if let Some(s120) = self.fractional_scale_120
+            && self.viewport.is_some()
+        {
+            if s120.is_multiple_of(120) {
+                return ((s120 / 120).clamp(1, 4) as f32, false);
+            }
+            return (s120 as f32 / 120.0, true);
+        }
+        let int_scale = self.preferred_scale.unwrap_or(fallback).clamp(1, 4);
+        (int_scale as f32, false)
+    }
+
+    /// 贴一帧候选框：按实际缩放（支持分数缩放）画好像素，挑一块能用的缓冲区写进去
+    pub fn show(
+        &mut self,
+        painter: &Painter,
+        preedit: &Preedit,
+        fallback_scale: i32,
+        scale_override: Option<i32>,
+    ) {
+        let (scale, use_viewport) = self.resolve_scale(fallback_scale, scale_override);
+        self.show_image(painter.render_scaled(preedit, scale), scale, use_viewport);
     }
 
     /// 贴一个中英文模式提示（「中」/「英」）
-    pub fn show_notice(&mut self, painter: &Painter, label: &str, scale: i32) {
-        self.show_image(painter.render_notice(label, scale), scale);
+    pub fn show_notice(
+        &mut self,
+        painter: &Painter,
+        label: &str,
+        fallback_scale: i32,
+        scale_override: Option<i32>,
+    ) {
+        let (scale, use_viewport) = self.resolve_scale(fallback_scale, scale_override);
+        self.show_image(
+            painter.render_notice_scaled(label, scale),
+            scale,
+            use_viewport,
+        );
     }
 
     /// 贴一帧画好的像素
-    fn show_image(&mut self, image: pliers_popup::Image, scale: i32) {
+    fn show_image(&mut self, image: pliers_popup::Image, scale: f32, use_viewport: bool) {
         if image.width <= 0 || image.height <= 0 {
             return; // 没东西可画（正常路径下这会儿该是 hide）
         }
 
-        // 缩放变了得先告诉合成器：它按"这块 buffer 是几倍密度"来算画面大小，
-        // 不说的话 2 倍像素会被当成 2 倍大
-        if scale != self.scale {
-            self.surface.set_buffer_scale(scale);
-            self.scale = scale;
+        if use_viewport && let Some(vp) = &self.viewport {
+            // 分数缩放路径：buffer_scale 固定为 1，用 viewport 指定逻辑目标尺寸，
+            // 合成器按物理 buffer 像素 1:1 映射输出，避免 2x→1.5x 二次降采样发糊
+            if self.scale != 1 {
+                self.surface.set_buffer_scale(1);
+                self.scale = 1;
+            }
+            vp.set_destination(image.logical_width, image.logical_height);
+            self.viewport_active = true;
+        } else {
+            if self.viewport_active
+                && let Some(vp) = &self.viewport
+            {
+                vp.set_destination(-1, -1);
+                self.viewport_active = false;
+            }
+            let int_scale = scale.round().clamp(1.0, 4.0) as i32;
+            if int_scale != self.scale {
+                self.surface.set_buffer_scale(int_scale);
+                self.scale = int_scale;
+            }
         }
 
         let Some(index) = self.pick(image.width, image.height) else {
@@ -108,10 +201,9 @@ impl PopupSurface {
 
         let slot = &self.slots[index];
         self.surface.attach(Some(&slot.buffer), 0, 0);
-        // damage 用的是 surface 自己的坐标（逻辑像素），不是 buffer 像素 ——
-        // 按 2 倍密度画的时候要除回去
+        // damage 使用 surface 逻辑坐标（整数与分数缩放均直接对应 logical_width / logical_height）
         self.surface
-            .damage(0, 0, image.width / scale, image.height / scale);
+            .damage(0, 0, image.logical_width, image.logical_height);
         self.surface.commit();
     }
 

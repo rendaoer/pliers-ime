@@ -32,6 +32,8 @@ pub struct Engine {
     mode: Mode,
     /// 切换键
     toggle: ToggleKeys,
+    /// 轻按 Shift 切中英文的最大按住时长（毫秒；0 表示不限时）
+    shift_tap_ms: u64,
     /// 候选框整页翻页键
     page_keys: PageKeys,
     /// 组词中 `←` / `→` 方向键行为（编码光标编辑 / 逐个选词）
@@ -71,8 +73,9 @@ pub struct Engine {
     english: Option<english::Words>,
     /// 一次最多给几个英文候选
     english_limit: usize,
-    /// Shift 按下之后还没抬起来，且中间没按别的键（"轻按 Shift"用）
-    shift_tap: bool,
+    /// Shift 按下之后还没抬起来，且中间没按别的键（"轻按 Shift"用）：
+    /// 记录按下的那一刻及对应左右键，抬起时检验是否在 `shift_tap_ms` 阈值内
+    shift_tap: Option<(crate::Key, std::time::Instant)>,
     /// 中文双引号 / 单引号配对状态（false = 下次出左引号“/‘，true = 下次出右引号”/’）
     double_quote_open: bool,
     single_quote_open: bool,
@@ -118,6 +121,7 @@ impl Engine {
             picked_parts: 0,
             mode: settings.start_mode,
             toggle: settings.toggle_keys,
+            shift_tap_ms: settings.shift_tap_ms,
             page_keys: settings.page_keys,
             left_right: settings.left_right,
             indicator: settings.indicator,
@@ -145,7 +149,7 @@ impl Engine {
                 )
             }),
             english_limit: settings.english_limit,
-            shift_tap: false,
+            shift_tap: None,
             double_quote_open: false,
             single_quote_open: false,
             last_quote: None,
@@ -320,9 +324,29 @@ impl Engine {
         let page = self.page();
         let start = page * self.limit;
         let end = (start + self.limit).min(self.pool.len());
+        let plain_scheme_input = !self.buffer.is_empty()
+            && !self.in_calc_mode()
+            && !self.in_symbol_mode()
+            && !self.literal();
+        let (display_text, display_cursor_byte) = if plain_scheme_input {
+            match self.scheme.format_preedit(&self.buffer, self.edit_cursor) {
+                Some((text, cur)) => (Some(text), Some(cur)),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
+        let pinyin_hint = if plain_scheme_input {
+            self.scheme.pinyin_hint(&self.buffer)
+        } else {
+            None
+        };
         Preedit {
             text: self.buffer.clone(),
             cursor_byte: self.edit_cursor_byte(),
+            display_text,
+            display_cursor_byte,
+            pinyin_hint,
             candidates: self.pool[start..end]
                 .iter()
                 .map(|candidate| self.format_output(&candidate.text, candidate.english))
@@ -391,7 +415,7 @@ impl Engine {
         self.abandon();
         self.prev_word = None;
         self.consumed.clear();
-        self.shift_tap = false;
+        self.shift_tap = None;
         self.double_quote_open = false;
         self.single_quote_open = false;
         self.last_quote = None;

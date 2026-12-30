@@ -73,6 +73,19 @@ pub trait Scheme {
     ) -> Vec<Candidate> {
         self.candidates(dict, input, limit)
     }
+
+    /// 供候选框顶部编码栏展示的格式化预编辑串及映射后的光标字节位置
+    ///（例如双拼按两键一组用空格分隔 `ni hc ma`，方便在长句中定位音节边界）。
+    /// 返回 `None` 表示直接展示原始编码串。
+    fn format_preedit(&self, _input: &str, _cursor_char: usize) -> Option<(String, usize)> {
+        None
+    }
+
+    /// 供候选框编码栏可选展示的解码拼音提示（如双拼 `nihc` → `"ni hao"`）。
+    /// 返回 `None` 表示无需额外提示。
+    fn pinyin_hint(&self, _input: &str) -> Option<String> {
+        None
+    }
 }
 
 /// 把好几个码的查询结果并起来：按分数排序、去重，并保留综合得分（词频 + 用户调频）与命中的码。

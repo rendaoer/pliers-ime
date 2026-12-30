@@ -11,6 +11,7 @@ categories.workspace = true
 
 [dependencies]
 wayland-client.workspace = true
+wayland-protocols.workspace = true
 wayland-protocols-misc.workspace = true
 xkbcommon.workspace = true
 pliers-engine.workspace = true

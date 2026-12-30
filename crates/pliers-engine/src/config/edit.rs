@@ -54,11 +54,13 @@ impl Config {
                     "full-pinyin" => SchemeConfig::FullPinyin {
                         sentence,
                         fuzzy: match &self.scheme {
-                            SchemeConfig::FullPinyin { fuzzy, .. } => fuzzy.clone(),
+                            SchemeConfig::FullPinyin { fuzzy, .. }
+                            | SchemeConfig::DoublePinyin { fuzzy, .. } => fuzzy.clone(),
                             _ => Vec::new(),
                         },
                         typo_correct: match &self.scheme {
-                            SchemeConfig::FullPinyin { typo_correct, .. } => *typo_correct,
+                            SchemeConfig::FullPinyin { typo_correct, .. }
+                            | SchemeConfig::DoublePinyin { typo_correct, .. } => *typo_correct,
                             _ => true,
                         },
                     },
@@ -66,6 +68,16 @@ impl Config {
                         layout,
                         keys,
                         sentence,
+                        fuzzy: match &self.scheme {
+                            SchemeConfig::FullPinyin { fuzzy, .. }
+                            | SchemeConfig::DoublePinyin { fuzzy, .. } => fuzzy.clone(),
+                            _ => Vec::new(),
+                        },
+                        typo_correct: match &self.scheme {
+                            SchemeConfig::FullPinyin { typo_correct, .. }
+                            | SchemeConfig::DoublePinyin { typo_correct, .. } => *typo_correct,
+                            _ => true,
+                        },
                     },
                     // 五笔（郑码/仓颉也走这条）。老名字 "table" 一样认
                     "wubi" | "table" | "五笔" => {
@@ -131,18 +143,18 @@ impl Config {
                     .collect();
                 FuzzyRules::parse(&list)?;
                 match &mut self.scheme {
-                    SchemeConfig::FullPinyin { fuzzy, .. } => *fuzzy = list,
-                    _ => return Err("scheme.fuzzy 只在全拼（kind = \"full-pinyin\"）里生效".into()),
+                    SchemeConfig::FullPinyin { fuzzy, .. }
+                    | SchemeConfig::DoublePinyin { fuzzy, .. } => *fuzzy = list,
+                    _ => return Err("scheme.fuzzy 只在全拼或双拼方案里生效".into()),
                 }
             }
             "scheme.typo_correct" => {
                 let flag = parse_bool(value).ok_or_else(|| bad("true / false"))?;
                 match &mut self.scheme {
-                    SchemeConfig::FullPinyin { typo_correct, .. } => *typo_correct = flag,
+                    SchemeConfig::FullPinyin { typo_correct, .. }
+                    | SchemeConfig::DoublePinyin { typo_correct, .. } => *typo_correct = flag,
                     _ => {
-                        return Err(
-                            "scheme.typo_correct 只在全拼（kind = \"full-pinyin\"）里生效".into(),
-                        );
+                        return Err("scheme.typo_correct 只在全拼或双拼方案里生效".into());
                     }
                 }
             }
@@ -218,6 +230,32 @@ impl Config {
                     ));
                 }
             }
+            "popup.theme_light" | "popup.theme_dark" => {
+                let raw = value.trim();
+                let next = if raw.is_empty() || skin::is_auto_theme(raw) {
+                    None
+                } else {
+                    let normalized = raw.to_ascii_lowercase();
+                    if POPUP_THEMES.contains(&normalized.as_str()) {
+                        Some(normalized)
+                    } else if skin::skin_exists(raw) {
+                        let mut preview = self.popup.clone();
+                        preview.theme = raw.to_string();
+                        skin::resolve(&preview)?;
+                        Some(raw.to_string())
+                    } else {
+                        return Err(format!(
+                            "{key} 找不到皮肤 {value:?}（可选：{}；留空恢复默认）",
+                            skin::BUILTIN_THEMES.join(" / ")
+                        ));
+                    }
+                };
+                if key == "popup.theme_light" {
+                    self.popup.theme_light = next;
+                } else {
+                    self.popup.theme_dark = next;
+                }
+            }
             "popup.layout" => {
                 self.popup.layout = Some(PopupLayout::parse(value)?);
             }
@@ -239,6 +277,13 @@ impl Config {
                 self.popup.show_preedit =
                     Some(parse_bool(value).ok_or_else(|| bad("true / false"))?);
             }
+            "popup.preedit_pinyin" => {
+                self.popup.preedit_pinyin =
+                    Some(parse_bool(value).ok_or_else(|| bad("true / false"))?);
+            }
+            "popup.shadow" => {
+                self.popup.shadow = Some(parse_bool(value).ok_or_else(|| bad("true / false"))?);
+            }
             "engine.toggle_keys" => {
                 let keys: Vec<String> = value
                     .split(',')
@@ -248,6 +293,19 @@ impl Config {
                     .collect();
                 ToggleKeys::parse(&keys)?; // 先验一遍，报错信息它写得更清楚
                 self.engine.toggle_keys = keys;
+            }
+            "engine.shift_tap_ms" => {
+                let ms: u64 = value
+                    .parse()
+                    .map_err(|_| bad("0–2000 之间的毫秒数（0 表示不限时）"))?;
+                if ms > 2000 {
+                    return Err(bad("0–2000 之间的毫秒数（0 表示不限时）"));
+                }
+                self.engine.shift_tap_ms = ms;
+            }
+            "engine.auto_english_purpose" => {
+                self.engine.auto_english_purpose =
+                    parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
             "engine.page_keys" => {
                 let keys: Vec<String> = value
@@ -426,10 +484,12 @@ pub fn config_is_read_only(path: &Path) -> bool {
 /// 值按配置项的类型写：数字写成整数/浮点、开关写成 true/false、数组写数组，别的都是字符串
 fn toml_value(key: &str, value: &str) -> toml_edit::Item {
     match key {
-        "dict.max_candidates" | "dict.pool_size" | "english.limit" => match value.parse::<i64>() {
-            Ok(number) => toml_edit::value(number),
-            Err(_) => toml_edit::value(value),
-        },
+        "dict.max_candidates" | "dict.pool_size" | "english.limit" | "engine.shift_tap_ms" => {
+            match value.parse::<i64>() {
+                Ok(number) => toml_edit::value(number),
+                Err(_) => toml_edit::value(value),
+            }
+        }
         "popup.font_size" => match value.parse::<f64>() {
             Ok(number) => toml_edit::value(number),
             Err(_) => toml_edit::value(value),
@@ -446,8 +506,11 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.quick_symbol"
         | "engine.traditional"
         | "engine.capital_english"
+        | "engine.auto_english_purpose"
         | "english.enabled"
-        | "popup.show_preedit" => match parse_bool(value) {
+        | "popup.show_preedit"
+        | "popup.preedit_pinyin"
+        | "popup.shadow" => match parse_bool(value) {
             Some(flag) => toml_edit::value(flag),
             None => toml_edit::value(value),
         },
@@ -468,6 +531,19 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
                     toml_edit::value(normalized)
                 } else {
                     toml_edit::value(value.trim())
+                }
+            }
+        }
+        "popup.theme_light" | "popup.theme_dark" => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() || skin::is_auto_theme(trimmed) {
+                toml_edit::value("")
+            } else {
+                let normalized = trimmed.to_ascii_lowercase();
+                if POPUP_THEMES.contains(&normalized.as_str()) {
+                    toml_edit::value(normalized)
+                } else {
+                    toml_edit::value(trimmed)
                 }
             }
         }

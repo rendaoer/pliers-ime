@@ -344,6 +344,7 @@ fn composition(text: &str, candidates: &[&str], selected: usize) -> Preedit {
         selected,
         page: 0,
         pages: 1,
+        ..Preedit::default()
     }
 }
 

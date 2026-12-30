@@ -114,19 +114,29 @@ impl Engine {
 
         // ---- 中英文切换：放在最前面，两种模式下都得能用 ----
         //
-        // 轻按 Shift：Shift 的按下和抬起之间没按过别的键，才算"轻按"。
+        // 轻按 Shift：Shift 的按下和抬起之间没按别的键，且按住时长不超过 `shift_tap_ms`
+        //（防按住 Shift 犹豫后松手误切中英文）。支持区分左右 Shift（`shift` / `lshift` / `rshift`）。
         // Shift 自己照旧转发给应用（大写得靠它），只是抬起的时候顺手切个模式。
         // 组词当中切模式的话，打了一半的字母要上屏（见下面 tapped）
         let mut tapped: Option<String> = None;
         if self.toggle.shift_tap {
-            if key.key == Key::Shift {
+            if key.key.is_shift() {
                 if key.pressed {
-                    self.shift_tap = true;
-                } else if std::mem::take(&mut self.shift_tap) {
-                    tapped = self.switch_mode();
+                    if self.toggle.matches_shift(key.key) {
+                        self.shift_tap = Some((key.key, std::time::Instant::now()));
+                    } else {
+                        self.shift_tap = None;
+                    }
+                } else if let Some((pressed_key, pressed_at)) = self.shift_tap.take() {
+                    let within_timeout = self.shift_tap_ms == 0
+                        || pressed_at.elapsed()
+                            <= std::time::Duration::from_millis(self.shift_tap_ms);
+                    if pressed_key == key.key && within_timeout {
+                        tapped = self.switch_mode();
+                    }
                 }
             } else if key.pressed {
-                self.shift_tap = false; // 中间按了别的键 → 是 Shift+A 这种组合，不是轻按
+                self.shift_tap = None; // 中间按了别的键 → 是 Shift+A 这种组合，不是轻按
             }
         }
 

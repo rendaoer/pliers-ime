@@ -85,13 +85,13 @@ let
             "sh=s"
             "in=ing"
           ];
-          description = "全拼模糊音规则列表（双向互通，如 `zh=z`、`in=ing`、`l=n`）。";
+          description = "全拼/双拼模糊音规则列表（双向互通，如 `zh=z`、`in=ing`、`l=n`）。";
         };
 
         typo_correct = mkOpt {
           type = lib.types.bool;
           example = true;
-          description = "全拼是否开启常见拼写纠错（如 `gn→ng`、`mg→ng`、相邻字母误颠倒 `nihoa→nihao`，默认开启）。";
+          description = "全拼/双拼是否开启常见拼写与相邻键颠倒纠错（默认开启）。";
         };
 
         name = mkOpt {
@@ -182,7 +182,19 @@ let
         toggle_keys = mkOpt {
           type = lib.types.listOf lib.types.str;
           example = [ "ctrl+space" ];
-          description = "中英文切换键列表（如 `\"ctrl+space\"`、`\"shift\"`）；空列表表示禁用切换键。";
+          description = "中英文切换键列表（如 `\"ctrl+space\"`、`\"shift\"`、`\"lshift\"`、`\"rshift\"`）；空列表表示禁用切换键。";
+        };
+
+        shift_tap_ms = mkOpt {
+          type = lib.types.int;
+          example = 300;
+          description = "轻按 Shift 切中英文的最大按住时长（毫秒，默认 `300`；`0` 表示不限时）。";
+        };
+
+        auto_english_purpose = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "在 URL 栏 / 邮箱 / 数字 / 终端等标准输入框自动临时切英文，离开后恢复（默认 `true`）。";
         };
 
         page_keys = mkOpt {
@@ -190,6 +202,7 @@ let
             lib.types.enum [
               "arrows"
               "page"
+              "tab"
               "bracket"
               "minus_equal"
               "comma_period"
@@ -289,6 +302,18 @@ let
           description = "候选框皮肤名（`auto` 跟随系统且默认浅色、内置主题名、`~/.config/pliers/skins/<name>.toml` 自定义皮肤名或文件路径）。";
         };
 
+        theme_light = mkOpt {
+          type = lib.types.str;
+          example = "catppuccin-latte";
+          description = "`theme = \"auto\"` 时浅色系统使用的主题或自定义皮肤名（留空默认 `light`）。";
+        };
+
+        theme_dark = mkOpt {
+          type = lib.types.str;
+          example = "catppuccin-mocha";
+          description = "`theme = \"auto\"` 时深色系统使用的主题或自定义皮肤名（留空默认 `dark`）。";
+        };
+
         layout = mkOpt {
           type = lib.types.enum [
             "horizontal"
@@ -355,7 +380,19 @@ let
         show_preedit = mkOpt {
           type = lib.types.bool;
           example = true;
-          description = "是否在候选框顶部显示当前输入的编码（竖排推荐开启）。";
+          description = "是否在候选框顶部显示当前输入的编码（竖排推荐开启；双拼自动按音节分组）。";
+        };
+
+        preedit_pinyin = mkOpt {
+          type = lib.types.bool;
+          example = false;
+          description = "开启编码栏时，双拼模式是否在编码右侧附带解码后的全拼提示（默认 `false`）。";
+        };
+
+        shadow = mkOpt {
+          type = lib.types.bool;
+          example = false;
+          description = "是否为候选框绘制柔和底部外投影（默认 `false`）。";
         };
 
         colors = mkSection "内联颜色覆盖（支持 #RGB / #RGBA / #RRGGBB / #RRGGBBAA）。" {

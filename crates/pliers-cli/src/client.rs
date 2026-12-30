@@ -322,14 +322,18 @@ pub fn fields_from_config(config: &Config) -> Fields {
             *typo_correct,
         ),
         pliers_engine::SchemeConfig::DoublePinyin {
-            layout, sentence, ..
+            layout,
+            sentence,
+            fuzzy,
+            typo_correct,
+            ..
         } => (
             "double-pinyin",
             layout.as_str(),
             "",
             *sentence,
-            String::new(),
-            false,
+            fuzzy.join(","),
+            *typo_correct,
         ),
         pliers_engine::SchemeConfig::Wubi { name, .. } => {
             ("wubi", "", name.as_str(), false, String::new(), false)
@@ -381,6 +385,11 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("candidates={}", config.dict.max_candidates),
         format!("pool={}", config.dict.pool_size),
         format!("toggle={}", config.engine.toggle_keys.join(",")),
+        format!("shift_tap_ms={}", config.engine.shift_tap_ms),
+        format!(
+            "auto_english_purpose={}",
+            config.engine.auto_english_purpose
+        ),
         format!("page_keys={}", config.engine.page_keys.join(",")),
         format!("left_right={}", config.engine.left_right.as_str()),
         format!(
@@ -402,10 +411,20 @@ pub fn fields_from_config(config: &Config) -> Fields {
         format!("traditional={}", config.engine.traditional),
         format!("capital_english={}", config.engine.capital_english),
         format!("popup_theme={}", config.popup.theme),
+        format!(
+            "popup_theme_light={}",
+            config.popup.theme_light.as_deref().unwrap_or("")
+        ),
+        format!(
+            "popup_theme_dark={}",
+            config.popup.theme_dark.as_deref().unwrap_or("")
+        ),
         format!("popup_layout={}", resolved_skin.layout.as_str()),
         format!("popup_font={}", resolved_skin.font.as_deref().unwrap_or("")),
         format!("popup_font_size={}", resolved_skin.font_size),
         format!("popup_show_preedit={}", resolved_skin.show_preedit),
+        format!("popup_preedit_pinyin={}", resolved_skin.preedit_pinyin),
+        format!("popup_shadow={}", resolved_skin.shadow),
         format!("english={}", config.english.enabled),
         format!("english_limit={}", config.english.limit),
         format!("english_path={}", config.english.path),

@@ -26,8 +26,12 @@ pub enum Key {
     End,
     PageUp,
     PageDown,
-    /// 左右 Shift（用于「轻按 Shift 切中英文」）
+    /// 通用 Shift（兼容未区分左右 Shift 的平台/测试）
     Shift,
+    /// 左 Shift
+    ShiftLeft,
+    /// 右 Shift
+    ShiftRight,
     /// 其他修饰键（Ctrl / Alt / Super / CapsLock 等；单独按下不打断联想或上文）
     Modifier,
     /// 其余引擎不关心的功能键（F1..F12、Home、End、Insert 等）
@@ -40,7 +44,15 @@ impl Key {
 
     /// 是否为修饰键（Shift / Ctrl / Alt / Super / CapsLock 等）
     pub const fn is_modifier(self) -> bool {
-        matches!(self, Self::Shift | Self::Modifier)
+        matches!(
+            self,
+            Self::Shift | Self::ShiftLeft | Self::ShiftRight | Self::Modifier
+        )
+    }
+
+    /// 是否为任意 Shift 键（左 / 右 / 通用）
+    pub const fn is_shift(self) -> bool {
+        matches!(self, Self::Shift | Self::ShiftLeft | Self::ShiftRight)
     }
 
     /// 是否为可打印半角字符（ASCII 0x20..=0x7e：字母、数字、标点、空格）
@@ -74,7 +86,8 @@ impl Key {
             xkb::END => Self::End,
             xkb::PAGE_UP => Self::PageUp,
             xkb::PAGE_DOWN => Self::PageDown,
-            xkb::SHIFT_L | xkb::SHIFT_R => Self::Shift,
+            xkb::SHIFT_L => Self::ShiftLeft,
+            xkb::SHIFT_R => Self::ShiftRight,
             // 其余修饰键：Control / Caps_Lock / Shift_Lock / Meta / Alt / Super / Hyper / Level3
             0xffe3..=0xffee | 0xfe03 => Self::Modifier,
             xkb::KP_1..=xkb::KP_9 => Self::KeypadDigit((keysym - xkb::KP_1 + 1) as u8),
@@ -178,8 +191,11 @@ mod tests {
         assert_eq!(Key::from_xkb_keysym(xkb::RETURN), Key::Enter);
         assert_eq!(Key::from_xkb_keysym(xkb::KP_ENTER), Key::Enter);
         assert_eq!(Key::from_xkb_keysym(xkb::ISO_LEFT_TAB), Key::BackTab);
-        assert_eq!(Key::from_xkb_keysym(xkb::SHIFT_L), Key::Shift);
-        assert_eq!(Key::from_xkb_keysym(xkb::SHIFT_R), Key::Shift);
+        assert_eq!(Key::from_xkb_keysym(xkb::SHIFT_L), Key::ShiftLeft);
+        assert_eq!(Key::from_xkb_keysym(xkb::SHIFT_R), Key::ShiftRight);
+        assert!(Key::ShiftLeft.is_shift());
+        assert!(Key::ShiftRight.is_shift());
+        assert!(Key::Shift.is_shift());
         assert_eq!(Key::from_xkb_keysym(0xffe3), Key::Modifier); // Control_L
         assert_eq!(Key::from_xkb_keysym(0xffe5), Key::Modifier); // Caps_Lock
         assert_eq!(Key::from_xkb_keysym(0xffbe), Key::Other); // F1

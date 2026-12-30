@@ -4,6 +4,8 @@ use std::error::Error;
 
 use wayland_client::QueueHandle;
 use wayland_client::protocol::{wl_compositor, wl_output, wl_seat, wl_shm};
+use wayland_protocols::wp::fractional_scale::v1::client::wp_fractional_scale_manager_v1 as frac_manager;
+use wayland_protocols::wp::viewporter::client::wp_viewporter;
 use wayland_protocols_misc::zwp_input_method_v2::client::{
     zwp_input_method_keyboard_grab_v2 as grab, zwp_input_method_manager_v2 as im_manager,
     zwp_input_method_v2 as im,
@@ -16,11 +18,13 @@ use crate::control::Control;
 use crate::keyboard::Keyboard;
 use crate::popup::PopupSurface;
 use crate::repeat::Repeat;
+use crate::tray::TrayHandle;
 use crate::{
-    NOTICE_DURATION, WATCH_INTERVAL, is_password_purpose, is_sensitive_content, theme, watch,
+    NOTICE_DURATION, WATCH_INTERVAL, is_english_purpose, is_password_purpose, is_sensitive_content,
+    theme, watch,
 };
 use pliers_engine::skin::SystemColorScheme;
-use pliers_engine::{Action, Config, Engine, KeyInput, Preedit};
+use pliers_engine::{Action, Config, Engine, KeyInput, Mode, Preedit};
 use pliers_popup::Painter;
 
 #[derive(Default)]
@@ -40,6 +44,9 @@ pub(crate) struct State {
     pub(crate) vk_manager: Option<vk_manager::ZwpVirtualKeyboardManagerV1>,
     pub(crate) compositor: Option<wl_compositor::WlCompositor>,
     pub(crate) shm: Option<wl_shm::WlShm>,
+    /// 可选 `wp_viewporter` + `wp_fractional_scale_manager_v1`（用于 1.25x/1.5x 分数缩放点对点清晰渲染）
+    pub(crate) viewporter: Option<wp_viewporter::WpViewporter>,
+    pub(crate) fractional_scale_manager: Option<frac_manager::WpFractionalScaleManagerV1>,
     /// 所有输出（一个显示器一个），只为读它们的缩放
     pub(crate) outputs: Vec<wl_output::WlOutput>,
     /// 每个输出的缩放，下标跟 `outputs` 对齐
@@ -55,6 +62,8 @@ pub(crate) struct State {
     pub(crate) pending_content_purpose: u32,
     pub(crate) active_content_hint: u32,
     pub(crate) active_content_purpose: u32,
+    /// 因 URL/Email/Terminal/Number 输入框自动临时切英文前保存的原模式，离开后自动恢复
+    pub(crate) auto_english_saved_mode: Option<Mode>,
     /// 收到过几次 `done`；`commit` 的 serial 必须等于这个数
     pub(crate) serial: u32,
     /// 最近一次按键的合成器时间戳，转发按键时要带上
@@ -100,6 +109,8 @@ pub(crate) struct State {
     pub(crate) system_theme: SystemColorScheme,
     /// XDG Portal 系统主题变更监听器
     pub(crate) theme_watcher: Option<theme::Watcher>,
+    /// 事件驱动托盘推送句柄（模式/配置/主题变化时瞬时推送，0 空闲轮询）
+    pub(crate) tray: Option<TrayHandle>,
     pub(crate) debug: bool,
     pub(crate) quit: bool,
 }
@@ -119,6 +130,23 @@ impl State {
 
     pub(crate) fn is_sensitive_field(&self) -> bool {
         is_sensitive_content(self.active_content_hint, self.active_content_purpose)
+    }
+
+    pub(crate) fn is_english_purpose_field(&self) -> bool {
+        self.config.engine.auto_english_purpose
+            && !self.is_password_field()
+            && is_english_purpose(self.active_content_purpose)
+    }
+
+    /// 推送最新状态给托盘线程（事件驱动，空闲 0 唤醒、变化 0ms 瞬时同步）
+    pub(crate) fn notify_tray(&mut self) {
+        if self.tray.is_none() {
+            return;
+        }
+        let reply = format!("OK\t{}", self.status_fields());
+        if let Some(tray) = &self.tray {
+            tray.push_status(&reply);
+        }
     }
 
     pub(crate) fn handle_key(&mut self, keycode: u32, keysym: u32, pressed: bool) {
@@ -181,8 +209,11 @@ impl State {
         // 别的按键一来就把提示收掉（候选框得跟引擎的当前状态一致）
         let mode_now = self.engine().mode();
         if mode_now != mode_before {
+            // 用户在临时英文框内手动切了模式，尊重手动选择不再自动覆盖恢复
+            self.auto_english_saved_mode = None;
             self.set_preedit(&Preedit::default());
             self.show_notice(mode_now.label());
+            self.notify_tray();
         } else if let Some(text) = notice {
             self.show_notice(&text);
         } else if pressed && self.notice {
@@ -202,6 +233,7 @@ impl State {
             return;
         }
         let scale = self.scale();
+        let scale_override = self.scale_override;
         let State {
             popup: Some(popup),
             painter: Some(painter),
@@ -210,7 +242,7 @@ impl State {
         else {
             return;
         };
-        popup.show_notice(painter, text, scale);
+        popup.show_notice(painter, text, scale, scale_override);
         self.notice = true;
         self.notice_until = Some(std::time::Instant::now() + NOTICE_DURATION);
     }
@@ -335,6 +367,7 @@ impl State {
         self.notice = false;
         self.notice_until = None;
         let scale = self.scale();
+        let scale_override = self.scale_override;
         // 分开借 State 里的两个字段：一个要改，一个只读
         let State {
             popup: Some(popup),
@@ -347,7 +380,7 @@ impl State {
         if preedit.candidates.is_empty() {
             popup.hide();
         } else {
-            popup.show(painter, preedit, scale);
+            popup.show(painter, preedit, scale, scale_override);
         }
     }
 
@@ -362,7 +395,7 @@ impl State {
             .clamp(1, 4)
     }
 
-    /// 建候选框：一个 input_popup role 的 surface + 一堆 shm 缓冲区
+    /// 建候选框：一个 input_popup role 的 surface + 一堆 shm 缓冲区（按合成器能力挂上分数缩放协议）
     pub(crate) fn create_popup(
         &self,
         im_obj: &im::ZwpInputMethodV2,
@@ -370,7 +403,14 @@ impl State {
     ) -> Result<PopupSurface, Box<dyn Error>> {
         let compositor = self.compositor.as_ref().ok_or("合成器没有 wl_compositor")?;
         let shm = self.shm.as_ref().ok_or("合成器没有 wl_shm")?;
-        PopupSurface::new(compositor, shm, im_obj, qh)
+        PopupSurface::new(
+            compositor,
+            shm,
+            im_obj,
+            self.viewporter.as_ref(),
+            self.fractional_scale_manager.as_ref(),
+            qh,
+        )
     }
 
     /// 把按键原样交给应用（通过虚拟键盘）

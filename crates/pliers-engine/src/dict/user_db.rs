@@ -4,6 +4,7 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 
 use super::{
     ClearScope, Dict, MAX_USER_BIGRAMS, MAX_USER_WORDS, RECENCY_1H, RECENCY_10M, RECENCY_24H,
@@ -207,6 +208,289 @@ pub fn prune_user_data_at(user_path: &Path) -> Result<usize> {
     drop(conn);
     restrict_private_permissions(user_path);
     Ok(removed)
+}
+
+/// `user.db` 跨设备备份与同步快照（可由 CLI 序列化为 JSON）
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserBackup {
+    /// 快照格式版本号（当前为 1）
+    pub version: u32,
+    #[serde(default)]
+    pub words: Vec<UserWordRow>,
+    #[serde(default)]
+    pub code_words: Vec<UserCodeWordRow>,
+    #[serde(default)]
+    pub phrases: Vec<UserPhraseRow>,
+    #[serde(default)]
+    pub bigrams: Vec<UserBigramRow>,
+    #[serde(default)]
+    pub hidden: Vec<UserHiddenRow>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserWordRow {
+    pub text: String,
+    pub count: i64,
+    pub last_used: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserCodeWordRow {
+    pub code: String,
+    pub text: String,
+    pub count: i64,
+    pub last_used: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserPhraseRow {
+    pub code: String,
+    pub text: String,
+    pub count: i64,
+    pub last_used: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserBigramRow {
+    pub prev: String,
+    pub next: String,
+    pub count: i64,
+    pub last_used: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UserHiddenRow {
+    pub code: String,
+    pub text: String,
+}
+
+/// 导入结果摘要
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct UserImportReport {
+    pub words: usize,
+    pub code_words: usize,
+    pub phrases: usize,
+    pub bigrams: usize,
+    pub hidden: usize,
+}
+
+impl UserImportReport {
+    pub fn total(self) -> usize {
+        self.words + self.code_words + self.phrases + self.bigrams + self.hidden
+    }
+}
+
+/// 导出 `user.db` 的全部个人学习数据（文件不存在时返回空快照）。
+pub fn export_user_data_at(user_path: &Path) -> Result<UserBackup> {
+    let mut backup = UserBackup {
+        version: 1,
+        ..UserBackup::default()
+    };
+    if !user_path.exists() {
+        return Ok(backup);
+    }
+    let conn = Connection::open(user_path)?;
+    ensure_standalone_user_tables(&conn)?;
+
+    {
+        let mut stmt = conn.prepare(
+            "SELECT text, count, last_used FROM user_word ORDER BY count DESC, last_used DESC",
+        )?;
+        let mut rows = stmt.query(())?;
+        while let Some(row) = rows.next()? {
+            backup.words.push(UserWordRow {
+                text: row.get(0)?,
+                count: row.get(1)?,
+                last_used: row.get(2)?,
+            });
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT code, text, count, last_used FROM user_code_word ORDER BY count DESC, last_used DESC",
+        )?;
+        let mut rows = stmt.query(())?;
+        while let Some(row) = rows.next()? {
+            backup.code_words.push(UserCodeWordRow {
+                code: row.get(0)?,
+                text: row.get(1)?,
+                count: row.get(2)?,
+                last_used: row.get(3)?,
+            });
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT code, text, count, last_used FROM user_phrase ORDER BY count DESC, last_used DESC",
+        )?;
+        let mut rows = stmt.query(())?;
+        while let Some(row) = rows.next()? {
+            backup.phrases.push(UserPhraseRow {
+                code: row.get(0)?,
+                text: row.get(1)?,
+                count: row.get(2)?,
+                last_used: row.get(3)?,
+            });
+        }
+    }
+    {
+        let mut stmt = conn.prepare(
+            "SELECT prev, next, count, last_used FROM user_bigram ORDER BY count DESC, last_used DESC",
+        )?;
+        let mut rows = stmt.query(())?;
+        while let Some(row) = rows.next()? {
+            backup.bigrams.push(UserBigramRow {
+                prev: row.get(0)?,
+                next: row.get(1)?,
+                count: row.get(2)?,
+                last_used: row.get(3)?,
+            });
+        }
+    }
+    {
+        let mut stmt = conn.prepare("SELECT code, text FROM user_hidden ORDER BY code, text")?;
+        let mut rows = stmt.query(())?;
+        while let Some(row) = rows.next()? {
+            backup.hidden.push(UserHiddenRow {
+                code: row.get(0)?,
+                text: row.get(1)?,
+            });
+        }
+    }
+    Ok(backup)
+}
+
+/// 将备份快照导入 `user.db`：
+/// - `replace = false`（默认）：智能合并，相同条目的 `count` 累加、`last_used` 取最新；
+/// - `replace = true`：先清空全部现有记录再导入。
+///
+/// 导入完成后自动执行权限收紧（`0600`）。
+pub fn import_user_data_at(
+    user_path: &Path,
+    backup: &UserBackup,
+    replace: bool,
+) -> Result<UserImportReport> {
+    if backup.version != 0 && backup.version != 1 {
+        return Err(format!("不支持的用户数据备份版本：{}", backup.version).into());
+    }
+    if let Some(dir) = user_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let conn = Connection::open(user_path)?;
+    ensure_standalone_user_tables(&conn)?;
+
+    conn.execute("BEGIN", ())?;
+    let res = (|| -> Result<UserImportReport> {
+        if replace {
+            conn.execute("DELETE FROM user_word", ())?;
+            conn.execute("DELETE FROM user_code_word", ())?;
+            conn.execute("DELETE FROM user_phrase", ())?;
+            conn.execute("DELETE FROM user_bigram", ())?;
+            conn.execute("DELETE FROM user_hidden", ())?;
+        }
+        let mut report = UserImportReport::default();
+
+        {
+            let mut stmt = conn.prepare(
+                "INSERT INTO user_word (text, count, last_used) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(text) DO UPDATE SET
+                   count = count + excluded.count,
+                   last_used = MAX(last_used, excluded.last_used)",
+            )?;
+            for row in &backup.words {
+                if row.text.is_empty() || row.count <= 0 {
+                    continue;
+                }
+                stmt.execute(rusqlite::params![row.text, row.count, row.last_used])?;
+                report.words += 1;
+            }
+        }
+        {
+            let mut stmt = conn.prepare(
+                "INSERT INTO user_code_word (code, text, count, last_used) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(code, text) DO UPDATE SET
+                   count = count + excluded.count,
+                   last_used = MAX(last_used, excluded.last_used)",
+            )?;
+            for row in &backup.code_words {
+                if row.code.is_empty() || row.text.is_empty() || row.count <= 0 {
+                    continue;
+                }
+                stmt.execute(rusqlite::params![
+                    row.code,
+                    row.text,
+                    row.count,
+                    row.last_used
+                ])?;
+                report.code_words += 1;
+            }
+        }
+        {
+            let mut stmt = conn.prepare(
+                "INSERT INTO user_phrase (code, text, count, last_used) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(code, text) DO UPDATE SET
+                   count = count + excluded.count,
+                   last_used = MAX(last_used, excluded.last_used)",
+            )?;
+            for row in &backup.phrases {
+                if row.code.is_empty() || row.text.is_empty() || row.count <= 0 {
+                    continue;
+                }
+                stmt.execute(rusqlite::params![
+                    row.code,
+                    row.text,
+                    row.count,
+                    row.last_used
+                ])?;
+                report.phrases += 1;
+            }
+        }
+        {
+            let mut stmt = conn.prepare(
+                "INSERT INTO user_bigram (prev, next, count, last_used) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(prev, next) DO UPDATE SET
+                   count = count + excluded.count,
+                   last_used = MAX(last_used, excluded.last_used)",
+            )?;
+            for row in &backup.bigrams {
+                if row.prev.is_empty() || row.next.is_empty() || row.count <= 0 {
+                    continue;
+                }
+                stmt.execute(rusqlite::params![
+                    row.prev,
+                    row.next,
+                    row.count,
+                    row.last_used
+                ])?;
+                report.bigrams += 1;
+            }
+        }
+        {
+            let mut stmt =
+                conn.prepare("INSERT OR IGNORE INTO user_hidden (code, text) VALUES (?1, ?2)")?;
+            for row in &backup.hidden {
+                if row.code.is_empty() || row.text.is_empty() {
+                    continue;
+                }
+                stmt.execute(rusqlite::params![row.code, row.text])?;
+                report.hidden += 1;
+            }
+        }
+        Ok(report)
+    })();
+
+    match res {
+        Ok(report) => {
+            conn.execute("COMMIT", ())?;
+            drop(conn);
+            restrict_private_permissions(user_path);
+            Ok(report)
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", ());
+            Err(e)
+        }
+    }
 }
 
 /// 根据 `last_used` 计算近期动态调频加分（`count == 0` 或无时间戳时为 0）

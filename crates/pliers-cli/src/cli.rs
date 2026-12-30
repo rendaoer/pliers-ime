@@ -89,7 +89,7 @@ pub enum Command {
     /// 交互式管理本地词包与本地构建（list / install / update / enable / disable / remove / import / build）
     Dict(DictArgs),
 
-    /// 交互式管理个人学习数据 user.db（stats / prune / clear）
+    /// 交互式管理个人学习数据 user.db（stats / prune / clear / export / import）
     User(UserArgs),
 
     /// 打印配置、词库、目录或遥控 socket 路径（支持 --json）
@@ -567,6 +567,19 @@ pub enum UserSub {
         /// 跳过确认提示
         #[arg(short = 'y', long)]
         yes: bool,
+    },
+    /// 将个人学习数据导出为 JSON 备份（省略路径输出到标准输出）
+    Export {
+        /// 目标文件路径（如 ~/pliers-user-backup.json；省略则输出到 stdout）
+        file: Option<PathBuf>,
+    },
+    /// 从 JSON 备份导入个人学习数据（默认智能合并，--replace 覆盖）
+    Import {
+        /// 备份 JSON 文件路径（传 `-` 从标准输入读取）
+        file: PathBuf,
+        /// 先清空现有数据再导入，而不是累加合并
+        #[arg(long)]
+        replace: bool,
     },
 }
 

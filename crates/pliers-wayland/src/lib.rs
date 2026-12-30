@@ -46,13 +46,31 @@ pub use pliers_engine;
 const KEYMAP_FORMAT_XKB_V1: u32 = 1;
 /// `zwp_text_input_v3.content_hint` 隐私相关位掩码（0x40 = hidden_text，0x80 = sensitive_data）
 const CONTENT_HINT_SENSITIVE_MASK: u32 = 0x40 | 0x80;
-/// `zwp_text_input_v3.content_purpose` 密码/PIN 枚举值（8 = password，9 = pin）
+/// `zwp_text_input_v3.content_purpose` 枚举值
+const CONTENT_PURPOSE_DIGITS: u32 = 2;
+const CONTENT_PURPOSE_NUMBER: u32 = 3;
+const CONTENT_PURPOSE_URL: u32 = 6;
+const CONTENT_PURPOSE_EMAIL: u32 = 7;
 const CONTENT_PURPOSE_PASSWORD: u32 = 8;
 const CONTENT_PURPOSE_PIN: u32 = 9;
+const CONTENT_PURPOSE_TERMINAL: u32 = 12;
 
 /// 是否为密码或 PIN 输入框：所有按键直接透传给应用，绝不组词也不记录
 const fn is_password_purpose(purpose: u32) -> bool {
     matches!(purpose, CONTENT_PURPOSE_PASSWORD | CONTENT_PURPOSE_PIN)
+}
+
+/// 是否为天然偏英文/数字/命令的标准输入框（URL 栏 / 邮箱 / 数字 / 终端）：
+/// 开启 `engine.auto_english_purpose` 时自动临时切换为英文模式，离开后恢复
+const fn is_english_purpose(purpose: u32) -> bool {
+    matches!(
+        purpose,
+        CONTENT_PURPOSE_DIGITS
+            | CONTENT_PURPOSE_NUMBER
+            | CONTENT_PURPOSE_URL
+            | CONTENT_PURPOSE_EMAIL
+            | CONTENT_PURPOSE_TERMINAL
+    )
 }
 
 /// 是否为敏感输入框（无痕/隐私窗口的 `sensitive_data`、`hidden_text`，或密码/PIN 框）：
@@ -181,14 +199,15 @@ pub fn run(config: Config, engine: Engine, options: Options) -> Result<(), Box<d
     // 第二次往返：等这两个对象在合成器那边建好，之后它才会给我们 activate
     queue.roundtrip(&mut state)?;
 
-    // 托盘图标（SNI）：有控制 socket 才起 —— 它靠 status/toggle 跟主循环说话。
-    // 放在两次往返**之后**：托盘一起来就会问 `status`，而这时候主循环还没开始
-    // `serve_control`，起太早客户端会干等读超时。起不来不影响打字，只是桌面的
-    // tray 里没有那个「中」/「英」。
+    // 托盘图标（SNI）：事件驱动推送，空闲 0 唤醒、切模式 0ms 瞬时刷新；
+    // 点击托盘菜单/左键切中英时通过控制 socket 回传给主循环。
+    // 起不来不影响打字，只是桌面的 tray 里没有那个「中」/「英」。
     if options.tray
         && let Some(control) = &state.control
     {
-        tray::spawn(control.path(), debug);
+        let sock_path = control.path().to_path_buf();
+        let initial_status = format!("OK\t{}", state.status_fields());
+        state.tray = tray::spawn(&sock_path, &initial_status, debug);
     }
 
     run_loop(&mut state, &mut queue)
@@ -424,5 +443,13 @@ mod tests {
         assert!(is_sensitive_content(0x40, 0)); // hidden_text
         assert!(is_sensitive_content(0, CONTENT_PURPOSE_PASSWORD));
         assert!(is_sensitive_content(0, CONTENT_PURPOSE_PIN));
+
+        assert!(!is_english_purpose(0)); // normal
+        assert!(is_english_purpose(CONTENT_PURPOSE_URL));
+        assert!(is_english_purpose(CONTENT_PURPOSE_EMAIL));
+        assert!(is_english_purpose(CONTENT_PURPOSE_DIGITS));
+        assert!(is_english_purpose(CONTENT_PURPOSE_NUMBER));
+        assert!(is_english_purpose(CONTENT_PURPOSE_TERMINAL));
+        assert!(!is_english_purpose(CONTENT_PURPOSE_PASSWORD));
     }
 }

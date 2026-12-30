@@ -1,9 +1,13 @@
 //! `pliers user`：用户个人学习数据（`user.db`）的查看、裁剪与隐私清理。
 
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, IsTerminal, Read, Write};
+use std::path::Path;
 
 use pliers_engine::Config;
-use pliers_engine::dict::{ClearScope, clear_user_data_at, prune_user_data_at, user_stats_at};
+use pliers_engine::dict::{
+    ClearScope, UserBackup, clear_user_data_at, export_user_data_at, import_user_data_at,
+    prune_user_data_at, user_stats_at,
+};
 use serde_json::json;
 
 use crate::cli::{UserArgs, UserSub};
@@ -20,6 +24,8 @@ pub fn command(args: &UserArgs) -> Result<()> {
         Some(UserSub::Stats { json }) => stats(*json),
         Some(UserSub::Prune) => prune(),
         Some(UserSub::Clear { scope, yes }) => clear(scope, *yes),
+        Some(UserSub::Export { file }) => export(file.as_deref()),
+        Some(UserSub::Import { file, replace }) => import(file, *replace),
     }
 }
 
@@ -78,6 +84,10 @@ fn stats(as_json: bool) -> Result<()> {
         println!(
             "  {}  隐私模式（暂停学习）",
             ui::command("pliers config set engine.learn false")
+        );
+        println!(
+            "  {}  导出/合并备份个人词频",
+            ui::command("pliers user export backup.json / pliers user import backup.json")
         );
     }
     Ok(())
@@ -331,6 +341,77 @@ fn clear(scope_name: &str, yes: bool) -> Result<()> {
         "{} 已清理「{}」共 {removed} 条记录，并完成 VACUUM 擦除（权限 0600）",
         ui::good("✓"),
         scope_label(scope)
+    );
+    Ok(())
+}
+
+fn export(dest: Option<&Path>) -> Result<()> {
+    let config = Config::load()?;
+    let path = config.user_path();
+    let backup = export_user_data_at(&path)?;
+    let json = serde_json::to_string_pretty(&backup)?;
+    match dest {
+        Some(file) if file.as_os_str() != "-" => {
+            if let Some(dir) = file.parent()
+                && !dir.as_os_str().is_empty()
+            {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(file, format!("{json}\n"))?;
+            pliers_engine::dict::restrict_private_permissions(file);
+            let total = backup.words.len()
+                + backup.code_words.len()
+                + backup.phrases.len()
+                + backup.bigrams.len()
+                + backup.hidden.len();
+            println!(
+                "{} 已导出 {total} 条个人学习数据到 {}（词频 {} · 按码词频 {} · 自造句 {} · 搭配 {} · 屏蔽 {}，权限 0600）",
+                ui::good("✓"),
+                file.display(),
+                backup.words.len(),
+                backup.code_words.len(),
+                backup.phrases.len(),
+                backup.bigrams.len(),
+                backup.hidden.len(),
+            );
+        }
+        _ => {
+            println!("{json}");
+        }
+    }
+    Ok(())
+}
+
+fn import(src: &Path, replace: bool) -> Result<()> {
+    let raw = if src.as_os_str() == "-" {
+        let mut buf = String::new();
+        io::stdin().read_to_string(&mut buf)?;
+        buf
+    } else {
+        std::fs::read_to_string(src)
+            .map_err(|e| format!("读不了备份文件 {}：{e}", src.display()))?
+    };
+    let backup: UserBackup =
+        serde_json::from_str(&raw).map_err(|e| format!("备份 JSON 格式有误：{e}"))?;
+    let config = Config::load()?;
+    let user_path = config.user_path();
+    let report = import_user_data_at(&user_path, &backup, replace)?;
+    reload_running_if_any();
+    let mode_label = if replace {
+        "覆盖导入"
+    } else {
+        "合并导入"
+    };
+    println!(
+        "{} 已{mode_label} {} 条记录到 {}（词频 {} · 按码词频 {} · 自造句 {} · 搭配 {} · 屏蔽 {}）",
+        ui::good("✓"),
+        report.total(),
+        user_path.display(),
+        report.words,
+        report.code_words,
+        report.phrases,
+        report.bigrams,
+        report.hidden,
     );
     Ok(())
 }

@@ -523,3 +523,51 @@ fn 切到英文之后换窗口还是英文() {
     engine.reset(); // 焦点换到别的应用
     assert_eq!(engine.mode(), Mode::English, "模式不该被失焦重置");
 }
+
+#[test]
+fn 轻按_shift_支持区分左右键与按住超时防误触() {
+    // 1. 仅允许左 Shift 切换：右 Shift 不触发
+    let settings = Settings {
+        toggle_keys: ToggleKeys::parse(&["lshift".to_string()]).unwrap(),
+        shift_tap_ms: 300,
+        ..Default::default()
+    };
+    let mut engine = engine_with(settings);
+    let rshift_down = key(crate::key::xkb::SHIFT_R);
+    let rshift_up = KeyInput {
+        pressed: false,
+        ..rshift_down
+    };
+    engine.on_key(rshift_down);
+    engine.on_key(rshift_up);
+    assert_eq!(
+        engine.mode(),
+        Mode::Chinese,
+        "仅配 lshift 时右 Shift 不应切换"
+    );
+
+    let lshift_down = key(crate::key::xkb::SHIFT_L);
+    let lshift_up = KeyInput {
+        pressed: false,
+        ..lshift_down
+    };
+    engine.on_key(lshift_down);
+    engine.on_key(lshift_up);
+    assert_eq!(engine.mode(), Mode::English, "轻按左 Shift 应切换成功");
+
+    // 2. 超时防误触：把阈值设为 20ms，按住 40ms 后松开不应切换
+    let slow_settings = Settings {
+        toggle_keys: ToggleKeys::parse(&["shift".to_string()]).unwrap(),
+        shift_tap_ms: 20,
+        ..Default::default()
+    };
+    let mut slow_engine = engine_with(slow_settings);
+    slow_engine.on_key(lshift_down);
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    slow_engine.on_key(lshift_up);
+    assert_eq!(
+        slow_engine.mode(),
+        Mode::Chinese,
+        "按住 Shift 超过 shift_tap_ms 后松手不应误切"
+    );
+}

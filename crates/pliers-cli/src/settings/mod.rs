@@ -189,6 +189,19 @@ impl SettingSpec {
             }
             ("engine.capital_english", "false") => "大写字母不自动切换为英文原文补全",
 
+            ("engine.toggle_keys", "lshift") => "仅轻按左 Shift 切换中英文",
+            ("engine.toggle_keys", "rshift") => "仅轻按右 Shift 切换中英文",
+            ("engine.auto_english_purpose", "true") => {
+                "进入地址栏 / 邮箱 / 终端等标准输入框时自动临时英文，离开恢复"
+            }
+            ("engine.auto_english_purpose", "false") => "不在特定类型输入框自动临时切换英文",
+            ("popup.preedit_pinyin", "true") => {
+                "双拼编码栏右侧附带解码全拼提示（如 ni hc · ni hao）"
+            }
+            ("popup.preedit_pinyin", "false") => "编码栏仅显示分组编码，不附带全拼提示（默认）",
+            ("popup.shadow", "true") => "候选框外围绘制柔和底部投影",
+            ("popup.shadow", "false") => "无外投影，保持紧凑贴边（默认）",
+
             _ => self.desc,
         }
     }
@@ -212,11 +225,13 @@ impl SettingSpec {
                 SchemeConfig::Wubi { .. } | SchemeConfig::Custom { .. } => "false".into(),
             },
             "scheme.fuzzy" => match &config.scheme {
-                SchemeConfig::FullPinyin { fuzzy, .. } => fuzzy.join(","),
+                SchemeConfig::FullPinyin { fuzzy, .. }
+                | SchemeConfig::DoublePinyin { fuzzy, .. } => fuzzy.join(","),
                 _ => String::new(),
             },
             "scheme.typo_correct" => match &config.scheme {
-                SchemeConfig::FullPinyin { typo_correct, .. } => typo_correct.to_string(),
+                SchemeConfig::FullPinyin { typo_correct, .. }
+                | SchemeConfig::DoublePinyin { typo_correct, .. } => typo_correct.to_string(),
                 _ => "false".into(),
             },
             "scheme.name" => match &config.scheme {
@@ -230,6 +245,8 @@ impl SettingSpec {
             "dict.max_candidates" => config.dict.max_candidates.to_string(),
             "dict.pool_size" => config.dict.pool_size.to_string(),
             "engine.toggle_keys" => config.engine.toggle_keys.join(","),
+            "engine.shift_tap_ms" => config.engine.shift_tap_ms.to_string(),
+            "engine.auto_english_purpose" => config.engine.auto_english_purpose.to_string(),
             "engine.page_keys" => config.engine.page_keys.join(","),
             "engine.left_right" => config.engine.left_right.as_str().to_string(),
             "engine.start_mode" => match config.engine.start_mode {
@@ -253,6 +270,8 @@ impl SettingSpec {
             "english.extra" => config.english.extra.clone(),
             "english.packs" => config.english.packs.join(","),
             "popup.theme" => config.popup.theme.clone(),
+            "popup.theme_light" => config.popup.theme_light.clone().unwrap_or_default(),
+            "popup.theme_dark" => config.popup.theme_dark.clone().unwrap_or_default(),
             "popup.layout" => config
                 .resolve_skin()
                 .map(|s| s.layout.as_str().to_string())
@@ -265,6 +284,14 @@ impl SettingSpec {
             "popup.show_preedit" => config
                 .resolve_skin()
                 .map(|s| s.show_preedit.to_string())
+                .unwrap_or_else(|_| "false".into()),
+            "popup.preedit_pinyin" => config
+                .resolve_skin()
+                .map(|s| s.preedit_pinyin.to_string())
+                .unwrap_or_else(|_| "false".into()),
+            "popup.shadow" => config
+                .resolve_skin()
+                .map(|s| s.shadow.to_string())
                 .unwrap_or_else(|_| "false".into()),
             _ => String::new(),
         }
@@ -308,7 +335,10 @@ mod tests {
                 ValueKind::Choice(opts) => opts[0],
                 ValueKind::Text => match spec.key {
                     "dict.pool_size" => "100",
+                    "engine.shift_tap_ms" => "300",
                     "popup.font_size" => "20",
+                    "popup.theme_light" => "catppuccin-latte",
+                    "popup.theme_dark" => "catppuccin-mocha",
                     "scheme.fuzzy" => "zh=z,in=ing",
                     "dict.packs" => "cn-base,cn-ext",
                     "english.packs" => "en-os,en-dev",

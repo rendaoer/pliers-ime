@@ -74,6 +74,11 @@ pub fn ink_bounds(rasters: &[Raster]) -> (f32, f32) {
     }
 }
 
+/// 光栅位图缓存上限（防止长期驻留进程缓存无限增长）
+const MAX_GLYPH_CACHE: usize = 4_096;
+/// 单字符字形覆盖结果缓存上限
+const MAX_CHAR_COVERAGE_CACHE: usize = 8_192;
+
 struct GlyphCache {
     context: ScaleContext,
     images: HashMap<CacheKey, Option<SwashImage>>,
@@ -92,6 +97,9 @@ impl GlyphCache {
         font_system: &mut FontSystem,
         cache_key: CacheKey,
     ) -> &Option<SwashImage> {
+        if self.images.len() >= MAX_GLYPH_CACHE && !self.images.contains_key(&cache_key) {
+            self.images.clear();
+        }
         self.images.entry(cache_key).or_insert_with(|| {
             let font = font_system.get_font(cache_key.font_id, cache_key.font_weight)?;
             let swash_font = font.as_swash();
@@ -163,6 +171,8 @@ impl Fallback for EmojiFirstFallback {
 struct FontState {
     font_system: FontSystem,
     glyph_cache: GlyphCache,
+    /// 单字符覆盖结果缓存：避免每次按键对候选池 50~90 个词重复走 HarfBuzz 完整整形
+    char_coverage: HashMap<char, bool>,
 }
 
 /// 候选框字体引擎（封装 `cosmic-text` 的 `FontSystem` + 支持可变字重轴的 `swash` 缓存，线程安全）
@@ -253,6 +263,7 @@ impl Font {
             state: Mutex::new(FontState {
                 font_system,
                 glyph_cache,
+                char_coverage: HashMap::new(),
             }),
         };
 
@@ -284,7 +295,9 @@ impl Font {
         self.covers_text(ch.encode_utf8(&mut s))
     }
 
-    /// 整段文本（含 ZWJ 组合 Emoji、生僻字等）能否完整整形出有效字形（不含 `.notdef` 缺字框）
+    /// 整段文本（含 ZWJ 组合 Emoji、生僻字等）能否完整整形出有效字形（不含 `.notdef` 缺字框）。
+    /// 对不含复杂组合序列（ZWJ / 变体选择符 / 肤色修饰符 / 区域指示符 / 组合附标）的常见中英文串，
+    /// 走单字符 `char_coverage` O(1) 缓存，大幅降低每次按键过滤候选池的 CPU 开销。
     pub fn covers_text(&self, text: &str) -> bool {
         let visible: String = text
             .chars()
@@ -300,27 +313,28 @@ impl Font {
         let Ok(mut state) = self.state.lock() else {
             return true;
         };
-        let mut buffer = Buffer::new(&mut state.font_system, Metrics::new(20.0, 28.0));
-        buffer.set_size(None, None);
-        buffer.set_text(&visible, &self.attrs(), Shaping::Advanced, None);
-        buffer.shape_until_scroll(&mut state.font_system, false);
-
-        let mut covered = vec![false; visible.len()];
-        let mut glyph_count = 0usize;
-        for run in buffer.layout_runs() {
-            for glyph in run.glyphs {
-                if glyph.glyph_id == 0 {
+        let attrs = self.attrs();
+        if !needs_cluster_shaping(&visible) {
+            for ch in visible.chars() {
+                if let Some(&ok) = state.char_coverage.get(&ch) {
+                    if !ok {
+                        return false;
+                    }
+                    continue;
+                }
+                let mut buf = [0u8; 4];
+                let ok = shape_is_covered(&mut state.font_system, ch.encode_utf8(&mut buf), &attrs);
+                if state.char_coverage.len() >= MAX_CHAR_COVERAGE_CACHE {
+                    state.char_coverage.clear();
+                }
+                state.char_coverage.insert(ch, ok);
+                if !ok {
                     return false;
                 }
-                let start = glyph.start.min(visible.len());
-                let end = glyph.end.min(visible.len());
-                for slot in &mut covered[start..end] {
-                    *slot = true;
-                }
-                glyph_count += 1;
             }
+            return true;
         }
-        glyph_count > 0 && covered.into_iter().all(|ok| ok)
+        shape_is_covered(&mut state.font_system, &visible, &attrs)
     }
 
     /// 一行字整形后的逻辑宽度（含字距与组合字形）
@@ -349,6 +363,7 @@ impl Font {
         let FontState {
             font_system,
             glyph_cache,
+            ..
         } = &mut *state;
 
         let mut buffer = Buffer::new(font_system, Metrics::new(size, size * 1.4));
@@ -403,6 +418,44 @@ impl Font {
     pub fn glyphs(&self, text: &str, size: f32) -> Vec<Raster> {
         self.rasterize(text, size).0
     }
+}
+
+fn shape_is_covered(font_system: &mut FontSystem, text: &str, attrs: &Attrs<'_>) -> bool {
+    let mut buffer = Buffer::new(font_system, Metrics::new(20.0, 28.0));
+    buffer.set_size(None, None);
+    buffer.set_text(text, attrs, Shaping::Advanced, None);
+    buffer.shape_until_scroll(font_system, false);
+
+    let mut covered = vec![false; text.len()];
+    let mut glyph_count = 0usize;
+    for run in buffer.layout_runs() {
+        for glyph in run.glyphs {
+            if glyph.glyph_id == 0 {
+                return false;
+            }
+            let start = glyph.start.min(text.len());
+            let end = glyph.end.min(text.len());
+            for slot in &mut covered[start..end] {
+                *slot = true;
+            }
+            glyph_count += 1;
+        }
+    }
+    glyph_count > 0 && covered.into_iter().all(|ok| ok)
+}
+
+/// 判断文本是否包含需要整串整形的组合序列（ZWJ 表情、变体选择符、肤色修饰、国旗区域码、组合附标）
+fn needs_cluster_shaping(text: &str) -> bool {
+    text.chars().any(|ch| {
+        let cp = ch as u32;
+        cp == 0x200D
+            || cp == 0x20E3
+            || is_variation_selector(ch)
+            || matches!(
+                cp,
+                0x0300..=0x036F | 0x1F1E6..=0x1F1FF | 0x1F3FB..=0x1F3FF
+            )
+    })
 }
 
 fn is_variation_selector(ch: char) -> bool {

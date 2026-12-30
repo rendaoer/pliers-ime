@@ -219,6 +219,8 @@ pub struct SkinFile {
     pub item_padding: Option<f32>,
     pub gap: Option<f32>,
     pub show_preedit: Option<bool>,
+    pub preedit_pinyin: Option<bool>,
+    pub shadow: Option<bool>,
     #[serde(default)]
     pub colors: ColorOverrides,
 }
@@ -240,6 +242,10 @@ pub struct ResolvedSkin {
     pub item_padding: f32,
     pub gap: f32,
     pub show_preedit: bool,
+    /// 开启 `show_preedit` 时，在双拼编码栏右侧额外显示解码拼音提示（如 `ni hc · ni hao`）
+    pub preedit_pinyin: bool,
+    /// 是否绘制候选框外围柔和底部阴影（默认关闭，保持紧凑无外边距；开启后浮起层次更明显）
+    pub shadow: bool,
     /// 如果来自外部皮肤文件，记录路径用于热监听
     pub source_path: Option<PathBuf>,
 }
@@ -267,6 +273,8 @@ impl ResolvedSkin {
             item_padding: 10.0,
             gap: 4.0,
             show_preedit: false,
+            preedit_pinyin: false,
+            shadow: false,
             source_path: None,
         })
     }
@@ -314,6 +322,12 @@ impl ResolvedSkin {
         }
         if let Some(v) = file.show_preedit {
             self.show_preedit = v;
+        }
+        if let Some(v) = file.preedit_pinyin {
+            self.preedit_pinyin = v;
+        }
+        if let Some(v) = file.shadow {
+            self.shadow = v;
         }
         Ok(())
     }
@@ -442,7 +456,20 @@ pub fn resolve_with_system(
 ) -> Result<ResolvedSkin, String> {
     let raw_name = popup.theme.trim();
     let name = if raw_name.is_empty() || is_auto_theme(raw_name) {
-        system.theme_name()
+        match system {
+            SystemColorScheme::Light => popup
+                .theme_light
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !is_auto_theme(s))
+                .unwrap_or(system.theme_name()),
+            SystemColorScheme::Dark => popup
+                .theme_dark
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !is_auto_theme(s))
+                .unwrap_or(system.theme_name()),
+        }
     } else {
         raw_name
     };
@@ -506,6 +533,12 @@ pub fn resolve_with_system(
     }
     if let Some(v) = popup.show_preedit {
         skin.show_preedit = v;
+    }
+    if let Some(v) = popup.preedit_pinyin {
+        skin.preedit_pinyin = v;
+    }
+    if let Some(v) = popup.shadow {
+        skin.shadow = v;
     }
     popup.colors.apply(&mut skin.colors)?;
 

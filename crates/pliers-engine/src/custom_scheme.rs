@@ -62,6 +62,9 @@ pub struct CustomSchemeFile {
     /// 模糊音规则列表（如 `["zh=z", "ch=c", "sh=s", "in=ing", "en=eng", "an=ang", "l=n"]`）
     #[serde(default)]
     pub fuzzy: Vec<String>,
+    /// 是否开启拼写纠错（默认 true）
+    #[serde(default = "default_true")]
+    pub typo_correct: bool,
 }
 
 fn default_kind() -> String {

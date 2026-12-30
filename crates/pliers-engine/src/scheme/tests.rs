@@ -143,12 +143,74 @@ fn 全拼分得清拼音和英文() {
 #[test]
 fn 双拼和码表也分得清() {
     let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true);
-    // 两键一组解完了 = 在打中文；解不完 = 不是
+    // 两键一组解完了 = 在打中文；前面解完且末尾奇数键为合法声母首键（nih / wom / key）同样在打中文，
+    // 避免双拼敲到奇数键时英文补全突然闪跳抢首位
     assert!(flypy.looks_pinyin("nihc"), "你好");
-    assert!(!flypy.looks_pinyin("nih"), "还差一个键");
-    assert!(!flypy.looks_pinyin("hello"), "解不出来的键");
+    assert!(flypy.looks_pinyin("nih"), "你好敲到第 3 键，仍在打中文");
+    assert!(
+        flypy.looks_pinyin("wom"),
+        "我们敲到第 3 键，不该被 woman 抢位"
+    );
+    assert!(
+        flypy.looks_pinyin("key"),
+        "可以敲到第 3 键，不该被 key 抢位"
+    );
+    assert!(!flypy.looks_pinyin("hello"), "解不出来的键 → 打英文");
+    assert!(!flypy.looks_pinyin("rust"), "解不出来的键 → 打英文");
+    assert!(!flypy.looks_pinyin("ok"), "非法两键对 → 打英文");
     // 码表：敲什么都是码，不掺英文
     assert!(CodeTable::new("wubi").looks_pinyin("hello"));
+}
+
+#[test]
+fn 双拼支持模糊音_颠倒纠错与编码分隔提示() {
+    let dict = sample_dict();
+    // 1. 模糊音：zh=z，小鹤里 `zhong`=`vs`、`zong`=`zs`
+    let fuzzy = FuzzyRules::parse(&["zh=z".to_string()]).unwrap();
+    let flypy_fuzzy =
+        DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true).with_fuzzy(fuzzy);
+    let codes = flypy_fuzzy.lookup_codes("vs");
+    assert!(codes.contains(&"zhong".to_string()), "{codes:?}");
+    assert!(codes.contains(&"zong".to_string()), "{codes:?}");
+
+    // 2. 相邻键颠倒纠错：小鹤 `bung`（不能）前两键敲反成 `ubng`（`ub` 为非法小鹤音节）
+    let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true);
+    assert!(flypy.decode_pairs("ubng").is_none());
+    let out: Vec<String> = flypy
+        .candidates(&dict, "ubng", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(
+        out.contains(&"不能".to_string()),
+        "ubng 应纠错出不能：{out:?}"
+    );
+
+    // 关闭 typo_correct 后不再纠错
+    let no_corr = flypy.with_typo_correct(false);
+    let out_off: Vec<String> = no_corr
+        .candidates(&dict, "ubng", 9)
+        .into_iter()
+        .map(|c| c.text)
+        .collect();
+    assert!(
+        !out_off.contains(&"不能".to_string()),
+        "关闭纠错后不应给出不能：{out_off:?}"
+    );
+
+    // 3. 预编辑两键分组 + 光标位置映射 + 全拼提示
+    let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), &syllables(), true);
+    assert_eq!(flypy.format_preedit("ni", 2), None);
+    assert_eq!(
+        flypy.format_preedit("nihcma", 4),
+        Some(("ni hc ma".to_string(), 5))
+    );
+    assert_eq!(
+        flypy.format_preedit("nihcma", 6),
+        Some(("ni hc ma".to_string(), 8))
+    );
+    assert_eq!(flypy.pinyin_hint("nihc").as_deref(), Some("ni hao"));
+    assert_eq!(flypy.pinyin_hint("ni"), None);
 }
 
 #[test]

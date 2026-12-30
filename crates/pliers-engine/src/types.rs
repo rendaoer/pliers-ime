@@ -35,8 +35,12 @@ impl Mode {
 pub struct ToggleKeys {
     /// Ctrl + 空格（中文输入法的老习惯）
     pub ctrl_space: bool,
-    /// 轻按一下 Shift（按下到抬起之间没按别的键）
+    /// 是否启用任意轻按 Shift 切换（左右任一启用时均为 `true`，保持兼容）
     pub shift_tap: bool,
+    /// 允许轻按左 Shift 切换
+    pub shift_left: bool,
+    /// 允许轻按右 Shift 切换
+    pub shift_right: bool,
 }
 
 impl Default for ToggleKeys {
@@ -45,6 +49,8 @@ impl Default for ToggleKeys {
         Self {
             ctrl_space: true,
             shift_tap: false,
+            shift_left: false,
+            shift_right: false,
         }
     }
 }
@@ -55,14 +61,28 @@ impl ToggleKeys {
         let mut parsed = ToggleKeys {
             ctrl_space: false,
             shift_tap: false,
+            shift_left: false,
+            shift_right: false,
         };
         for key in keys {
             match key.trim().to_ascii_lowercase().as_str() {
                 "ctrl+space" => parsed.ctrl_space = true,
-                "shift" => parsed.shift_tap = true,
+                "shift" => {
+                    parsed.shift_tap = true;
+                    parsed.shift_left = true;
+                    parsed.shift_right = true;
+                }
+                "lshift" | "shift_l" | "left_shift" => {
+                    parsed.shift_tap = true;
+                    parsed.shift_left = true;
+                }
+                "rshift" | "shift_r" | "right_shift" => {
+                    parsed.shift_tap = true;
+                    parsed.shift_right = true;
+                }
                 other => {
                     return Err(format!(
-                        "不认识的切换键 {other:?}：可以写 \"ctrl+space\" 或 \"shift\"，                         不想要切换键就写空数组"
+                        "不认识的切换键 {other:?}：可以写 \"ctrl+space\"、\"shift\"、\"lshift\" 或 \"rshift\"，不想要切换键就写空数组"
                     ));
                 }
             }
@@ -72,6 +92,20 @@ impl ToggleKeys {
 
     pub fn enabled(&self) -> bool {
         self.ctrl_space || self.shift_tap
+    }
+
+    /// 该按键是否命中当前配置的轻按 Shift 切换规则
+    pub fn matches_shift(&self, key: crate::Key) -> bool {
+        if !self.shift_tap {
+            return false;
+        }
+        let any_side = !self.shift_left && !self.shift_right;
+        match key {
+            crate::Key::Shift => true,
+            crate::Key::ShiftLeft => any_side || self.shift_left,
+            crate::Key::ShiftRight => any_side || self.shift_right,
+            _ => false,
+        }
     }
 }
 
@@ -223,6 +257,10 @@ pub struct Settings {
     pub pool: usize,
     /// 用哪些键切中英文
     pub toggle_keys: ToggleKeys,
+    /// 轻按 Shift 切中英文的最大按住时长（毫秒，默认 300；0 表示不限制）
+    pub shift_tap_ms: u64,
+    /// 遇到 URL / Email / Number / Terminal 等标准输入框时自动临时切英文
+    pub auto_english_purpose: bool,
     /// 用哪些键在候选框里整页翻页
     pub page_keys: PageKeys,
     /// 组词中 `←` / `→` 方向键的行为（`cursor` 编码光标编辑 | `candidate` 逐个选词）
@@ -259,6 +297,8 @@ impl Default for Settings {
             capital_english: false,
             pool: 90,
             toggle_keys: ToggleKeys::default(),
+            shift_tap_ms: 300,
+            auto_english_purpose: true,
             page_keys: PageKeys::default(),
             left_right: LeftRightMode::default(),
             start_mode: Mode::Chinese,
@@ -315,6 +355,12 @@ pub struct Preedit {
     pub text: String,
     /// 编码编辑光标在 `text` 中的 UTF-8 字节偏移（默认在末尾 `text.len()`）
     pub cursor_byte: usize,
+    /// 候选框顶部编码栏的格式化展示串（如双拼按音节分组 `ni hc ma`；None 时回退 `text`）
+    pub display_text: Option<String>,
+    /// 编码编辑光标在 `display_text` 中的 UTF-8 字节偏移
+    pub display_cursor_byte: Option<usize>,
+    /// 可选解码拼音提示（如双拼 `nihc` → `"ni hao"`，由 `popup.preedit_pinyin` 控制显示）
+    pub pinyin_hint: Option<String>,
     /// **当前这一页**的候选词。空 = 没在组词
     pub candidates: Vec<String>,
     /// 这一页里选中的是第几个（从 0 开始）

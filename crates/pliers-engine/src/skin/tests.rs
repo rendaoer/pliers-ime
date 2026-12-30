@@ -42,3 +42,21 @@ fn 皮肤模板解析合法且支持继承和内联覆盖() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn auto_主题支持自定义浅色与深色皮肤组合() {
+    let popup = PopupConfig {
+        theme: "auto".to_string(),
+        theme_light: Some("catppuccin-latte".to_string()),
+        theme_dark: Some("catppuccin-mocha".to_string()),
+        shadow: Some(true),
+        preedit_pinyin: Some(true),
+        ..PopupConfig::default()
+    };
+    let light = resolve_with_system(&popup, SystemColorScheme::Light).unwrap();
+    let dark = resolve_with_system(&popup, SystemColorScheme::Dark).unwrap();
+    assert_eq!(light.name, "catppuccin-latte");
+    assert_eq!(dark.name, "catppuccin-mocha");
+    assert!(light.shadow && light.preedit_pinyin);
+    assert!(dark.shadow && dark.preedit_pinyin);
+}

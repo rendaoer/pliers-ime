@@ -125,6 +125,7 @@ impl State {
                     Ok(()) => {
                         // 文件是我们刚写的：把 mtime 记下来，别再让自动重读白跑一遍
                         self.config_stamp = watch_stamp(&self.config);
+                        self.notify_tray();
                         format!("OK\tchanged={key} = {value}")
                     }
                     Err(e) => {
@@ -197,6 +198,7 @@ impl State {
                 self.sync_popup(&preedit);
             }
         }
+        self.notify_tray();
     }
 
     /// 配置文件、词包目录/词库、短语文件、自定义皮肤或自定义方案变化时自动热重载。
@@ -272,6 +274,7 @@ impl State {
             let preedit = self.engine().preedit();
             self.set_preedit(&preedit);
         }
+        self.notify_tray();
         Ok(())
     }
 
@@ -303,6 +306,7 @@ impl State {
                 if let Some(watcher) = self.file_watcher.as_mut() {
                     watcher.sync_paths(&self.config.watched_paths());
                 }
+                self.notify_tray();
                 format!(
                     "OK\tchanged={key} = {value}{}\t{}",
                     self.status_note(key),
@@ -319,6 +323,7 @@ impl State {
     /// 切到指定模式：正在组的半截拼音先上屏（跟 Ctrl+空格 一个规矩），
     /// `quiet` 时不弹「中/英」提示。返回控制 socket 的一行回复。
     fn switch_mode(&mut self, mode: Mode, quiet: bool) -> String {
+        self.auto_english_saved_mode = None;
         let leftover = self.engine().take_raw();
         self.engine().set_mode(mode);
         if let Some(text) = leftover {
@@ -327,11 +332,12 @@ impl State {
         if !quiet {
             self.show_notice(mode.label());
         }
+        self.notify_tray();
         format!("OK\tmode={}", mode.label())
     }
 
     /// 现状：tab 分隔的 `名=值`，排版（换行、对齐）交给命令行
-    fn status_fields(&mut self) -> String {
+    pub(crate) fn status_fields(&mut self) -> String {
         // 先把要用的几样读出来，再借引擎（不然同时可变 + 不可变借用 self）
         let mode = self.engine().mode().label();
         let scheme_label = self.engine().scheme_label();
@@ -376,14 +382,18 @@ impl State {
                 *typo_correct,
             ),
             pliers_engine::SchemeConfig::DoublePinyin {
-                layout, sentence, ..
+                layout,
+                sentence,
+                fuzzy,
+                typo_correct,
+                ..
             } => (
                 "double-pinyin",
                 layout.clone(),
                 String::new(),
                 *sentence,
-                String::new(),
-                false,
+                fuzzy.join(","),
+                *typo_correct,
             ),
             pliers_engine::SchemeConfig::Wubi { name, .. } => (
                 "wubi",
@@ -431,6 +441,11 @@ impl State {
             format!("candidates={}", config.dict.max_candidates),
             format!("pool={}", config.dict.pool_size),
             format!("toggle={}", config.engine.toggle_keys.join(",")),
+            format!("shift_tap_ms={}", config.engine.shift_tap_ms),
+            format!(
+                "auto_english_purpose={}",
+                config.engine.auto_english_purpose
+            ),
             format!("page_keys={}", config.engine.page_keys.join(",")),
             format!("left_right={}", config.engine.left_right.as_str()),
             format!(
@@ -457,6 +472,14 @@ impl State {
             format!("dict_packs={}", config.dict.packs.join(",")),
             format!("english_packs={}", config.english.packs.join(",")),
             format!("popup_theme={}", config.popup.theme),
+            format!(
+                "popup_theme_light={}",
+                config.popup.theme_light.as_deref().unwrap_or("")
+            ),
+            format!(
+                "popup_theme_dark={}",
+                config.popup.theme_dark.as_deref().unwrap_or("")
+            ),
             format!("system_theme={}", self.system_theme.as_str()),
             format!("effective_theme={}", resolved_skin.name),
             format!("popup_layout={}", resolved_skin.layout.as_str()),
@@ -464,6 +487,8 @@ impl State {
             format!("popup_font_actual={actual_font}"),
             format!("popup_font_size={}", resolved_skin.font_size),
             format!("popup_show_preedit={}", resolved_skin.show_preedit),
+            format!("popup_preedit_pinyin={}", resolved_skin.preedit_pinyin),
+            format!("popup_shadow={}", resolved_skin.shadow),
             format!("english_limit={}", config.english.limit),
             format!("english_path={}", config.english.path),
             format!("english_extra={}", config.english.extra),
@@ -529,6 +554,11 @@ impl State {
 fn is_clearable_key(key: &str) -> bool {
     matches!(
         key,
-        "popup.font" | "english.extra" | "scheme.fuzzy" | "engine.snippets"
+        "popup.font"
+            | "popup.theme_light"
+            | "popup.theme_dark"
+            | "english.extra"
+            | "scheme.fuzzy"
+            | "engine.snippets"
     )
 }

@@ -5,7 +5,9 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+readme.workspace = true
 keywords.workspace = true
+categories.workspace = true
 
 [[bin]]
 # 包名要避让 crates.io 上的 pliers（已被占），但命令还是短的

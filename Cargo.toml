@@ -11,7 +11,9 @@ edition = "2024"
 #（它是 GPL-3.0 语料 rime-frost 的衍生作品，见 docs/dictionary.md）
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/rendaoer/pliers-ime"
+readme = "README.md"
 keywords = ["input-method", "wayland", "ime", "pinyin", "chinese"]
+categories = ["internationalization", "text-processing", "command-line-utilities"]
 
 # 开发构建也开优化。输入法每敲一个键都要切词 + 查好几次库，opt-level=0 时
 # 实测一次按键 40–90ms（`cargo run` 起来会觉得"打字发涩"），开到 2 之后

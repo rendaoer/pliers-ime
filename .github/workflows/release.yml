@@ -1,7 +1,8 @@
 # 软件版本发布工作流：
-#   推送 v* tag（如 v0.9.2 / v1.0.0）自动执行版本一致性校验、测试、
-#   Linux x86_64 / aarch64 双架构预编译打包，并创建 GitHub Release。
-#   也可在 Actions 页面手动触发（workflow_dispatch）进行构建演练，不会发布 Release。
+#   推送 v* tag（如 v0.10.0 / v1.0.0）自动执行版本一致性校验、测试、
+#   Linux x86_64 / aarch64 双架构预编译打包、创建 GitHub Release，
+#   并在配置了 CARGO_REGISTRY_TOKEN 时自动按拓扑顺序发布全部 crate 至 crates.io。
+#   也可在 Actions 页面手动触发（workflow_dispatch）进行构建演练，不会发布 Release 或 crates.io。
 name: Release
 
 on:
@@ -211,6 +212,7 @@ jobs:
               echo "### 下载与校验"
               echo ""
               echo "- 预编译压缩包包含 \`bin/pliers\`、\`bin/pliers-dict\` 与 \`completions/\`（Bash / Zsh / Fish / Nushell）"
+              echo "- 也可通过 Cargo 安装：\`cargo install pliers-ime\`（工具：\`cargo install pliers-dict\`）"
               echo "- 动态库依赖：仅需系统安装 \`libxkbcommon\` 与 \`sqlite3\`"
               echo "- 首次安装后运行 \`pliers init\` 即可交互配置并下载词库（词库独立托管于 [\`dict-latest\`](https://github.com/${{ github.repository }}/releases/tag/dict-latest)）"
             } >> release-notes.md
@@ -231,3 +233,106 @@ jobs:
             dist/*.tar.gz
             dist/*.tar.gz.sha256
             dist/SHA256SUMS.txt
+
+  publish-crates:
+    name: 发布至 crates.io
+    if: ${{ github.ref_type == 'tag' && needs.verify.outputs.is_prerelease == 'false' }}
+    needs: [verify, publish]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 检查 CARGO_REGISTRY_TOKEN
+        id: token_check
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "::notice::未配置 CARGO_REGISTRY_TOKEN Secret，跳过 crates.io 发布。"
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: 安装编译与验证依赖
+        if: ${{ steps.token_check.outputs.enabled == 'true' }}
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libxkbcommon-dev \
+            libsqlite3-dev \
+            pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: ${{ steps.token_check.outputs.enabled == 'true' }}
+
+      - name: 缓存 cargo
+        if: ${{ steps.token_check.outputs.enabled == 'true' }}
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: release-crates-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            release-crates-${{ runner.os }}-
+
+      - name: 按依赖顺序发布全部 crate 至 crates.io
+        if: ${{ steps.token_check.outputs.enabled == 'true' }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 前 5 个构成完整的 pliers-ime 依赖链（恰好落在 crates.io 首次新包 burst=5 限额内），
+          # 第 6 个独立工具 pliers-dict 若在首次发新包时遇到 429 速率限制会自动等待并重试。
+          CRATES=(
+            pliers-engine
+            pliers-popup
+            pliers-wayland
+            pliers-cli
+            pliers-ime
+            pliers-dict
+          )
+
+          publish_one() {
+            local crate="$1"
+            local attempt=1
+            local max_attempts=8
+            while [ "$attempt" -le "$max_attempts" ]; do
+              echo "==> 发布 ${crate}（第 ${attempt}/${max_attempts} 次尝试）"
+              local log
+              log=$(mktemp)
+              if cargo publish --locked -p "$crate" 2>&1 | tee "$log"; then
+                rm -f "$log"
+                echo "✓ ${crate} 发布成功"
+                return 0
+              fi
+
+              if grep -qiE "already (uploaded|exists)" "$log"; then
+                rm -f "$log"
+                echo "✓ ${crate} 该版本已存在于 crates.io，跳过"
+                return 0
+              elif grep -qiE "429|too many requests|try again after" "$log"; then
+                rm -f "$log"
+                echo "::warning::${crate} 触发 crates.io 首次发包速率限制（429），等待 615 秒后重试..."
+                sleep 615
+              elif grep -qiE "failed to select a version|no matching package" "$log"; then
+                rm -f "$log"
+                echo "等待 crates.io 索引同步上游依赖，15 秒后重试..."
+                sleep 15
+              else
+                rm -f "$log"
+                echo "::error::发布 ${crate} 失败"
+                return 1
+              fi
+              attempt=$((attempt + 1))
+            done
+            echo "::error::发布 ${crate} 超过最大重试次数"
+            return 1
+          }
+
+          for crate in "${CRATES[@]}"; do
+            publish_one "$crate"
+            sleep 5
+          done

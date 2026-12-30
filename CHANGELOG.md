@@ -20,7 +20,7 @@
   - 新增官方扩展词包 `cn-lm`（默认勾选，万象/雾凇/白霜所有主词库共用），`.github/workflows/dict.yml` 自动拉取并构建发布 `pinyin-lm.db.zst`。
 - **持续集成与发布流程**：
   - 新增 `.github/workflows/ci.yml`：在 push / PR 上自动运行 `cargo fmt`、`cargo clippy -D warnings`、全量单元测试、文档测试、Mock Wayland 协议集成测试以及 Nix Flake 语法求值校验。
-  - 新增 `.github/workflows/release.yml`：推送 `v*` 标签自动校验 `Cargo.toml` 版本一致性、跑测试、构建 Linux `x86_64` 与 `aarch64` 预编译压缩包（含 `pliers`、`pliers-dict` 与 4 种 Shell 补全脚本）并发布 GitHub Release。
+  - 新增 `.github/workflows/release.yml`：推送 `v*` 标签自动校验 `Cargo.toml` 版本一致性、跑测试、构建 Linux `x86_64` 与 `aarch64` 预编译压缩包（含 `pliers`、`pliers-dict` 与 4 种 Shell 补全脚本）、发布 GitHub Release 并自动按依赖顺序发布全部 crate 至 crates.io。
   - 将词库下载基址固定至独立标签 `dict-latest`，与 `v*` 软件版本 Release 彻底解耦，互不抢占 GitHub `Latest` 标记。
 
 ### 重构

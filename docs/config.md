@@ -50,6 +50,7 @@ kind = "full-pinyin"       # full-pinyin（全拼）| double-pinyin（双拼）|
 layout = "natural"         # 双拼预设：natural（自然码）| flypy（小鹤）| mspy（微软）| none（完全自定义）
 sentence = true            # 是否开启整句拼词候选（全拼 / 双拼）
 fuzzy = []                 # 全拼模糊音，如 ["zh=z", "ch=c", "sh=s", "in=ing", "en=eng"]
+typo_correct = true        # 全拼常见误拼自动纠错（gn→ng、mg→ng、nihoa→nihao 等）
 # name = "wubi"            # kind = "wubi" 时为码表名；kind = "custom" 时为自定义方案名或路径
 
 # 可选：在双拼预设上微调键位（layout = "none" 时为完整键位表）

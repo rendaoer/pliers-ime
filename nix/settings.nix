@@ -88,6 +88,12 @@ let
           description = "全拼模糊音规则列表（双向互通，如 `zh=z`、`in=ing`、`l=n`）。";
         };
 
+        typo_correct = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "全拼是否开启常见拼写纠错（如 `gn→ng`、`mg→ng`、相邻字母误颠倒 `nihoa→nihao`，默认开启）。";
+        };
+
         name = mkOpt {
           type = lib.types.str;
           example = "wubi";

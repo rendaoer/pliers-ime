@@ -216,3 +216,84 @@ fn 目录里读_yaml_但不要纠错表() {
     assert_eq!(names, vec!["base.dict.yaml"]);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn arpa_与_tsv_语言模型均可导入并被词库挂载查询() {
+    let dir = std::env::temp_dir().join(format!("pliers-lm-import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. 测试 ARPA \2-grams: 导入
+    let arpa = dir.join("sample.arpa");
+    let lm_db = dir.join("cn-lm.db");
+    std::fs::write(
+        &arpa,
+        "\\data\\\n\
+         ngram 1=3\n\
+         ngram 2=5\n\
+         \n\
+         \\1-grams:\n\
+         -1.2\t人工智能\t-0.3\n\
+         \n\
+         \\2-grams:\n\
+         -0.8\t人工智能 模型\t-0.1\n\
+         -1.5\t人工智能 算法\n\
+         -6.0\t人工智能 太低会被过滤\n\
+         -0.5\t<s> 人工智能\n\
+         -0.6\tabc 模型\n\
+         \n\
+         \\3-grams:\n\
+         -0.2\t人工 智能 模型\n\
+         \\end\\\n",
+    )
+    .unwrap();
+    import_arpa(&arpa, &lm_db, -4.6, 100, Instant::now()).unwrap();
+
+    // 挂到 Dict 上验证点查分值与冷启动联想
+    let main_db = dir.join("pinyin.db");
+    {
+        let conn = Connection::open(&main_db).unwrap();
+        create_schema(&conn).unwrap();
+        conn.execute("INSERT INTO syllable (syl) VALUES ('ni')", ())
+            .unwrap();
+    }
+    let dict = pliers_engine::Dict::open_with_packs(
+        Some(&main_db),
+        std::slice::from_ref(&lm_db),
+        &dir.join("user.db"),
+    )
+    .unwrap();
+    assert!(dict.has_external_lm());
+    assert!(dict.static_bigram_bonus("人工智能", "模型") > 3.0);
+    assert!(dict.static_bigram_bonus("人工智能", "算法") > 2.5);
+    assert_eq!(dict.static_bigram_bonus("人工智能", "太低会被过滤"), 0.0);
+    assert_eq!(
+        dict.static_lm_predictions("人工智能", 5),
+        vec!["模型".to_string(), "算法".to_string()]
+    );
+    assert_eq!(
+        pliers_engine::packs::count_entries(pliers_engine::packs::PackKind::Pinyin, &lm_db),
+        2
+    );
+
+    // 2. 测试自定义 TSV 导入
+    let tsv = dir.join("custom.tsv");
+    let tsv_db = dir.join("custom-lm.db");
+    std::fs::write(&tsv, "# 注释\n输入法\t引擎\t3.7\n输入法\t词库\t3.1\n").unwrap();
+    import_bigram_tsv(&tsv, &tsv_db, 100, Instant::now()).unwrap();
+    let dict2 = pliers_engine::Dict::open_with_packs(
+        Some(&main_db),
+        std::slice::from_ref(&tsv_db),
+        &dir.join("user2.db"),
+    )
+    .unwrap();
+    assert!((dict2.static_bigram_bonus("输入法", "引擎") - 3.7).abs() < 1e-4);
+    let preds = dict2.static_lm_predictions("输入法", 5);
+    assert_eq!(
+        &preds[..2],
+        ["引擎", "词库"],
+        "外部模型应排在内置兜底之前：{preds:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

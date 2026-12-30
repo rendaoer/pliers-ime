@@ -1,7 +1,7 @@
 //! 候选池生成：融合输入方案查词、英文补全、自定义短语、动态日期时间、计算器与符号模式。
 
 use super::Engine;
-use crate::{Candidate, calc, dict, lm, snippets, symbols};
+use crate::{Candidate, calc, dict, snippets, symbols};
 
 /// 英文补全和中文候选交错着排：英文第一个打头（这串字母都不像拼音了，
 /// 英文最可能是想要的），之后中文、英文轮流 —— `hel` 排成
@@ -131,7 +131,7 @@ impl Engine {
                 let score = if whole_cnt > 0 {
                     10_000 + whole_cnt.min(dict::USER_BOOST_CAP) * 100
                 } else {
-                    let static_b = lm::bigram_bonus(prev, &c.text);
+                    let static_b = self.dict.static_bigram_bonus(prev, &c.text);
                     if static_b >= 2.8 {
                         (static_b * 100.0) as i64
                     } else {

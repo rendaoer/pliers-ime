@@ -38,12 +38,14 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+mod lm_query;
 mod migrate;
 mod query;
 mod sentence_query;
 mod stats;
 mod user_db;
 
+use lm_query::table_exists;
 pub(crate) use query::is_symbol_only_text;
 pub use stats::{ClearScope, LocalDateTime, Stats, UserStats};
 use user_db::{attach_user, tune_user_db};
@@ -116,9 +118,29 @@ pub const USER_SCHEMA: &[&str] = &[
     )",
 ];
 
+/// 统计语言模型词包（`cn-lm.db`）的 DDL：只存 `bigram` 与 `meta`，使用 `WITHOUT ROWID` 压缩体积并加速点查
+pub const BIGRAM_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS bigram (
+        prev  TEXT NOT NULL,
+        next  TEXT NOT NULL,
+        score REAL NOT NULL,
+        PRIMARY KEY (prev, next)
+    ) WITHOUT ROWID",
+    "CREATE INDEX IF NOT EXISTS idx_bigram_prev_score ON bigram (prev, score DESC)",
+    "CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+];
+
 /// 建词库的表（幂等）。导入工具用它 —— 它只建词库那几张表
 pub fn create_schema(conn: &Connection) -> Result<()> {
     for statement in DICT_SCHEMA {
+        conn.execute(statement, ())?;
+    }
+    Ok(())
+}
+
+/// 建统计语言模型词包（`bigram` + `meta`）的表（幂等）
+pub fn create_bigram_schema(conn: &Connection) -> Result<()> {
+    for statement in BIGRAM_SCHEMA {
         conn.execute(statement, ())?;
     }
     Ok(())
@@ -216,14 +238,22 @@ struct ExtraDb {
     conn: Connection,
     /// 非空时，该词包查出的词条基础权重会被封顶（防止无权重百科词包或旧版误放大扩展包压垮主词库常用词）
     weight_cap: Option<i64>,
+    /// 该词包是否同时包含只读 `bigram` 语言模型表
+    has_bigram: bool,
 }
 
 /// 词库
 pub struct Dict {
     /// 主词库连接（挂着 `user` 库）；仅用分类词包时为内存空库
     conn: Connection,
-    /// 额外的只读分类词包连接（`packs/pinyin/*.db`），按需合并查询
+    /// 主词库是否内嵌了只读 `bigram` 语言模型表
+    primary_has_bigram: bool,
+    /// 额外的只读分类词包连接（含 `word` 表，按需合并查词）
     extra_dbs: Vec<ExtraDb>,
+    /// 纯统计语言模型词包连接（仅含 `bigram` 表，如 `cn-lm.db`，不干扰查词快路径）
+    lm_dbs: Vec<Connection>,
+    /// 外部静态 bigram 查分缓存：`(prev, next) -> score`
+    lm_cache: std::cell::RefCell<std::collections::HashMap<(String, String), f64>>,
     /// 用户数据那个文件（`user` 库）。换词库/重建词库都不碰它
     user_path: std::path::PathBuf,
     /// 合法音节表（从库里读出来，412 个）
@@ -281,9 +311,13 @@ impl Dict {
             conn.execute(statement, ())?;
         }
         restrict_private_permissions(user_path);
+        let primary_has_bigram = table_exists(&conn, "bigram");
         let mut dict = Self {
             conn,
+            primary_has_bigram,
             extra_dbs: Vec::new(),
+            lm_dbs: Vec::new(),
+            lm_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_path: user_path.to_path_buf(),
             syllables: Vec::new(),
             complained: std::cell::Cell::new(false),
@@ -331,7 +365,10 @@ impl Dict {
             .collect();
         let dict = Self {
             conn,
+            primary_has_bigram: false,
             extra_dbs: Vec::new(),
+            lm_dbs: Vec::new(),
+            lm_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_path: user_path.to_path_buf(),
             syllables,
             complained: std::cell::Cell::new(false),
@@ -380,17 +417,27 @@ impl Dict {
             )
             .map_err(|e| format!("打不开词包 {}：{e}", pack.display()))?;
             tune_read_conn(&conn, true);
-            if let Ok(mut stmt) = conn.prepare("SELECT syl FROM syllable")
-                && let Ok(mut rows) = stmt.query(())
-            {
-                while let Ok(Some(row)) = rows.next() {
-                    if let Ok(syl) = row.get::<_, String>(0) {
-                        syl_set.insert(syl);
+            let has_word = table_exists(&conn, "word");
+            let has_bigram = table_exists(&conn, "bigram");
+            if has_word {
+                if let Ok(mut stmt) = conn.prepare("SELECT syl FROM syllable")
+                    && let Ok(mut rows) = stmt.query(())
+                {
+                    while let Ok(Some(row)) = rows.next() {
+                        if let Ok(syl) = row.get::<_, String>(0) {
+                            syl_set.insert(syl);
+                        }
                     }
                 }
+                let weight_cap = detect_pack_weight_cap(pack, &conn);
+                dict.extra_dbs.push(ExtraDb {
+                    conn,
+                    weight_cap,
+                    has_bigram,
+                });
+            } else if has_bigram {
+                dict.lm_dbs.push(conn);
             }
-            let weight_cap = detect_pack_weight_cap(pack, &conn);
-            dict.extra_dbs.push(ExtraDb { conn, weight_cap });
         }
         if !syl_set.is_empty() {
             dict.syllables = syl_set.into_iter().collect();

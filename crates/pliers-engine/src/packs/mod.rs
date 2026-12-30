@@ -83,6 +83,8 @@ pub enum PackSource {
     RimeWanxiang,
     /// 中文维基百科 felixonmars/fcitx5-pinyin-zhwiki Release（CC-BY-SA，`zhwiki-*.dict.yaml`）
     ZhwikiRelease,
+    /// fcitx5/libime 简体中文统计语言模型 ARPA（LGPL-2.1+，预构建为 `pinyin-lm.db.zst`）
+    LibimeArpa,
     /// 内置中文扩展词包（如 `cn-emoji` 常用 Emoji 表情，MIT OR Apache-2.0，离线零依赖编译）
     PinyinBuiltin,
     /// 内置英文分类词包（MIT OR Apache-2.0）
@@ -254,17 +256,25 @@ pub fn has_standalone_base_pack(packs: &[PathBuf]) -> bool {
     false
 }
 
-/// 统计某个本地词包文件的词条数（英文按合法词数、中文按 SQLite `word` 表行数）
+/// 统计某个本地词包文件的条目数（英文按合法词数、中文按 SQLite `word` 表或语言模型 `bigram` 表行数）
 pub fn count_entries(kind: PackKind, path: &Path) -> usize {
     match kind {
         PackKind::English => std::fs::read_to_string(path)
             .map(|text| english::parse_list(&text).len())
             .unwrap_or(0),
         PackKind::Pinyin => Connection::open(path)
-            .and_then(|conn| {
-                conn.query_row("SELECT count(*) FROM word", (), |r| r.get::<_, i64>(0))
+            .map(|conn| {
+                let words = conn
+                    .query_row("SELECT count(*) FROM word", (), |r| r.get::<_, i64>(0))
+                    .unwrap_or(0);
+                if words > 0 {
+                    words as usize
+                } else {
+                    conn.query_row("SELECT count(*) FROM bigram", (), |r| r.get::<_, i64>(0))
+                        .unwrap_or(0)
+                        .max(0) as usize
+                }
             })
-            .map(|n| n.max(0) as usize)
             .unwrap_or(0),
     }
 }

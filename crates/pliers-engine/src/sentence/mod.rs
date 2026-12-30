@@ -109,7 +109,7 @@ fn bigram_bonus(dict: &Dict, prev: Option<&str>, next: &str) -> (f64, f64) {
     } else {
         0.0
     };
-    let static_bonus = crate::lm::bigram_bonus(prev, next);
+    let static_bonus = dict.static_bigram_bonus(prev, next);
     let total = if personal > 0.0 {
         personal + static_bonus * 0.25
     } else {

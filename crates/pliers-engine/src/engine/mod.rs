@@ -13,7 +13,7 @@ use crate::scheme::Scheme;
 use crate::types::{chinese_punctuation, is_code_connector};
 use crate::{
     Candidate, GlyphFilter, LeftRightMode, Mode, PageKeys, Preedit, Settings, ToggleKeys, english,
-    lm, snippets, zhconv,
+    snippets, zhconv,
 };
 
 /// 输入法引擎
@@ -459,7 +459,8 @@ impl Engine {
             if hidden.iter().any(|item| item == "*") {
                 Vec::new()
             } else {
-                lm::predictions(prev, self.pool_size + hidden.len())
+                self.dict
+                    .static_lm_predictions(prev, self.pool_size + hidden.len())
                     .into_iter()
                     .filter(|word| !hidden.contains(word))
                     .take(self.pool_size)

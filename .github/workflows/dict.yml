@@ -4,6 +4,7 @@
 #   pinyin-wanxiang.db.zst                万象现代拼音词包（amzxyz/rime_wanxiang，CC-BY-4.0）
 #   pinyin-ice.db.zst                     雾凇纯净拼音词包（iDvel/rime-ice，GPL-3.0）
 #   pinyin-zhwiki.db.zst                  中文维基百科词包（felixonmars/fcitx5-pinyin-zhwiki，CC-BY-SA）
+#   pinyin-lm.db.zst                      中文统计语言模型（fcitx/libime lm_sc.arpa，LGPL-2.1+）
 #   english.db.zst                        英文候选主库（Google 20k MIT + 科技词包）
 #   en-{os,dev,ai,acronyms}.txt           英文分类词包（MIT / Apache-2.0）
 # 各自独立打包并附带 .sha256，支持 `pliers init` 多选或 `pliers dict install` 按需安装。
@@ -105,6 +106,15 @@ jobs:
           curl -fsSL -o corpus-zhwiki/zhwiki.dict.yaml "$ZHWIKI_URL"
           cargo run --release -p pliers-dict -- --rime corpus-zhwiki --out pinyin-zhwiki.db
 
+          # 中文统计语言模型（fcitx/libime lm_sc.arpa，LGPL-2.1+）
+          mkdir -p corpus-lm
+          LM_TAR="$(curl -fsSL https://raw.githubusercontent.com/fcitx/libime/master/data/CMakeLists.txt | sed -n 's/^set(LM_TAR "\([^"]*\)")/\1/p' | head -n1)"
+          LM_TAR="${LM_TAR:-lm_sc.arpa-20260629.tar.zst}"
+          curl -fsSL -o "corpus-lm/${LM_TAR}" "https://download.fcitx-im.org/data/${LM_TAR}"
+          tar --zstd -xf "corpus-lm/${LM_TAR}" -C corpus-lm
+          cargo run --release -p pliers-dict -- --arpa corpus-lm/lm_sc.arpa --out pinyin-lm.db
+          test "$(sqlite3 pinyin-lm.db 'select count(*) from bigram')" -gt 100000
+
       # 英文词表：上游 Google Web Trillion Word Corpus 20k（MIT）+ 内置科技/系统/AI 分类词包，
       # 由 tools/build_english_list.py 合成，再用 pliers-dict 导成 english.db。
       # 跟拼音词库分开打包，可以单独更新
@@ -150,7 +160,7 @@ jobs:
             exit 1
           fi
           rm -f pinyin.db-wal pinyin.db-shm english.db-wal english.db-shm
-          for db in pinyin.db pinyin-base.db pinyin-ext.db pinyin-tencent.db pinyin-others.db pinyin-wanxiang.db pinyin-ice.db pinyin-zhwiki.db english.db; do
+          for db in pinyin.db pinyin-base.db pinyin-ext.db pinyin-tencent.db pinyin-others.db pinyin-wanxiang.db pinyin-ice.db pinyin-zhwiki.db pinyin-lm.db english.db; do
             sqlite3 "$db" "PRAGMA wal_checkpoint(TRUNCATE);"
             rm -f "${db}-wal" "${db}-shm"
             zstd -19 -T0 "$db" -o "${db}.zst"
@@ -185,6 +195,7 @@ jobs:
           | `pinyin-wanxiang.db.zst` | [万象拼音 rime_wanxiang](https://github.com/amzxyz/rime_wanxiang) | **CC-BY-4.0** | 现代词频与多音字调优词包 |
           | `pinyin-ice.db.zst` | [雾凇拼音 rime-ice](https://github.com/iDvel/rime-ice) | **GPL-3.0** | 纯净高频拼音词包 |
           | `pinyin-zhwiki.db.zst` | [fcitx5-pinyin-zhwiki](https://github.com/felixonmars/fcitx5-pinyin-zhwiki) | **CC-BY-SA** | 中文维基百科全量专有名词 |
+          | `pinyin-lm.db.zst` | [fcitx/libime (`lm_sc.arpa`)](https://github.com/fcitx/libime) | **LGPL-2.1+** | 统计中文二元语言模型（整句消歧 + 冷启动联想） |
           | `english.db.zst` | [google-10000-english 20k](https://github.com/first20hours/google-10000-english) + 内置科技词包 | **MIT / Apache-2.0** | Google 书面语 + 科技专有名词英文主库 |
           | `en-{os,dev,ai,acronyms}.txt` | 本项目自维护 | **MIT / Apache-2.0** | 系统 / 开发 / AI / 常用缩写英文分类词包 |
 
@@ -230,6 +241,8 @@ jobs:
             pinyin-ice.db.zst.sha256
             pinyin-zhwiki.db.zst
             pinyin-zhwiki.db.zst.sha256
+            pinyin-lm.db.zst
+            pinyin-lm.db.zst.sha256
             english.db.zst
             english.db.zst.sha256
             en-os.txt
@@ -267,6 +280,8 @@ jobs:
             pinyin-ice.db.zst.sha256
             pinyin-zhwiki.db.zst
             pinyin-zhwiki.db.zst.sha256
+            pinyin-lm.db.zst
+            pinyin-lm.db.zst.sha256
             english.db.zst
             english.db.zst.sha256
             en-os.txt

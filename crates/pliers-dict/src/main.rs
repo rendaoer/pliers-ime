@@ -25,11 +25,13 @@ use std::time::Instant;
 
 use pliers_engine::dict::create_schema;
 
+mod lm_import;
 mod rime;
 mod table;
 #[cfg(test)]
 mod tests;
 
+use lm_import::{DEFAULT_MAX_BIGRAMS, DEFAULT_MIN_LOG10, import_arpa, import_bigram_tsv};
 use rime::{import_rime, report_skipped};
 use table::{import_code_table, read_english_lists};
 
@@ -57,6 +59,14 @@ fn main() {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse()?;
     let started = Instant::now();
+
+    // ---- 统计语言模型（ARPA / TSV Bigram）：独立语言模型词包（如 cn-lm.db）----
+    if let Some(arpa) = &args.arpa {
+        return import_arpa(arpa, &args.out, args.min_log10, args.max_bigrams, started);
+    }
+    if let Some(bigram) = &args.bigram {
+        return import_bigram_tsv(bigram, &args.out, args.max_bigrams, started);
+    }
 
     // ---- 英文词表：另一个库（english.db），跟词库那套表无关 ----
     if !args.english.is_empty() {
@@ -195,12 +205,14 @@ fn now() -> String {
 #[command(
     name = "pliers-dict",
     version,
-    about = "pliers 词库导入工具：将 Rime YAML / 码表文本 / 英文词表导入为 SQLite 词库",
+    about = "pliers 词库导入工具：将 Rime YAML / 码表文本 / 英文词表 / ARPA 语言模型导入为 SQLite",
     after_help = "示例：\n\
                   \x20 pliers-dict --rime <词库.yaml|目录> [--out ~/.local/share/pliers/pinyin.db]\n\
                   \x20 pliers-dict --table <码表.txt> --table-scheme wubi [--out ~/.local/share/pliers/wubi.db]\n\
-                  \x20 pliers-dict --english <词表.txt|目录> [--out ~/.local/share/pliers/english.db]\n\n\
-                  一次只导入一种模式（拼音、码表、英文各写各的库，互不覆盖）。"
+                  \x20 pliers-dict --english <词表.txt|目录> [--out ~/.local/share/pliers/english.db]\n\
+                  \x20 pliers-dict --arpa <lm_sc.arpa> --out ~/.local/share/pliers/packs/pinyin/cn-lm.db\n\
+                  \x20 pliers-dict --bigram <bigram.tsv> --out ~/.local/share/pliers/packs/pinyin/cn-lm.db\n\n\
+                  一次只导入一种模式（拼音、码表、英文、语言模型各写各的库，互不覆盖）。"
 )]
 struct RawArgs {
     /// 输出的 SQLite 文件（省略时按模式自动取默认路径）
@@ -222,6 +234,22 @@ struct RawArgs {
     /// 英文候选词表文件或目录（一行一个词，可重复指定）
     #[arg(long, value_name = "词表.txt|目录")]
     english: Vec<PathBuf>,
+
+    /// ARPA 格式统计语言模型文件（提取 `\2-grams:`，如 fcitx/libime 的 `lm_sc.arpa`）
+    #[arg(long, value_name = "模型.arpa")]
+    arpa: Option<PathBuf>,
+
+    /// 自定义二元搭配 TSV 文件（每行 `前词<TAB>后词<TAB>分值`）
+    #[arg(long, value_name = "搭配.tsv")]
+    bigram: Option<PathBuf>,
+
+    /// `--arpa` 筛选最低 log10 概率阈值（默认 -4.6）
+    #[arg(long, default_value_t = DEFAULT_MIN_LOG10, allow_hyphen_values = true)]
+    min_log10: f64,
+
+    /// `--arpa` / `--bigram` 最多保留的二元搭配条数（默认 800000，0 表示不限制）
+    #[arg(long, default_value_t = DEFAULT_MAX_BIGRAMS)]
+    max_bigrams: usize,
 }
 
 struct Args {
@@ -230,17 +258,27 @@ struct Args {
     table: Option<PathBuf>,
     table_scheme: Option<String>,
     english: Vec<PathBuf>,
+    arpa: Option<PathBuf>,
+    bigram: Option<PathBuf>,
+    min_log10: f64,
+    max_bigrams: usize,
 }
 
 impl Args {
     fn parse() -> Result<Self, Box<dyn std::error::Error>> {
         let raw = <RawArgs as clap::Parser>::parse();
 
-        if raw.rime.is_empty() && raw.table.is_none() && raw.english.is_empty() {
+        if raw.rime.is_empty()
+            && raw.table.is_none()
+            && raw.english.is_empty()
+            && raw.arpa.is_none()
+            && raw.bigram.is_none()
+        {
             return Err(
                 "要给 --rime <词库>（推荐：pliers dict build pinyin 会自动下语料）\n\
                         或者 --table <码表> --table-scheme wubi（推荐：pliers dict build wubi <码表>）\n\
-                        或者 --english <英文词表>"
+                        或者 --english <英文词表>\n\
+                        或者 --arpa <lm_sc.arpa> / --bigram <bigram.tsv>"
                     .into(),
             );
         }
@@ -248,16 +286,19 @@ impl Args {
             (!raw.rime.is_empty()).then_some("--rime"),
             raw.table.is_some().then_some("--table"),
             (!raw.english.is_empty()).then_some("--english"),
+            raw.arpa.is_some().then_some("--arpa"),
+            raw.bigram.is_some().then_some("--bigram"),
         ]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>();
         if kinds.len() > 1 {
             return Err(format!(
-                "一次只能给一种（给的是 {}）—— 三种输入各写各的库，分几次跑：\n\
+                "一次只能给一种（给的是 {}）—— 不同输入各写各的库，分几次跑：\n\
                  \x20 pliers-dict --rime <语料> --out ~/.local/share/pliers/pinyin.db\n\
                  \x20 pliers-dict --table <码表> --table-scheme wubi --out ~/.local/share/pliers/wubi.db\n\
-                 \x20 pliers-dict --english <词表> --out ~/.local/share/pliers/english.db",
+                 \x20 pliers-dict --english <词表> --out ~/.local/share/pliers/english.db\n\
+                 \x20 pliers-dict --arpa <lm_sc.arpa> --out ~/.local/share/pliers/packs/pinyin/cn-lm.db",
                 kinds.join(" + ")
             )
             .into());
@@ -271,7 +312,11 @@ impl Args {
         }
 
         let out = raw.out.unwrap_or_else(|| {
-            if !raw.english.is_empty() {
+            if raw.arpa.is_some() || raw.bigram.is_some() {
+                pliers_engine::config::default_packs_dir()
+                    .join("pinyin")
+                    .join("cn-lm.db")
+            } else if !raw.english.is_empty() {
                 pliers_engine::config::default_english_path()
             } else if raw.table.is_some() {
                 pliers_engine::config::default_wubi_path()
@@ -286,6 +331,10 @@ impl Args {
             table: raw.table,
             table_scheme: raw.table_scheme,
             english: raw.english,
+            arpa: raw.arpa,
+            bigram: raw.bigram,
+            min_log10: raw.min_log10,
+            max_bigrams: raw.max_bigrams,
         })
     }
 }

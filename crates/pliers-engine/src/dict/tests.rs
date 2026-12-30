@@ -628,3 +628,52 @@ fn 未调频表情不抢占正常汉字首位() {
     dict.note_used_for("kun", "😪").unwrap();
     assert_eq!(words(dict.exact("pinyin", "kun", 4))[0], "😪");
 }
+
+#[test]
+fn 独立语言模型词包提供统计搭配加分与冷启动联想() {
+    let dir = temp_dir("cn-lm");
+    let main_db = dir.join("pinyin.db");
+    let lm_db = dir.join("cn-lm.db");
+    let user_db = dir.join("user.db");
+
+    // 建一份普通主词库
+    {
+        let conn = rusqlite::Connection::open(&main_db).unwrap();
+        create_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO syllable (syl) VALUES ('ni'), ('hao'), ('ce'), ('shi')",
+            (),
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO word (scheme, code, text, weight) VALUES ('pinyin', 'ni hao', '你好', 10000)",
+            (),
+        )
+        .unwrap();
+    }
+
+    // 建一份纯 bigram 统计语言模型词包（不含 word 表）
+    {
+        let conn = rusqlite::Connection::open(&lm_db).unwrap();
+        create_bigram_schema(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO bigram (prev, next, score) VALUES ('测试', '用例', 3.9), ('测试', '报告', 3.2)",
+            (),
+        )
+        .unwrap();
+    }
+
+    let dict = Dict::open_with_packs(Some(&main_db), &[lm_db], &user_db).unwrap();
+    assert!(dict.has_external_lm());
+    // 纯 LM 词包走独立 lm_dbs，不污染 word 查询路径
+    assert_eq!(words(dict.exact("pinyin", "ni hao", 3)), vec!["你好"]);
+    // 命中外部统计模型
+    assert!((dict.static_bigram_bonus("测试", "用例") - 3.9).abs() < 1e-6);
+    assert!((dict.static_bigram_bonus("测试", "报告") - 3.2).abs() < 1e-6);
+    // 同时仍保留内置 bigram.toml 的精选规则
+    assert!(dict.static_bigram_bonus("再", "来") > 3.0);
+    // 冷启动上屏联想按分值降序返回外部模型后续词
+    let preds = dict.static_lm_predictions("测试", 5);
+    assert_eq!(preds.first().map(String::as_str), Some("用例"), "{preds:?}");
+    assert_eq!(preds.get(1).map(String::as_str), Some("报告"), "{preds:?}");
+}

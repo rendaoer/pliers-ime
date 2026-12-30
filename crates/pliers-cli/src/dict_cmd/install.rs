@@ -412,6 +412,15 @@ fn build_pinyin_pack_from_rime(packs_dir: &Path, spec: &PackSpec) -> Result<()> 
             })?;
             sources.push(dest);
         }
+        PackSource::LibimeArpa => {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(
+                "cn-lm 统计语言模型由 Release 预构建分发（`pinyin-lm.db.zst`），暂无法直接从纯文本构建。\n\
+                 请先确认 Release（`dict-latest`）已发布，或手动下载 fcitx5/libime 的 `lm_sc.arpa` 后运行：\n\
+                 \x20 pliers-dict --arpa lm_sc.arpa --out ~/.local/share/pliers/packs/pinyin/cn-lm.db"
+                    .into(),
+            );
+        }
         PackSource::PinyinBuiltin => {
             let (dest, count) = install_builtin_pinyin_pack(packs_dir, spec)?;
             println!(

@@ -37,7 +37,7 @@ pliers dict install cn-wanxiang --url file:///mnt/usb/cn-wanxiang.db.zst
 
 ## 2. 官方词包一览
 
-默认初始化组合为：**万象拼音主词库 (`cn-wanxiang`) + 中文维基百科 (`cn-zhwiki`) + 彩绘 Emoji (`cn-emoji`) + 通用英文 (`en-common`) + 4 个技术英文词包**。
+默认初始化组合为：**万象拼音主词库 (`cn-wanxiang`) + 中文维基百科 (`cn-zhwiki`) + 中文统计语言模型 (`cn-lm`) + 彩绘 Emoji (`cn-emoji`) + 通用英文 (`en-common`) + 4 个技术英文词包**。
 
 > 主词库（`cn-wanxiang` / `cn-ice` / `cn-base`）建议三选一启用，不需要同时叠加；`cn-ext` / `cn-tencent` / `cn-others` 仅作为白霜主词库（`cn-base`）的扩展包使用。
 
@@ -47,6 +47,7 @@ pliers dict install cn-wanxiang --url file:///mnt/usb/cn-wanxiang.db.zst
 | `cn-ice` | 中文主库 | [rime-ice](https://github.com/iDvel/rime-ice) | GPL-3.0 | 雾凇拼音，词表纯净、社区活跃 |
 | `cn-base` | 中文主库 | [rime-frost](https://github.com/gaboolic/rime-frost) | GPL-3.0 | 白霜核心单字与基础词库（可搭配 `cn-ext` / `cn-tencent` / `cn-others`） |
 | `cn-zhwiki` | 中文扩展 | [fcitx5-pinyin-zhwiki](https://github.com/felixonmars/fcitx5-pinyin-zhwiki) | CC-BY-SA | 中文维基百科专有名词（科技/人名/影视/地名，自动温和限权不压日常词） |
+| `cn-lm` | 语言模型 | [fcitx/libime](https://github.com/fcitx/libime) (`lm_sc.arpa`) | LGPL-2.1+ | **默认推荐**：百万级统计中文二元搭配模型，大幅提升整句连打准确率与冷启动联想（所有主词库共用） |
 | `cn-emoji` | 中文/英文 | 内置离线词表 | MIT / Apache-2.0 | 中英文关键词触发常用彩色 Emoji（全拼/双拼/英文均可用） |
 | `en-common` | 英文主库 | [FrequencyWords](https://github.com/hermitdave/FrequencyWords) + 开发词 | CC-BY-SA-4.0 | 通用英语高频词 + 常用开发术语（约 2 万词） |
 | `en-os` | 英文扩展 | 内置离线词表 | MIT / Apache-2.0 | 系统与平台专有名词（Linux / NixOS / iOS / macOS / Wayland…） |
@@ -56,7 +57,7 @@ pliers dict install cn-wanxiang --url file:///mnt/usb/cn-wanxiang.db.zst
 
 ## 3. 导入自定义词表与构建五笔库
 
-### 导入本地词表为自定义词包
+### 导入本地词表或自定义语言模型
 
 支持标准 Rime `.dict.yaml`（含万象带声调/辅助码格式，自动归一化）以及纯文本词表：
 
@@ -66,6 +67,10 @@ pliers dict import my-terms ./my.dict.yaml --kind pinyin
 
 # 导入自定义英文词包（每行一个词，保留大小写）
 pliers dict import my-en ./words.txt --kind english
+
+# 从 ARPA 模型（如 fcitx/libime 的 lm_sc.arpa）或自定义 TSV 本地构建统计语言模型词包
+pliers-dict --arpa lm_sc.arpa --out ~/.local/share/pliers/packs/pinyin/cn-lm.db
+pliers-dict --bigram my-bigram.tsv --out ~/.local/share/pliers/packs/pinyin/cn-lm.db
 ```
 
 ### 构建五笔 / 郑码 / 仓颉码表库

@@ -6,6 +6,11 @@
 
 ### 新增
 
+- **全拼拼写纠错 (`scheme.typo_correct`)**：默认开启常见习惯误拼（`gn→ng`、`mg→ng`、`iou→iu`、`uei→ui`、`uen→un`、`nue/lue↔nve/lve`）与单次相邻按键颠倒纠错（如 `nihoa→nihao`、`woemn→women`），仅在原串无正常拼音切分时触发，零干扰正常拼音与英文单词。
+- **数据驱动的统计 Bigram 语言模型 (`cn-lm`)**：
+  - `pliers-engine` 支持挂载只读 SQLite `bigram` 表（独立 `lm_dbs` 快路径 + 内存查询缓存），自动与内置 `data/bigram.toml` 与个人 `user_bigram` 融合，同时增强整句 Viterbi 消歧、上文重排与冷启动上屏联想。
+  - `pliers-dict` 新增 `--arpa`（支持导入 fcitx5/libime 的 `lm_sc.arpa`）与 `--bigram`（自定义 TSV）导入模式。
+  - 新增官方扩展词包 `cn-lm`（默认勾选，万象/雾凇/白霜所有主词库共用），`.github/workflows/dict.yml` 自动拉取并构建发布 `pinyin-lm.db.zst`。
 - **持续集成与发布流程**：
   - 新增 `.github/workflows/ci.yml`：在 push / PR 上自动运行 `cargo fmt`、`cargo clippy -D warnings`、全量单元测试、文档测试、Mock Wayland 协议集成测试以及 Nix Flake 语法求值校验。
   - 新增 `.github/workflows/release.yml`：推送 `v*` 标签自动校验 `Cargo.toml` 版本一致性、跑测试、构建 Linux `x86_64` 与 `aarch64` 预编译压缩包（含 `pliers`、`pliers-dict` 与 4 种 Shell 补全脚本）并发布 GitHub Release。

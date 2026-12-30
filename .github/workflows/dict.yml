@@ -34,7 +34,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       # 自检那一步要真的跑一遍 `pliers`（用发布版能打开的词库才算合格），
       # 而 pliers-ime 会链接 libxkbcommon —— Ubuntu runner 上默认没有这个开发包，
@@ -48,7 +48,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: 缓存 cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -218,7 +218,7 @@ jobs:
           cat release-body.md
 
       - name: 发到 Release（不抢占软件版 Latest 标记）
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_type == 'tag' && github.ref_name || 'dict-latest' }}
           name: 词库 ${{ github.ref_type == 'tag' && github.ref_name || 'dict-latest' }}
@@ -257,7 +257,7 @@ jobs:
       # 推 `dict-*` 快照 tag 时同步刷新 `dict-latest`，确保客户端固定地址始终拿到最新词库
       - name: 同步更新 dict-latest
         if: ${{ github.ref_type == 'tag' && github.ref_name != 'dict-latest' }}
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: dict-latest
           name: 词库 dict-latest

@@ -12,6 +12,11 @@ cd "$(dirname "$0")/.."
 # mock 跑的是真 DBus 会话：别让每个场景都往桌面的 tray 里挂一个图标
 export PLIERS_NO_TRAY=1
 
+if ! command -v xkbcli >/dev/null 2>&1; then
+    echo "缺少 xkbcli（mock 合成器需要它生成 XKB 键位表）。Ubuntu/Debian 请安装 libxkbcommon-tools 与 xkb-data。"
+    exit 1
+fi
+
 # 参数写法跟 shell 无关（${VAR=x cmd} 这种前缀在 zsh/bash/nushell 里写法不一样）：
 #   --dict <路径>   词库。不给就依次找 target/pinyin.db、~/.local/share/pliers/pinyin.db，
 #                   也认 PLIERS_PINYIN 环境变量。
@@ -139,18 +144,61 @@ run_control() {
     say "scheme.layout 只认" config set --temp scheme.layout flpy   # 键位名写错：报错，而且不能改坏正在跑的
     say "双拼（小鹤）" status
 
-    # 交互模式（真终端才有上下选；这里用 script 开个 pty）
-    # ↓↓↓↓↓ 到第 6 项「一页候选数」→ 回车 → ↓ 选到第二个值 → 回车 → q
-    # （值列表的光标先停在"现在这个值"上，所以从 9 往上/下挪一格就够）
-    if command -v script >/dev/null 2>&1; then
-        out=$(printf '\033[B\033[B\033[B\033[B\033[B\r\033[B\rq' |
-            timeout 15 script -qec "PLIERS_SOCKET=$ctl ./target/debug/pliers config set --temp" /dev/null 2>&1)
-        case "$out" in
-            *"❯"*) echo "        \$ pliers config set --temp（上下选）→ 列表带选中箭头 ✓" ;;
-            *) echo "        \$ pliers config set --temp（上下选）→ 没看到列表"; bad=1 ;;
-        esac
-        say "一页 1 个" status   # 9 往下挪一格 = 回到 1（值列表是绕圈的）
-    fi
+    # 交互模式（真终端才有全屏 TUI 上下选；用 Python pty 分配标准 100x30 窗口，等首帧出现 ❯ 后再逐键发送）
+    # ↓↓↓↓↓ 到第 6 项「一页候选数」→ 回车 → ↓ 选到下一个值（9 绕圈到 1）→ 回车 → q
+    out=$(PLIERS_SOCKET="$ctl" python3 - <<'PY'
+import fcntl, os, pty, select, struct, termios, time
+
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp("./target/debug/pliers", ["./target/debug/pliers", "config", "set", "--temp"])
+
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+buf = bytearray()
+
+def drain(sec, stop_on=None):
+    end = time.monotonic() + sec
+    while time.monotonic() < end:
+        r, _, _ = select.select([fd], [], [], max(0.0, end - time.monotonic()))
+        if not r:
+            break
+        try:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            # crossterm 启动时会查询终端光标位置（DSR \x1b[6n），PTY 侧需回复 \x1b[1;1R
+            if b"\x1b[6n" in chunk:
+                try:
+                    os.write(fd, b"\x1b[1;1R")
+                except OSError:
+                    pass
+            buf.extend(chunk)
+            if stop_on and stop_on in buf:
+                break
+        except OSError:
+            break
+
+# 等待 TUI 完成字体扫描并渲染出首帧（最多 5 秒）
+drain(5.0, stop_on="❯".encode("utf-8"))
+for key in [b"\x1b[B"] * 5 + [b"\r", b"\x1b[B", b"\r", b"q"]:
+    try:
+        os.write(fd, key)
+    except OSError:
+        break
+    drain(0.2)
+drain(0.5)
+try:
+    os.waitpid(pid, 0)
+except ChildProcessError:
+    pass
+print(buf.decode("utf-8", errors="ignore"))
+PY
+    )
+    case "$out" in
+        *"❯"*) echo "        \$ pliers config set --temp（上下选）→ 列表带选中箭头 ✓" ;;
+        *) echo "        \$ pliers config set --temp（上下选）→ 没看到列表"; bad=1 ;;
+    esac
+    say "一页 1 个" status   # 9 往下挪一格 = 回到 1（值列表是绕圈的）
 
     # 管道（没终端）时退回行式：输编号、再输值
     out=$(printf '3\nfalse\nq\n' | PLIERS_SOCKET="$ctl" ./target/debug/pliers config set --temp 2>&1)
@@ -266,9 +314,9 @@ run() { # run <名字> <按键> <期望提交> <模式> [额外环境变量]
 echo "== 正常组词 =="
 run active         "nihao "  你好  active
 run active_nomods  "nihao "  你好  active_nomods
-run pick           "shijian2" 事件 pick          # 数字选词（第 2 个候选；事件在两种词库下都是第 2 个）
-run nav            "shijian"  事件 nav           # ↓ 换候选再空格
-run page           "ni"      ""    page          # → 挪 9 次自动翻到第二页
+run pick           "wenti2"   文体 pick          # 数字选词（第 2 个候选；避开 shijian 的动态时间次位）
+run nav            "wenti"    文体 nav           # Tab 换候选再空格
+run page           "ni"      ""    page          # Tab 挪 9 次自动翻到第二页
 run pagekey        "ni"      ""    pagekey       # ↓ 一下整页翻到第二页
 run caps           "nihao "  ""    caps          # Caps Lock 打开 = 打大写英文，不进组词
 run enter          "nihao"   nihao enter         # 回车提交原文

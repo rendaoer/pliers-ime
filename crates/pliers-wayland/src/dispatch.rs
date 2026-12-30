@@ -222,13 +222,6 @@ impl Dispatch<grab::ZwpInputMethodKeyboardGrabV2, ()> for State {
                     None => return,
                 };
                 state.refresh_mods();
-                // 自动重复：记下"现在按着谁"。修饰键和输入法自己的切换键不重复 ——
-                // 按住 Shift 不放会在松手时被当成"轻按 Shift"切模式，
-                // 按住 Ctrl+空格不放会来回切中英文
-                let repeatable = repeatable(state, keysym);
-                state
-                    .repeat
-                    .key(key, keysym, pressed, repeatable, std::time::Instant::now());
                 if state.debug {
                     let preedit = state.engine().text().to_string();
                     eprintln!(
@@ -240,6 +233,13 @@ impl Dispatch<grab::ZwpInputMethodKeyboardGrabV2, ()> for State {
                     );
                 }
                 state.handle_key(key, keysym, pressed);
+                // 自动重复：放在 handle_key 之后计时，避免冷启动索引/首帧渲染耗时计入长按延迟导致幽灵连击。
+                // 修饰键和输入法自己的切换键不重复 —— 按住 Shift 不放会在松手时被当成"轻按 Shift"切模式，
+                // 按住 Ctrl+空格不放会来回切中英文
+                let repeatable = repeatable(state, keysym);
+                state
+                    .repeat
+                    .key(key, keysym, pressed, repeatable, std::time::Instant::now());
             }
 
             // 合成器报的修饰键状态。我们自己的判断不靠它（见 xkb 模块），

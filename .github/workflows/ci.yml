@@ -22,7 +22,7 @@ jobs:
     name: 格式检查 (rustfmt)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
@@ -32,7 +32,7 @@ jobs:
     name: 编译、Clippy 与单元测试
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 安装系统依赖与中文字体
         run: |
@@ -48,7 +48,7 @@ jobs:
           components: clippy
 
       - name: 缓存 cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -71,13 +71,15 @@ jobs:
     name: Mock Wayland 协议集成测试
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: 安装依赖
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libxkbcommon-dev \
+            libxkbcommon-tools \
+            xkb-data \
             libsqlite3-dev \
             pkg-config \
             fonts-noto-cjk \
@@ -88,7 +90,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - name: 缓存 cargo
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             ~/.cargo/registry
@@ -117,13 +119,23 @@ jobs:
           fi
 
       - name: 运行 Mock 合成器端到端测试
-        run: ./tools/run_mock_tests.sh --dict target/e2e-dict/pinyin-base.db
+        run: |
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"
+          if ! ./tools/run_mock_tests.sh --dict target/e2e-dict/pinyin-base.db; then
+            echo "=== 失败场景日志摘录 ==="
+            for f in target/mock-*.log; do
+              [ -f "$f" ] || continue
+              echo "--- $f ---"
+              tail -n 40 "$f"
+            done
+            exit 1
+          fi
 
   nix-eval:
     name: Nix Flake 语法与求值校验
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: DeterminateSystems/nix-installer-action@main
       - name: 校验 Flake 输出与模块求值
         run: |

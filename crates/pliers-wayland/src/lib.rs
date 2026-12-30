@@ -265,8 +265,20 @@ fn run_loop(
             let ready = poll::readable(&fds, state.poll_timeout())?;
             if ready[0] {
                 guard.read()?;
+                queue.dispatch_pending(state)?;
             } else {
                 drop(guard); // 是命令来了、系统主题/文件变了、收到信号或定时到点：取消这次读
+            }
+        } else if let Some(guard) = queue.prepare_read() {
+            // 刚刚派发过一批事件（可能耗时较长），先非阻塞排空已到达 socket 的后续事件（尤其是抬起事件），
+            // 再判定 repeat_due()，避免误把已松开的键当成长按重复
+            let wayland = guard.connection_fd().as_raw_fd();
+            let ready = poll::readable(&[wayland], Some(std::time::Duration::ZERO))?;
+            if ready[0] {
+                guard.read()?;
+                queue.dispatch_pending(state)?;
+            } else {
+                drop(guard);
             }
         }
         if signal_guard

@@ -69,7 +69,8 @@ EVDEV = {
     # 标点（中文标点开着的时候，这几个打成全角）
     ",": 51, ".": 52,
 }
-# 方向键（组词时用来翻候选）
+# 导航键：Tab 逐个切换候选，↑/↓ 整页翻页
+EVDEV_TAB = 15
 EVDEV_DOWN = 108
 EVDEV_UP = 103
 EVDEV_RIGHT = 106
@@ -494,13 +495,12 @@ def main():
 
                     for ch in KEYS:
                         tap(EVDEV[ch], 0.03)
-                    # →→：整句候选占前两个，「你好」是第 3 个（候选框是横排的，
-                    # 左右才是挪一个；上下是整页翻）
-                    for _ in range(2):
-                        tap(EVDEV_RIGHT, 0.03)
+                    # Tab×4：整句候选占前四个（你好吗/你号码/你好嘛/你好慢），「你好」是第 5 个
+                    for _ in range(4):
+                        tap(EVDEV_TAB, 0.03)
                     tap(EVDEV[" "], 0.06)  # 上屏「你好」，预编辑里剩 ma
                     time.sleep(0.1)
-                    tap(EVDEV_RIGHT, 0.03)  # ma 的候选里挑第 2 个（是哪个字看词库）
+                    tap(EVDEV_TAB, 0.03)  # ma 的候选里挑第 2 个（是哪个字看词库）
                     tap(EVDEV[" "], 0.06)  # 上屏「马」
                     time.sleep(0.1)
                     for ch in KEYS:  # 再打一遍同一串键
@@ -545,11 +545,11 @@ def main():
 
                     for ch in KEYS:
                         tap(EVDEV[ch], 0.03)
-                    for _ in range(2):  # →→ 挪到「你好」（前两个是整句候选）
-                        tap(EVDEV_RIGHT, 0.03)
+                    for _ in range(4):  # Tab×4 挪到「你好」（前四个是整句候选）
+                        tap(EVDEV_TAB, 0.03)
                     tap(EVDEV[" "], 0.06)
                     time.sleep(0.1)
-                    tap(EVDEV_RIGHT, 0.03)  # ma 的候选里第 2 个
+                    tap(EVDEV_TAB, 0.03)  # ma 的候选里第 2 个
                     tap(EVDEV[" "], 0.06)
                     time.sleep(0.1)
                     for ch in KEYS:  # 再打一遍：这时第一条是记住的那句
@@ -591,7 +591,7 @@ def main():
                             conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV[ch], st))
                             time.sleep(0.03)
                 elif base_mode == "page":
-                    # 打 ni 之后一直按 →：挪出第一页该自动翻到第二页（←→ 是挪一个，
+                    # 打 ni 之后一直按 Tab：挪出第一页该自动翻到第二页（Tab 是逐个切候选，
                     # 翻页是它的副作用；↓ 才是干脆利落地整页翻，见 pagekey）。
                     # 第 10 个候选具体是什么跟词库有关，所以只验"翻页确实生效"
                     for ch in KEYS:
@@ -600,7 +600,7 @@ def main():
                             time.sleep(0.03)
                     for _ in range(9):
                         for st in (1, 0):
-                            conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV_RIGHT, st))
+                            conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV_TAB, st))
                             time.sleep(0.02)
                     for st in (1, 0):
                         conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV[" "], st))
@@ -619,15 +619,14 @@ def main():
                         conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV[" "], st))
                         time.sleep(0.03)
                 elif base_mode == "nav":
-                    # 组词之后按 →（keycode 106）换候选，再空格上屏选中的那个。
-                    # 候选框是横排的，所以左右是"挪一个"、上下是"整页翻"（见 pagekey）。
-                    # → 不该改动预编辑串，也不该漏给应用
+                    # 组词之后按 Tab（keycode 15）换候选，再空格上屏选中的那个。
+                    # Tab 不该改动预编辑串，也不该漏给应用
                     for ch in KEYS:
                         for st in (1, 0):
                             conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV[ch], st))
                             time.sleep(0.03)
                     for st in (1, 0):
-                        conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV_RIGHT, st))
+                        conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV_TAB, st))
                         time.sleep(0.03)
                     for st in (1, 0):
                         conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV[" "], st))
@@ -637,10 +636,9 @@ def main():
                         # 自动重读配置文件的测试用：留 6 秒给外面的测试改文件、看 status
                         time.sleep(6)
                     if base_mode == "control":
-                        # 在线改配置的测试用：先等 1.5 秒，让外面那套
-                        # `pliers set scheme.kind double-pinyin` / `set scheme.layout flypy`
-                        # 先把方案换掉 —— 之后喂进来的键就该按**新方案**解
-                        time.sleep(1.5)
+                        # 在线改配置的测试用：先等 5 秒，让外面的 `pliers status`/`mode`/`config set --temp`
+                        # 与全屏 TUI 交互有充裕时间执行完毕 —— 之后喂进来的键就该按**新方案**解
+                        time.sleep(5)
                     if base_mode == "caps":
                         # Caps Lock 打开：真键盘是按一下 Caps Lock 键（keycode 58），
                         # xkb 靠这个按键事件翻转 Lock 位，合成器随后再补一个 modifiers 事件。

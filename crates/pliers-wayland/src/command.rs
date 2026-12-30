@@ -266,8 +266,9 @@ impl State {
         self.engine().set_mode(mode);
         self.engine().set_sensitive(sensitive);
         self.config = config;
+        self.update_field_mode();
 
-        if composing.is_empty() {
+        if composing.is_empty() || self.engine().mode() != mode {
             self.set_preedit(&Preedit::default());
         } else {
             self.engine().set_text(&composing);
@@ -323,7 +324,7 @@ impl State {
     /// 切到指定模式：正在组的半截拼音先上屏（跟 Ctrl+空格 一个规矩），
     /// `quiet` 时不弹「中/英」提示。返回控制 socket 的一行回复。
     fn switch_mode(&mut self, mode: Mode, quiet: bool) -> String {
-        self.auto_english_saved_mode = None;
+        self.manual_mode_selected();
         let leftover = self.engine().take_raw();
         self.engine().set_mode(mode);
         if let Some(text) = leftover {
@@ -460,6 +461,9 @@ impl State {
             format!("predict={}", config.engine.predict),
             format!("learn={}", config.engine.learn),
             format!("bracket_pick={}", config.engine.bracket_pick),
+            format!("quick_pick={}", config.engine.quick_pick),
+            format!("aux_code={}", config.engine.aux_code),
+            format!("aux_table={}", config.engine.aux_table),
             format!("snippets_path={}", config.snippets_path().display()),
             format!("auto_space={}", config.engine.auto_space),
             format!("calculator={}", config.engine.calculator),
@@ -560,5 +564,6 @@ fn is_clearable_key(key: &str) -> bool {
             | "english.extra"
             | "scheme.fuzzy"
             | "engine.snippets"
+            | "engine.aux_table"
     )
 }

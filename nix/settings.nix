@@ -215,6 +215,15 @@ let
           description = "候选框整页翻页键（默认 `[\"arrows\", \"page\"]`，释放 `-` `=`；可选 `bracket`、`minus_equal`、`comma_period`）。";
         };
 
+        left_right = mkOpt {
+          type = lib.types.enum [
+            "cursor"
+            "candidate"
+          ];
+          example = "cursor";
+          description = "组词中 `←`/`→` 方向键行为：`cursor`（编码内光标编辑，默认）或 `candidate`（左右逐个选词）。";
+        };
+
         start_mode = mkOpt {
           type = lib.types.enum [
             "chinese"
@@ -246,6 +255,66 @@ let
           type = lib.types.bool;
           example = true;
           description = "是否将选词词频与相邻词搭配写入 `user.db`（`false` 即隐私模式，只读不写；默认 `true`）。";
+        };
+
+        bracket_pick = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "以词定字：组词中按 `[` 取首字、按 `]` 取尾字（未开启 `bracket` 翻页时生效；默认 `true`）。";
+        };
+
+        quick_pick = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "组词中按 `;` 快选第 2 候选、按 `'` 快选第 3 候选（小鹤/自然码双拼强烈推荐；默认 `false`）。";
+        };
+
+        aux_code = mkOpt {
+          type = lib.types.bool;
+          example = false;
+          description = "是否启用反引号 `` ` `` 引导的辅助码单字过滤（如 `ni` + `` `r `` 筛出「你」；默认 `false`）。";
+        };
+
+        aux_table = mkOpt {
+          type = lib.types.str;
+          example = "~/.config/pliers/aux.txt";
+          description = "可选外部辅助码表纯文本文件路径（留空默认尝试加载 `~/.config/pliers/aux.txt` 并叠加内置常用形码表）。";
+        };
+
+        snippets = mkOpt {
+          type = lib.types.str;
+          example = "~/.config/pliers/snippets.toml";
+          description = "自定义短语 TOML 文件路径（留空默认自动加载 `~/.config/pliers/snippets.toml`）。";
+        };
+
+        auto_space = mkOpt {
+          type = lib.types.bool;
+          example = false;
+          description = "盘古之白：连续提交的汉字与英文/数字之间自动补半角空格（默认 `false`）。";
+        };
+
+        calculator = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "是否启用 `=` 前缀内联快捷计算器与中文金额大写（默认 `true`）。";
+        };
+
+        quick_symbol = mkOpt {
+          type = lib.types.bool;
+          example = true;
+          description = "是否启用 `/` 前缀快捷特殊符号、动态命令与 `/单词` 补全面板（默认 `true`）。";
+        };
+
+        traditional = mkOpt {
+          type = lib.types.bool;
+          example = false;
+          description = "离线简繁转换：开启后候选与上屏自动输出繁体中文（与简体共用学习词频；默认 `false`）。";
+        };
+
+        capital_english = mkOpt {
+          type = lib.types.bool;
+          example = false;
+          description = "首字母大写自动进英文补全（中文模式下直接敲 `Hello`/`NixOS`；默认 `false`）。";
         };
       };
 
@@ -438,6 +507,8 @@ let
           };
         };
       };
+
+      snippets = mkSection "内联自定义短语表（支持字符串或字符串列表，及 `{date}`/`{time}`/`{iso}`/`{uuid}` 模板）。" { };
     };
   };
 

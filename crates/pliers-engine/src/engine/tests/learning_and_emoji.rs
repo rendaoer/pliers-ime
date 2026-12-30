@@ -508,3 +508,13 @@ fn 表情词包支持全拼双拼与英文关键词触发() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn 敏感输入框按删除键不清除普通窗口的个人调频() {
+    let mut engine = engine();
+    engine.dict.note_used_for("ni", "你").unwrap();
+    engine.set_sensitive(true);
+    type_letters(&mut engine, "ni");
+    assert!(matches!(engine.on_key(key(KEY_DELETE)), Action::Notice(_)));
+    assert_eq!(engine.dict.boost_count_for("ni", "你"), 1);
+}

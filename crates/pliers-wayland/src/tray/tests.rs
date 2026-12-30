@@ -117,7 +117,7 @@ fn 极简托盘菜单零子菜单且包含高频开关与配置面板入口() {
         .iter()
         .filter(|item| !matches!(item, MenuItem::Separator))
         .count();
-    assert_eq!(non_sep, 8, "顶层菜单应固定为 8 项极简清爽布局");
+    assert_eq!(non_sep, 7, "顶层菜单应固定为 7 项终极清爽布局");
 
     let std_labels: Vec<&str> = menu
         .iter()
@@ -128,8 +128,7 @@ fn 极简托盘菜单零子菜单且包含高频开关与配置面板入口() {
         .collect();
     assert!(std_labels.contains(&"pliers · 中文 · 双拼·小鹤"));
     assert!(std_labels.contains(&"切换为英文模式"));
-    assert!(std_labels.contains(&"打开配置面板…"));
-    assert!(std_labels.contains(&"管理词库…"));
+    assert!(std_labels.contains(&"打开管理面板…"));
     assert!(std_labels.contains(&"重新加载配置"));
 
     let check_labels: Vec<&str> = menu
@@ -186,4 +185,50 @@ fn 终端拉起命令按主流终端格式正确拼接() {
     assert_eq!(prog, "ghostty");
     assert_eq!(argv[0], "-e");
     assert_eq!(argv[1], "/usr/bin/pliers");
+
+    // 环境变量带附加参数时应正确拆出程序名与前置参数
+    let (prog, argv) =
+        build_terminal_invocation("ghostty --font-size=13", "pliers 配置", exe, &args);
+    assert_eq!(prog, "ghostty");
+    assert_eq!(argv[..3], ["--font-size=13", "-e", "/usr/bin/pliers"]);
+
+    let (prog, argv) =
+        build_terminal_invocation("wezterm --config font_size=12", "pliers 配置", exe, &args);
+    assert_eq!(prog, "wezterm");
+    assert_eq!(
+        argv[..6],
+        [
+            "--config",
+            "font_size=12",
+            "start",
+            "--class",
+            "pliers-tui",
+            "--"
+        ]
+    );
+}
+
+#[test]
+fn 托盘信箱高频连推时始终保留最新帧不丢末帧() {
+    let mailbox = Arc::new((
+        Mutex::new(Mailbox {
+            latest: None,
+            closed: false,
+        }),
+        Condvar::new(),
+    ));
+    let handle = TrayHandle {
+        mailbox: Arc::clone(&mailbox),
+    };
+    for i in 0..20 {
+        handle.push_status(&format!(
+            "OK\tmode={}",
+            if i % 2 == 0 { "中" } else { "英" }
+        ));
+    }
+    let last = mailbox.0.lock().unwrap().latest.take();
+    assert_eq!(last.as_deref(), Some("OK\tmode=英"));
+
+    drop(handle);
+    assert!(mailbox.0.lock().unwrap().closed);
 }

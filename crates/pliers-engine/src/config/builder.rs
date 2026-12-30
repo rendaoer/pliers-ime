@@ -104,6 +104,13 @@ impl Config {
             predict: self.engine.predict,
             learn: self.engine.learn,
             bracket_pick: self.engine.bracket_pick,
+            quick_pick: self.engine.quick_pick,
+            aux_code: self.engine.aux_code,
+            aux_table: if self.engine.aux_code {
+                crate::aux::AuxTable::load(Some(&self.aux_path()))
+            } else {
+                crate::aux::AuxTable::default()
+            },
             snippets: Snippets::load(Some(&self.snippets_path()), &self.snippets),
             auto_space: self.engine.auto_space,
             calculator: self.engine.calculator,

@@ -16,6 +16,17 @@ use crate::{
     snippets, zhconv,
 };
 
+/// 试打时的候选诊断。词库权重与整句对数分使用不同尺度。
+#[derive(serde::Serialize)]
+pub struct CandidateExplanation {
+    pub text: String,
+    pub code: Option<String>,
+    pub segments: Vec<String>,
+    pub weight: Option<i64>,
+    pub boost: Option<i64>,
+    pub sentence: Option<crate::sentence::SentenceScore>,
+}
+
 /// 输入法引擎
 pub struct Engine {
     /// 词库（SQLite）
@@ -48,6 +59,12 @@ pub struct Engine {
     learn: bool,
     /// 以词定字开关（`[` 取首字、`]` 取尾字）
     bracket_pick: bool,
+    /// 快选第 2/3 候选开关（组词中 `;` 选第 2、 `'` 选第 3）
+    quick_pick: bool,
+    /// 反引号 `` ` `` 引导的辅助码过滤开关
+    aux_code: bool,
+    /// 辅助码映射表
+    aux_table: crate::aux::AuxTable,
     /// 自定义短语表（支持静态与 `{date}`/`{time}`/`{iso}`/`{uuid}` 动态模板）
     snippets: snippets::Snippets,
     /// 中英文自动加空格开关（盘古之白）
@@ -129,6 +146,9 @@ impl Engine {
             predict: settings.predict,
             learn: settings.learn,
             bracket_pick: settings.bracket_pick,
+            quick_pick: settings.quick_pick,
+            aux_code: settings.aux_code,
+            aux_table: settings.aux_table,
             snippets: settings.snippets,
             auto_space: settings.auto_space,
             calculator: settings.calculator,
@@ -319,6 +339,35 @@ impl Engine {
         false
     }
 
+    /// 按需重算当前页的评分构成，避免给日常按键和候选对象增加开销。
+    pub fn explain_page(&self) -> Vec<CandidateExplanation> {
+        let scheme = self.scheme.name();
+        self.pool
+            .iter()
+            .skip(self.page_start())
+            .take(self.limit)
+            .map(|c| {
+                let code = c.code.as_deref();
+                CandidateExplanation {
+                    text: self.format_output(&c.text, c.english),
+                    code: c.code.clone(),
+                    segments: c.segments.clone(),
+                    weight: code.and_then(|key| self.dict.base_weight(scheme, key, &c.text)),
+                    boost: code.map(|key| self.dict.user_boost_score_for(key, &c.text)),
+                    sentence: code.filter(|_| !c.segments.is_empty()).and_then(|key| {
+                        crate::sentence::explain_segments(
+                            &self.dict,
+                            scheme,
+                            key,
+                            &c.segments,
+                            self.prev_word.as_deref(),
+                        )
+                    }),
+                }
+            })
+            .collect()
+    }
+
     /// 现在这一屏该显示什么：当前页的候选 + 这一页里选中的是第几个 + 编码光标字节位置
     pub fn preedit(&self) -> Preedit {
         let page = self.page();
@@ -329,15 +378,40 @@ impl Engine {
             && !self.in_symbol_mode()
             && !self.literal();
         let (display_text, display_cursor_byte) = if plain_scheme_input {
-            match self.scheme.format_preedit(&self.buffer, self.edit_cursor) {
-                Some((text, cur)) => (Some(text), Some(cur)),
-                None => (None, None),
+            if let Some((main, aux)) = self.split_aux_buffer() {
+                let main_chars = main.chars().count();
+                if let Some((formatted_main, mapped_cur)) = self
+                    .scheme
+                    .format_preedit(main, self.edit_cursor.min(main_chars))
+                {
+                    let display = format!("{formatted_main}`{aux}");
+                    let cur = if self.edit_cursor <= main_chars {
+                        mapped_cur
+                    } else {
+                        let extra_chars = self.edit_cursor - main_chars;
+                        let tail = &display[formatted_main.len()..];
+                        tail.char_indices()
+                            .nth(extra_chars)
+                            .map_or(display.len(), |(idx, _)| formatted_main.len() + idx)
+                    };
+                    (Some(display), Some(cur))
+                } else {
+                    (None, None)
+                }
+            } else {
+                match self.scheme.format_preedit(&self.buffer, self.edit_cursor) {
+                    Some((text, cur)) => (Some(text), Some(cur)),
+                    None => (None, None),
+                }
             }
         } else {
             (None, None)
         };
         let pinyin_hint = if plain_scheme_input {
-            self.scheme.pinyin_hint(&self.buffer)
+            let main = self
+                .split_aux_buffer()
+                .map_or(self.buffer.as_str(), |(m, _)| m);
+            self.scheme.pinyin_hint(main)
         } else {
             None
         };
@@ -376,6 +450,21 @@ impl Engine {
     /// 当前是否处于快捷特殊符号模式（`/` 开头）
     fn in_symbol_mode(&self) -> bool {
         self.quick_symbol && self.buffer.starts_with('/')
+    }
+
+    /// 若开启辅助码且缓冲中含有反引号 `` ` ``，拆为 `(主编码, 辅助码后缀)`
+    pub(super) fn split_aux_buffer(&self) -> Option<(&str, &str)> {
+        if !self.aux_code || self.in_calc_mode() || self.in_symbol_mode() || self.literal() {
+            return None;
+        }
+        let (main, aux) = self.buffer.split_once('`')?;
+        (!main.is_empty()).then_some((main, aux))
+    }
+
+    /// 当前编码编辑光标是否处于反引号 `` ` `` 之后的辅助码区域
+    pub(super) fn cursor_in_aux(&self) -> bool {
+        self.split_aux_buffer()
+            .is_some_and(|(main, _)| self.edit_cursor > main.chars().count())
     }
 
     /// 这串是不是"英文/代码原文"：里面混着大写字母或连接符号（`- _ . / : @ +` 等）。

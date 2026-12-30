@@ -24,6 +24,14 @@ pub fn default_snippets_path() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("snippets.toml"))
 }
 
+/// 默认外部辅助码表路径（`~/.config/pliers/aux.txt`，紧挨 `config.toml`）
+pub fn default_aux_path() -> PathBuf {
+    config_path()
+        .parent()
+        .map(|dir| dir.join("aux.txt"))
+        .unwrap_or_else(|| PathBuf::from("aux.txt"))
+}
+
 /// 默认词库路径（拼音）。跟 `wubi.db` / `english.db` 一个命名法：
 /// 一个库一个文件，文件名就是它的种类
 pub fn default_dict_path() -> PathBuf {
@@ -139,7 +147,17 @@ impl Config {
         }
     }
 
-    /// 需要热监听的所有路径：`config.toml`、`snippets.toml`、词库与分类词包目录/文件、
+    /// 辅助码表文件路径（优先 `[engine] aux_table`，留空则默认 `~/.config/pliers/aux.txt`）
+    pub fn aux_path(&self) -> PathBuf {
+        let trimmed = self.engine.aux_table.trim();
+        if trimmed.is_empty() {
+            default_aux_path()
+        } else {
+            expand(trimmed)
+        }
+    }
+
+    /// 需要热监听的所有路径：`config.toml`、`snippets.toml`、启用的 `aux.txt`、词库与分类词包目录/文件、
     /// 自定义皮肤文件与自定义方案文件（刻意不含 `user.db`，避免每次选词触发重载）。
     pub fn watched_paths(&self) -> Vec<PathBuf> {
         let mut paths = vec![
@@ -152,6 +170,9 @@ impl Config {
             self.packs_dir()
                 .join(crate::packs::PackKind::English.as_str()),
         ];
+        if self.engine.aux_code {
+            paths.push(self.aux_path());
+        }
         paths.extend(self.active_pinyin_packs());
         paths.extend(self.active_english_packs());
         if let Ok(resolved) = self.resolve_skin()

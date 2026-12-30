@@ -11,6 +11,7 @@ use crate::ui;
 mod line;
 mod manage;
 
+pub(crate) use manage::run_in_session;
 use manage::set_single_interactive;
 pub use manage::{build_entries, interactive};
 

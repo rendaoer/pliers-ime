@@ -1,10 +1,10 @@
 //! `pliers lookup <输入串>`：命令行试打工具。
 //!
 //! 不连接 Wayland 合成器、不抢键盘，按当前配置打开词库并逐键模拟敲击，
-//! 打印每一步的候选列表与单键耗时，支持 `--scheme` / `--layout` / `--limit` / `--json`。
+//! 打印每一步的候选列表与单键耗时，支持 `--scheme` / `--layout` / `--limit` / `--explain` / `--json`。
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use pliers_engine::{Action, Config, Engine, Key, KeyInput};
@@ -15,37 +15,17 @@ use crate::ui;
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-struct TempUserDb {
-    path: PathBuf,
-}
-
-impl TempUserDb {
-    fn clone_from(source: &Path) -> Result<Self> {
-        static SEQ: AtomicU64 = AtomicU64::new(0);
-        let id = SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("pliers-lookup-{}-{id}.db", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        if source.exists() {
-            std::fs::copy(source, &path)?;
-            pliers_engine::dict::restrict_private_permissions(&path);
-        }
-        Ok(Self { path })
+/// 读取同一份已提交快照，包括尚未写回主文件的 WAL。临时目录随引擎一起清理。
+fn snapshot_user_db(source: &Path, destination: &Path) -> Result<()> {
+    if source.try_exists()? {
+        let db = rusqlite::Connection::open_with_flags(
+            source,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        db.backup(rusqlite::MAIN_DB, destination, None::<fn(_)>)?;
+        pliers_engine::dict::restrict_private_permissions(destination);
     }
-
-    fn path(&self) -> &Path {
-        &self.path
-    }
-}
-
-impl Drop for TempUserDb {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-        for suffix in ["-wal", "-shm", "-journal"] {
-            let sidecar = PathBuf::from(format!("{}{suffix}", self.path.display()));
-            let _ = std::fs::remove_file(sidecar);
-        }
-    }
+    Ok(())
 }
 
 struct StepRecord {
@@ -88,9 +68,14 @@ pub fn command(args: &LookupArgs) -> Result<()> {
         config.set("dict.max_candidates", &limit.to_string())?;
     }
 
-    let temp_user = TempUserDb::clone_from(&config.user_path())?;
+    let temporary = tempfile::Builder::new()
+        .prefix("pliers-lookup-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempdir()?;
+    let temp_user = temporary.path().join("user.db");
+    snapshot_user_db(&config.user_path(), &temp_user)?;
     let started = Instant::now();
-    let mut engine = Engine::from_config_with_user_path(&config, temp_user.path())?;
+    let mut engine = Engine::from_config_with_user_path(&config, &temp_user)?;
     let open_elapsed = started.elapsed();
 
     let mut typed = String::new();
@@ -122,6 +107,7 @@ pub fn command(args: &LookupArgs) -> Result<()> {
         }
     }
 
+    let explanation = args.explain.then(|| engine.explain_page());
     let commit_action = engine.on_key(KeyInput::press(Key::SPACE));
     let committed = match &commit_action {
         Action::Commit(text) | Action::CommitAndForward(text) => Some(text.as_str()),
@@ -141,7 +127,7 @@ pub fn command(args: &LookupArgs) -> Result<()> {
                 })
             })
             .collect();
-        let out = json!({
+        let mut out = json!({
             "input": input,
             "scheme": engine.scheme_name(),
             "dict": config.active_dict_path().display().to_string(),
@@ -150,6 +136,9 @@ pub fn command(args: &LookupArgs) -> Result<()> {
             "committed": committed,
             "steps": steps_json,
         });
+        if let Some(details) = explanation {
+            out["explanation"] = serde_json::to_value(details)?;
+        }
         println!("{}", serde_json::to_string(&out)?);
         return Ok(());
     }
@@ -200,6 +189,29 @@ pub fn command(args: &LookupArgs) -> Result<()> {
         );
     }
 
+    if let Some(details) = explanation {
+        println!("\n  {}", ui::heading("当前页候选评分"));
+        for item in details {
+            print!("  {}  {}", item.text, item.code.as_deref().unwrap_or("—"));
+            if let Some(weight) = item.weight {
+                print!("  词库权重 {weight}");
+            }
+            if let Some(score) = item.sentence {
+                print!(
+                    "  {}  词段 {:.2}  搭配 {:+.2}  词段调频 {:+.2}  整句 {:.2}",
+                    item.segments.join("/"),
+                    score.lexical,
+                    score.bigram,
+                    score.personal,
+                    score.total()
+                );
+            }
+            if let Some(boost) = item.boost {
+                print!("  整词调频 +{boost}");
+            }
+            println!();
+        }
+    }
     println!();
     match committed {
         Some(text) => println!("  {} {}", ui::dim("空格上屏"), ui::good(text)),
@@ -225,26 +237,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 试打临时用户库复制原库且退出后清理不污染源文件() {
-        let dir = std::env::temp_dir().join(format!("pliers-lookup-test-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let src = dir.join("user.db");
-        std::fs::write(&src, b"original-user-db").unwrap();
-
-        let cloned_path = {
-            let guard = TempUserDb::clone_from(&src).unwrap();
-            assert_eq!(std::fs::read(guard.path()).unwrap(), b"original-user-db");
-            std::fs::write(guard.path(), b"mutated-in-lookup").unwrap();
-            guard.path().to_path_buf()
+    fn 试打快照包含未写回的已提交记录且不会修改原库() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("source.db");
+        let temporary = tempfile::tempdir().unwrap();
+        let dest = temporary.path().join("user.db");
+        let writer = rusqlite::Connection::open(&source).unwrap();
+        writer
+            .execute_batch(
+                "PRAGMA journal_mode=WAL;
+            CREATE TABLE sample (word TEXT);
+            PRAGMA wal_checkpoint(TRUNCATE);
+            INSERT INTO sample VALUES ('你好');
+            BEGIN;
+            INSERT INTO sample VALUES ('未提交');",
+            )
+            .unwrap();
+        snapshot_user_db(&source, &dest).unwrap();
+        let snapshot = rusqlite::Connection::open(&dest).unwrap();
+        let words = |db: &rusqlite::Connection| {
+            db.query_row("SELECT group_concat(word) FROM sample", (), |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap()
         };
-
-        assert!(!cloned_path.exists(), "退出后临时副本应自动删除");
-        assert_eq!(
-            std::fs::read(&src).unwrap(),
-            b"original-user-db",
-            "源 user.db 不应被试打污染"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(words(&snapshot), "你好");
+        snapshot.execute("DELETE FROM sample", ()).unwrap();
+        writer.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(words(&writer), "你好");
+        drop(snapshot);
+        drop(temporary);
+        assert!(!dest.exists());
     }
 }

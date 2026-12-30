@@ -18,6 +18,7 @@ mod ops;
 
 use install::install_cmd;
 pub use install::install_pack_for_init;
+pub(crate) use manage::run_in_session;
 use manage::{display_id, manage_cmd};
 use ops::{import_cmd, remove_cmd, toggle_enabled, update_cmd};
 

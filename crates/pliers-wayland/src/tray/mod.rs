@@ -9,8 +9,7 @@
 //! 完整与连续配置点击「打开配置面板…」直接唤起独立全屏 TUI。
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::mpsc::{self, SyncSender};
+use std::sync::{Arc, Condvar, Mutex};
 
 use ksni::blocking::TrayMethods;
 use ksni::menu::{MenuItem, StandardItem};
@@ -35,15 +34,33 @@ use icon::{Icons, render_icons};
 use labels::{scheme_label, theme_summary};
 use menu::{mode_toggle_item, panel_and_footer_items, quick_switches};
 
+/// 最新帧覆盖信箱：高频推送时直接覆盖旧帧，永不阻塞主循环且永不丢失最终状态
+struct Mailbox {
+    latest: Option<String>,
+    closed: bool,
+}
+
 /// 主循环持有的事件驱动托盘推送句柄（非阻塞发送，绝不卡主循环）
 pub(crate) struct TrayHandle {
-    tx: SyncSender<String>,
+    mailbox: Arc<(Mutex<Mailbox>, Condvar)>,
 }
 
 impl TrayHandle {
-    /// 将最新 `OK\t...` 状态推送给托盘后台线程；若通道已满则丢弃中间旧帧，由最新状态覆盖
+    /// 将最新 `OK\t...` 状态推送给托盘后台线程；若托盘线程尚未消费上一帧，直接用最新状态覆盖
     pub(crate) fn push_status(&self, status_reply: &str) {
-        let _ = self.tx.try_send(status_reply.to_string());
+        if let Ok(mut box_) = self.mailbox.0.lock() {
+            box_.latest = Some(status_reply.to_string());
+            self.mailbox.1.notify_one();
+        }
+    }
+}
+
+impl Drop for TrayHandle {
+    fn drop(&mut self) {
+        if let Ok(mut box_) = self.mailbox.0.lock() {
+            box_.closed = true;
+            self.mailbox.1.notify_one();
+        }
     }
 }
 
@@ -230,18 +247,36 @@ pub(crate) fn spawn(socket: &Path, initial_status: &str, debug: bool) -> Option<
         }
     };
 
-    let (tx, rx) = mpsc::sync_channel::<String>(8);
+    let mailbox = Arc::new((
+        Mutex::new(Mailbox {
+            latest: None,
+            closed: false,
+        }),
+        Condvar::new(),
+    ));
+    let worker_mailbox = Arc::clone(&mailbox);
     let spawned = std::thread::Builder::new()
         .name("pliers-tray".into())
         .spawn(move || {
             let mut last = initial;
-            // 完全阻塞等待主循环事件推送：空闲时 0 唤醒、0 CPU、0 socket 请求
-            while let Ok(reply) = rx.recv() {
-                // 连续高频切换时合并积压的中间帧，只应用最新一份状态
-                let mut latest = reply;
-                while let Ok(newer) = rx.try_recv() {
-                    latest = newer;
-                }
+            // 完全阻塞等待主循环事件推送：空闲时 0 唤醒、0 CPU、0 socket 请求；
+            // 高频切换自动合并为最新一帧，绝不丢失最终状态
+            loop {
+                let latest = {
+                    let Ok(mut guard) = worker_mailbox.0.lock() else {
+                        return;
+                    };
+                    while guard.latest.is_none() && !guard.closed {
+                        let Ok(next_guard) = worker_mailbox.1.wait(guard) else {
+                            return;
+                        };
+                        guard = next_guard;
+                    }
+                    match guard.latest.take() {
+                        Some(reply) => reply,
+                        None => return,
+                    }
+                };
                 let state = Snapshot::parse(&latest);
                 if state == last {
                     continue;
@@ -267,7 +302,7 @@ pub(crate) fn spawn(socket: &Path, initial_status: &str, debug: bool) -> Option<
         }
         return None;
     }
-    Some(TrayHandle { tx })
+    Some(TrayHandle { mailbox })
 }
 
 fn mode_of(value: &str) -> u8 {

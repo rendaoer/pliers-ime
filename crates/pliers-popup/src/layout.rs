@@ -281,7 +281,7 @@ impl Painter {
             let pbaseline = oy + header_h + (row_h - (pbottom - ptop)) / 2.0 - ptop;
             canvas.glyphs(
                 rasters,
-                ox + box_w - px(pad + 4.0) - raster_width,
+                ox + frame_w - px(pad + 4.0) - raster_width,
                 pbaseline,
                 colors.dim,
             );

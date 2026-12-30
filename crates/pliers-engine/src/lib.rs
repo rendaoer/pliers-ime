@@ -14,6 +14,7 @@
 //! 拆开的好处：换输入方案（全拼↔双拼↔五笔）改配置文件就行；加词、调权重改数据库就行；
 //! 都不需要动这个文件。
 
+pub mod aux;
 pub mod calc;
 pub mod config;
 pub mod custom_scheme;
@@ -35,11 +36,12 @@ pub mod zhconv;
 
 pub use config::{Config, EXAMPLE as EXAMPLE_CONFIG, SchemeConfig};
 pub use dict::Dict;
-pub use engine::Engine;
+pub use engine::{CandidateExplanation, Engine};
 pub use english::Words;
 pub use key::{Key, KeyInput};
 pub use pinyin::SYLLABLES;
 pub use scheme::{CodeTable, DoublePinyin, FullPinyin, FuzzyRules, Layout, Scheme, TableOptions};
+pub use sentence::SentenceScore;
 pub use skin::{PopupLayout, ResolvedSkin, SkinColors, SystemColorScheme};
 pub use types::{
     Action, Candidate, GlyphFilter, LeftRightMode, Mode, PageKeys, Preedit, Settings, ToggleKeys,

@@ -104,6 +104,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut sorted: Vec<&str> = imported.syllables.iter().map(String::as_str).collect();
     sorted.sort();
     seed_syllables(&conn, &sorted)?;
+    let count = pliers_engine::dict::build_abbreviation_table(&conn)?;
+    println!("  已预建 {count} 条简拼索引");
 
     for (key, value) in [
         ("source", imported.source.clone()),

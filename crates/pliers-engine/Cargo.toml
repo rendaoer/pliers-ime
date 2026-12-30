@@ -19,3 +19,6 @@ toml_edit = { version = "0.25.15", default-features = false, features = ["parse"
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 zhconv = { version = "0.4", default-features = false, features = ["mediawiki-hant"] }
 ruzstd = "0.9"
+
+[dev-dependencies]
+tempfile = "3"

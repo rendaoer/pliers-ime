@@ -38,6 +38,7 @@ use std::path::Path;
 
 use rusqlite::Connection;
 
+mod abbreviation;
 mod lm_query;
 mod migrate;
 mod query;
@@ -45,6 +46,7 @@ mod sentence_query;
 mod stats;
 mod user_db;
 
+pub use abbreviation::build_abbreviation_table;
 use lm_query::table_exists;
 pub(crate) use query::is_symbol_only_text;
 pub use stats::{ClearScope, LocalDateTime, Stats, UserStats};
@@ -175,7 +177,7 @@ pub const MAX_USER_BIGRAMS: i64 = 8_000;
 /// 仅出现过 1 次的记录超过 90 天未再使用则自动淘汰
 pub const STALE_ONE_SHOT_SECS: i64 = 90 * 86_400;
 
-/// 全拼简拼索引收录的最低词频权重（只收录高频多音节词，控制在 ~5.5 万条以内）
+/// 全拼简拼索引收录的最低词频权重，仅收录高频多音节词。
 const ABBR_MIN_WEIGHT: i64 = 2_000;
 /// 每个简拼键最多保留多少个候选词
 const ABBR_PER_KEY: usize = 16;
@@ -249,7 +251,7 @@ fn detect_pack_weight_cap(pack: &Path, conn: &Connection) -> Option<i64> {
 type ExactCache = std::collections::HashMap<(String, String), Vec<(String, i64)>>;
 type UserStat = (i64, i64);
 type UserCodeWords = std::collections::HashMap<String, std::collections::HashMap<String, UserStat>>;
-type AbbrIndex = std::collections::HashMap<String, Vec<(String, i64, String)>>;
+type AbbrCache = std::collections::HashMap<String, Vec<(String, i64, String)>>;
 type ExactCandidateRow = (String, i64, Option<UserStat>);
 
 /// 只读分类词包连接及运行时权重封顶
@@ -293,9 +295,8 @@ pub struct Dict {
     /// 只读词条基础权重缓存：`(scheme, code) -> 按权重降序的 top-N 词`。
     /// 连续打字时相邻按键反复查同一批音节/词段，命中后完全跳过 SQLite（零延迟）
     exact_cache: std::cell::RefCell<ExactCache>,
-    /// 全拼首字母简拼索引（懒加载）：`abbr -> Vec<(text, weight, code)>`，
-    /// 首次查简拼时构建一次，双拼/码表方案完全不触发（零启动开销）
-    abbr_index: std::cell::OnceCell<AbbrIndex>,
+    /// 只缓存查询过的简拼的基础权重，个人调频在每次查词时重新计算。
+    abbr_cache: std::cell::RefCell<AbbrCache>,
 }
 
 impl Dict {
@@ -344,7 +345,7 @@ impl Dict {
             user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_code_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
-            abbr_index: std::cell::OnceCell::new(),
+            abbr_cache: std::cell::RefCell::default(),
         };
         dict.migrate_legacy_user_tables()?;
         let _ = dict.prune_stale();
@@ -395,7 +396,7 @@ impl Dict {
             user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_code_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
-            abbr_index: std::cell::OnceCell::new(),
+            abbr_cache: std::cell::RefCell::default(),
         };
         let _ = dict.prune_stale();
         dict.load_bigrams()?;

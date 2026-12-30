@@ -56,6 +56,12 @@ EXPECT = sys.argv[3] if len(sys.argv) > 3 else "你好"
 # inactive = 先发 deactivate，模拟焦点在没有 text-input 的应用上
 MODE = sys.argv[4] if len(sys.argv) > 4 else "active"
 
+# zwp_text_input_v3 的线上数值，独立于客户端常量。
+FIELD_TYPES = {
+    "url": (0, 5), "terminal": (0, 13), "name": (0, 7),
+    "email_toggle": (0, 6), "password": (0, 8), "sensitive": (0x80, 0),
+}
+
 # evdev keycodes
 EVDEV = {
     "a": 30, "b": 48, "c": 46, "d": 32, "e": 18, "f": 33, "g": 34, "h": 35,
@@ -431,7 +437,7 @@ def main():
                     conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, shift, 0))
                     if send_mods:
                         conn.send(grab_id, 2, struct.pack("<IIIII", 0, 0, 0, 0, 0))
-                elif base_mode == "english":
+                elif base_mode in ("english", "email_toggle"):
                     # Ctrl+空格 切到英文，再打一句英文。切完之后所有键都该原样转发：
                     # 不进组词、不提交、也不该有非空的预编辑
                     ctrl = 29
@@ -445,6 +451,9 @@ def main():
                     if send_mods:
                         conn.send(grab_id, 2, struct.pack("<IIIII", 0, 0, 0, 0, 0))
                     time.sleep(0.1)
+                    if base_mode == "email_toggle":
+                        # 同一邮箱框手动切回中文后再收到 done，仍须保留中文。
+                        conn.send(im_id, 5)
                     for ch in KEYS:
                         for st in (1, 0):
                             conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, EVDEV[ch], st))
@@ -680,6 +689,8 @@ def main():
             conn.send(1, 1, struct.pack("<I", callback))     # wl_display.delete_id
             if synced == 2 and im_id is not None:
                 conn.send(im_id, 0)                          # activate
+                if MODE in FIELD_TYPES:
+                    conn.send(im_id, 4, struct.pack("<II", *FIELD_TYPES[MODE]))
                 conn.send(im_id, 5)                          # done
         time.sleep(0.02)
 
@@ -722,7 +733,10 @@ def main():
     committed = "".join(commits)
     # 场景名去掉 _nomods 后缀后判断（_nomods = 合成器一个 modifiers 事件都不发）
     mode = MODE.removesuffix("_nomods")
-    if mode == "inactive":
+    if mode == "email_toggle":
+        ok = committed == EXPECT and nonempty and [item[1:] for item in forwards] == [[29, 1], [29, 0]]
+        print(f"mock: {'PASS' if ok else 'FAIL'}: email toggle + done, commits {commits}", flush=True)
+    elif mode in ("inactive", "url", "terminal", "password"):
         # 没有输入框时：每个按键（按下+抬起）都应原样转发，且不应有任何提交、不该弹候选框
         ok = (
             grab_id is not None

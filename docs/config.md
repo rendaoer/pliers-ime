@@ -4,8 +4,8 @@
 
 ## 修改配置的三种方式
 
-1. **交互式终端面板（推荐）**：直接运行 `pliers config`，全屏双栏浏览全部配置项，右侧实时展示每个选项的说明，支持 `/` 搜索、空格快切、`Enter` 进入子选择器（字体、主题、方案等均带直观列表）。
-2. **托盘右键菜单**：常用方案、主题、布局、字体与开关均可直接点击切换。
+1. **一站式多标签终端面板（推荐）**：直接运行 `pliers config`（或点击系统托盘右键「打开管理面板…」），全屏双栏浏览全部配置项，顶栏支持 `Tab` / `1–5` 在「配置 · 词库 · 皮肤 · 方案 · 数据」之间无缝切页；右侧实时展示每个选项的说明，支持 `/` 搜索、`Space` 连续快切热生效、`Enter` 进入子选择器。
+2. **托盘右键快捷菜单**：极简平铺菜单提供一键切中英、高频即时开关（中文标点 / 繁体输出 / 隐私模式）以及直达管理面板入口。
 3. **直接编辑配置文件**：`~/.config/pliers/config.toml`（可运行 `pliers config edit` 用 `$EDITOR` 打开，或 `pliers config init` 生成带注释的完整模板）。
 
 ![pliers config 交互式配置管理面板](assets/tui.png)
@@ -30,9 +30,9 @@
 | `pliers dict` | 打开词包交互管理面板（支持 `list` / `install` / `update` / `enable` / `disable` / `remove` / `import` / `build`） |
 | `pliers scheme` | 交互式管理与切换输入方案（支持 `list` / `use` / `create` / `edit` / `validate`） |
 | `pliers skin` | 交互式管理与切换候选框皮肤（支持 `list` / `use` / `create` / `edit` / `show`） |
-| `pliers user` | 交互式管理个人学习数据 `user.db`（支持 `stats` / `prune` / `clear`） |
+| `pliers user` | 交互式管理个人学习数据 `user.db`（支持 `stats` / `prune` / `clear` / `export` / `import [--replace]`） |
 | `pliers mode [chinese\|english\|toggle] [-q]` | 查询或切换中英文模式（适合状态栏脚本或合成器快捷键） |
-| `pliers lookup <按键> [-s 方案] [-l 键位]` | 命令行试打：不启输入法直接查看每步候选与耗时（不污染 `user.db`） |
+| `pliers lookup <按键> [-s 方案] [-l 键位] [--explain] [--json]` | 逐键查看候选与耗时。加 `--explain` 可查看当前页的编码、分词和评分，试打使用含已提交 WAL 记录的临时快照 |
 | `pliers guide [keys\|symbols\|tools\|modes]` | 打印快捷键、符号/Emoji 触发词与工具速查手册 |
 | `pliers reload` | 通知运行中的实例立即重新加载配置文件 |
 | `pliers path [config\|pinyin\|wubi\|english\|user\|skins\|schemes\|socket]` | 打印各类文件与目录路径 |
@@ -49,8 +49,8 @@
 kind = "full-pinyin"       # full-pinyin（全拼）| double-pinyin（双拼）| wubi（五笔/码表）| custom（自定义）
 layout = "natural"         # 双拼预设：natural（自然码）| flypy（小鹤）| mspy（微软）| none（完全自定义）
 sentence = true            # 是否开启整句拼词候选（全拼 / 双拼）
-fuzzy = []                 # 全拼模糊音，如 ["zh=z", "ch=c", "sh=s", "in=ing", "en=eng"]
-typo_correct = true        # 全拼常见误拼自动纠错（gn→ng、mg→ng、nihoa→nihao 等）
+fuzzy = []                 # 全拼/双拼模糊音，如 ["zh=z", "ch=c", "sh=s", "in=ing", "en=eng"]
+typo_correct = true        # 全拼/双拼常见误拼与相邻键颠倒自动纠错（如 nihoa→nihao、小鹤 ubng→bung）
 # name = "wubi"            # kind = "wubi" 时为码表名；kind = "custom" 时为自定义方案名或路径
 
 # 可选：在双拼预设上微调键位（layout = "none" 时为完整键位表）
@@ -78,13 +78,18 @@ pool_size = 90                                 # 候选池深度（决定最多�
 
 ```toml
 [engine]
-toggle_keys = ["ctrl+space"]   # 中英切换键：ctrl+space / shift（轻按）；[] 表示禁用
+toggle_keys = ["ctrl+space"]   # 中英切换键：ctrl+space / shift / lshift / rshift；[] 表示禁用
+shift_tap_ms = 300             # 轻按 Shift 切中英的最大按住时长（毫秒，0=不限时，防犹豫误切）
+auto_english_purpose = true    # 地址栏（URL）/ 邮箱 / 数字 / 终端等标准输入框自动临时英文，离开恢复
 page_keys = ["arrows", "page"] # 整页翻页键：arrows(↑↓) / page(PgUp/Dn) / tab / bracket([]) / minus_equal(-=) / comma_period(,.)
 left_right = "cursor"          # 组词中 ←/→ 行为：cursor（编码光标编辑，默认）| candidate（左右逐个选词）
 start_mode = "chinese"         # 启动模式：chinese | english
 indicator = true               # 切换中英文时在光标处短暂弹出「中」/「英」提示
 chinese_punctuation = true     # 中文模式下将半角标点转为全角（引号成对开闭，数字后 . : 保持半角）
 bracket_pick = true            # 以词定字：[ 取首字、] 取尾字（未启用 bracket 翻页时生效）
+quick_pick = false             # 组词中按 ; 快选第 2 候选、' 快选第 3 候选（小鹤/自然码双拼强烈推荐）
+aux_code = false               # 启用反引号 ` 引导的辅助码筛字（如 ni`r → 你、ni`d → 泥）
+# aux_table = "~/.config/pliers/aux.txt"  # 可选外部辅助码表路径（留空叠加内置常用小鹤形码表）
 calculator = true              # = 前缀内联快捷计算器与中文金额大写
 quick_symbol = true            # / 前缀快捷特殊符号与表情面板
 traditional = false            # 离线繁体中文输出（学习词频仍按简体共享）
@@ -111,8 +116,12 @@ limit = 5                                      # 每次最多展示几个英文�
 ```toml
 [popup]
 theme = "auto"                 # auto（跟随系统浅/深色）| light | dark | catppuccin-latte | catppuccin-mocha | nord | tokyo-night | gruvbox-dark | 自定义皮肤名
+# theme_light = "catppuccin-latte"  # theme = "auto" 时浅色系统对应的主题/皮肤名（留空默认 light）
+# theme_dark = "catppuccin-mocha"   # theme = "auto" 时深色系统对应的主题/皮肤名（留空默认 dark）
 layout = "horizontal"          # horizontal（横排）| vertical（竖排）
-show_preedit = false           # 是否在候选框顶部显示编码栏（竖排推荐开启）
+show_preedit = false           # 是否在候选框顶部显示编码栏（竖排推荐开启；双拼自动两键音节分组）
+preedit_pinyin = false         # 开启编码栏时，双拼模式是否在编码旁附带解码后的全拼提示
+shadow = false                 # 是否绘制候选框柔和底部外投影（默认关，保持紧凑贴边）
 # font = "Noto Sans CJK SC"    # 字体家族名或字体文件路径；留空或 "auto" 自动选用系统最佳简体无衬线字体
 font_size = 19.0               # 候选词字号（逻辑像素 10–48）
 # radius = 12.0                # 外框圆角
@@ -144,6 +153,7 @@ todo = "TODO({date}): "
 | `PLIERS_FONT` | `--font` | 强制指定候选框字体家族名或字体文件路径 |
 | `PLIERS_SCALE` | `--scale` | 强制指定候选框 HiDPI 缩放倍数（1–4） |
 | `PLIERS_NO_TRAY` | `--no-tray` | 设为 `1` 时不注册系统托盘图标 |
-| `PLIERS_DEBUG` | `-d` / `--debug` | 设为 `1` 时输出按键判定日志到 stderr |
+| `PLIERS_TERMINAL` | — | 覆盖托盘「打开管理面板…」唤起的终端模拟器程序 |
+| `PLIERS_DEBUG` | `-d` / `--debug` | 设为 `1` 时输出按键判定日志到 stderr。已识别的敏感框和无焦点期间会隐藏按键与输入内容 |
 | `PLIERS_MIRROR` | `--mirror` | 词库下载镜像（`official` / `ghproxy` / `gh-proxy` / 自定义前缀） |
 | `PLIERS_PINYIN` / `PLIERS_WUBI` / `PLIERS_ENGLISH` / `PLIERS_USER_DB` | — | 分别覆盖拼音词库、码表库、英文主词表或用户数据文件路径 |

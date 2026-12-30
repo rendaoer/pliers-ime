@@ -236,6 +236,10 @@ pub struct LookupArgs {
     #[arg(short = 'n', long, value_name = "个数")]
     pub limit: Option<u8>,
 
+    /// 展示当前页候选的编码、分词、词库权重与整句评分
+    #[arg(long)]
+    pub explain: bool,
+
     /// 以 JSON 输出每一步按键的候选与最终上屏结果
     #[arg(short = 'j', long)]
     pub json: bool,

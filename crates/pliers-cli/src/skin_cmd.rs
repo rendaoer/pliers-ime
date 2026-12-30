@@ -40,9 +40,9 @@ pub fn command(args: &SkinArgs) -> Result<()> {
     }
 }
 
-fn current_skin_name(config: &pliers_engine::Config) -> String {
+fn current_skin_name(config: &pliers_engine::Config, temp: bool) -> String {
     let path = pliers_engine::config::config_path();
-    if pliers_engine::config::config_is_read_only(&path)
+    if (temp || pliers_engine::config::config_is_read_only(&path))
         && let Ok(Reply::Done(payload)) = client::ask("status")
     {
         let fields = Fields::parse(&payload);
@@ -54,8 +54,10 @@ fn current_skin_name(config: &pliers_engine::Config) -> String {
     config.popup.theme.trim().to_string()
 }
 
-fn target_hint() -> &'static str {
-    if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
+fn target_hint(temp: bool) -> &'static str {
+    if temp {
+        "运行中实例内存（--temp，重启恢复）"
+    } else if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
         "只读配置 · 修改运行中实例内存（重启恢复）"
     } else {
         "配置文件（自动热重载）"
@@ -63,9 +65,20 @@ fn target_hint() -> &'static str {
 }
 
 fn interactive_pick() -> Result<()> {
-    let mut session = Session::enter()?;
-    let mut cursor = 0usize;
-    let mut first_render = true;
+    crate::hub::run(
+        crate::hub::HubTab::Skin,
+        config_cmd::Target::File,
+        false,
+        None,
+    )
+}
+
+pub(crate) fn run_in_session(
+    session: &mut Session,
+    cursor: &mut usize,
+    temp: bool,
+) -> Result<crate::hub::TabOutcome> {
+    let mut first_render = *cursor == 0;
     let mut feedback: Option<Feedback> = None;
     let system_theme = pliers_wayland::theme::detect();
 
@@ -77,7 +90,7 @@ fn interactive_pick() -> Result<()> {
 
     loop {
         let base_config = config_cmd::read_config().unwrap_or_default();
-        let current = current_skin_name(&base_config);
+        let current = current_skin_name(&base_config, temp);
         let skins = skin::list_skins();
 
         let entries: Vec<ListEntry> = skins
@@ -160,7 +173,7 @@ fn interactive_pick() -> Result<()> {
 
         if first_render {
             if let Some(pos) = skins.iter().position(|e| e.name == current) {
-                cursor = pos;
+                *cursor = pos;
             }
             first_render = false;
         }
@@ -171,7 +184,7 @@ fn interactive_pick() -> Result<()> {
         );
         let spec = ListPageSpec {
             title: "候选框皮肤管理",
-            subtitle: target_hint(),
+            subtitle: target_hint(temp),
             status_line: &status,
             list_title: "内置与自定义皮肤",
             detail_panel_title: "皮肤详情与配色",
@@ -181,24 +194,25 @@ fn interactive_pick() -> Result<()> {
             searchable: true,
             checkbox_style: false,
             enter_label: Some("切换"),
+            tabs: Some((crate::hub::TAB_LABELS, crate::hub::HubTab::Skin.index())),
         };
 
-        let idx = match session.run_list_page(&spec, &mut cursor)? {
+        let idx = match session.run_list_page(&spec, cursor)? {
             PageEvent::Select(i) | PageEvent::Hotkey { index: i, .. } => i,
-            PageEvent::Quit => break,
+            PageEvent::SwitchTab(next) => return Ok(Some(next)),
+            PageEvent::Quit => return Ok(None),
         };
-        cursor = idx;
-        feedback = Some(match apply_skin_message(&skins[idx].name, false) {
+        *cursor = idx;
+        feedback = Some(match apply_skin_message(&skins[idx].name, temp) {
             Ok(msg) => Feedback::ok(msg),
             Err(e) => Feedback::err(e.to_string()),
         });
     }
-    Ok(())
 }
 
 fn list_cmd(as_json: bool) -> Result<()> {
     let config = config_cmd::read_config().unwrap_or_default();
-    let current = current_skin_name(&config);
+    let current = current_skin_name(&config, false);
     let entries = skin::list_skins();
 
     if as_json {
@@ -372,6 +386,8 @@ fn show_cmd(name: Option<&str>, as_json: bool) -> Result<()> {
             "name": resolved.name,
             "layout": resolved.layout.as_str(),
             "show_preedit": resolved.show_preedit,
+            "preedit_pinyin": resolved.preedit_pinyin,
+            "shadow": resolved.shadow,
             "font": resolved.font,
             "font_size": resolved.font_size,
             "index_size": resolved.index_size,
@@ -398,7 +414,22 @@ fn show_cmd(name: Option<&str>, as_json: bool) -> Result<()> {
     println!("{}", ui::row("布局", resolved.layout.as_str()));
     println!(
         "{}",
-        ui::row("框内编码", if resolved.show_preedit { "开" } else { "关" })
+        ui::row(
+            "框内编码",
+            if resolved.show_preedit {
+                if resolved.preedit_pinyin {
+                    "开（附双拼解码拼音提示）"
+                } else {
+                    "开"
+                }
+            } else {
+                "关"
+            }
+        )
+    );
+    println!(
+        "{}",
+        ui::row("柔和阴影", if resolved.shadow { "开" } else { "关" })
     );
     let font_label = match resolved.font.as_deref() {
         Some(name) => name.to_string(),

@@ -77,8 +77,11 @@ pub(super) fn resolve_terminal_command(
 
     if let Ok(term) = std::env::var("TERMINAL") {
         let term = term.trim();
-        if !term.is_empty() && command_exists(term) {
-            return Some(build_terminal_invocation(term, title, exe, pliers_args));
+        if !term.is_empty() {
+            let (prog, _) = split_terminal_spec(term);
+            if command_exists(&prog) {
+                return Some(build_terminal_invocation(term, title, exe, pliers_args));
+            }
         }
     }
 
@@ -90,6 +93,20 @@ pub(super) fn resolve_terminal_command(
     None
 }
 
+/// 拆分 `$PLIERS_TERMINAL` / `$TERMINAL` 中的可执行文件与前置参数：
+/// 若整串本身就是一个存在的文件路径（如路径含空格），保持整串不拆；
+/// 否则按空白拆分首词为程序名，其余作为前置参数（如 `ghostty --font-size=13`）。
+fn split_terminal_spec(spec: &str) -> (String, Vec<String>) {
+    let trimmed = spec.trim();
+    if Path::new(trimmed).is_file() {
+        return (trimmed.to_string(), Vec::new());
+    }
+    let mut parts = trimmed.split_whitespace();
+    let program = parts.next().unwrap_or(trimmed).to_string();
+    let extra = parts.map(str::to_string).collect();
+    (program, extra)
+}
+
 /// 按目标终端惯例组装 `(program, args)`
 pub(super) fn build_terminal_invocation(
     terminal: &str,
@@ -97,13 +114,15 @@ pub(super) fn build_terminal_invocation(
     exe: &Path,
     pliers_args: &[String],
 ) -> (String, Vec<String>) {
+    let (program, extra_args) = split_terminal_spec(terminal);
     let exe_str = exe.to_string_lossy().into_owned();
-    let base = Path::new(terminal)
+    let base = Path::new(&program)
         .file_name()
         .and_then(OsStr::to_str)
-        .unwrap_or(terminal);
+        .unwrap_or(program.as_str());
 
-    let mut argv: Vec<String> = match base {
+    let mut argv: Vec<String> = extra_args;
+    let defaults: Vec<String> = match base {
         "xdg-terminal-exec" => vec![
             "--app-id=pliers-tui".into(),
             format!("--title={title}"),
@@ -123,19 +142,26 @@ pub(super) fn build_terminal_invocation(
             title.into(),
             "-e".into(),
         ],
-        "wezterm" => vec![
-            "start".into(),
-            "--class".into(),
-            "pliers-tui".into(),
-            "--".into(),
-        ],
+        "wezterm" => {
+            if argv.iter().any(|a| a == "start") {
+                vec!["--class".into(), "pliers-tui".into(), "--".into()]
+            } else {
+                vec![
+                    "start".into(),
+                    "--class".into(),
+                    "pliers-tui".into(),
+                    "--".into(),
+                ]
+            }
+        }
         "gnome-terminal" => vec!["--title".into(), title.into(), "--".into()],
         "ghostty" | "rio" | "konsole" | "xterm" => vec!["-e".into()],
         _ => vec!["-e".into()],
     };
+    argv.extend(defaults);
     argv.push(exe_str);
     argv.extend(pliers_args.iter().cloned());
-    (terminal.to_string(), argv)
+    (program, argv)
 }
 
 fn command_exists(program: &str) -> bool {

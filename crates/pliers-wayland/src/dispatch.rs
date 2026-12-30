@@ -23,7 +23,7 @@ use xkbcommon::xkb;
 use crate::KEYMAP_FORMAT_XKB_V1;
 use crate::keyboard::Keyboard;
 use crate::state::State;
-use pliers_engine::{Key, Mode, Preedit};
+use pliers_engine::{Key, Preedit};
 
 impl Dispatch<wl_registry::WlRegistry, ()> for State {
     fn event(
@@ -82,6 +82,7 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
             // 输入框获得焦点：抓键盘，之后按键先到我们这儿
             im::Event::Activate => {
                 state.active = true;
+                state.awaiting_content = true;
                 state.pending_content_hint = 0;
                 state.pending_content_purpose = 0;
                 if state.grab.is_none() {
@@ -114,22 +115,9 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
                 // 等我们反应过来再 commit_string，合成器那边已经没有收件人了 ——
                 // 要么丢掉，要么落到**下一个**输入框里，后者更糟，所以不试。
                 // 想要打了一半的拼音不白打，就在换窗口前按空格/回车把它收掉
-                if let Some(text) = state.engine().take_raw()
-                    && state.debug
-                {
-                    eprintln!(
-                        "pliers: 焦点离开输入框，正在组的 {text:?} 只能丢掉（协议来不及上屏）"
-                    );
-                }
                 state.engine().set_sensitive(false);
                 state.engine().reset();
-                // 若此前因 URL / Email / Terminal 等输入框自动临时切英文，离开焦点时恢复原模式
-                if let Some(saved) = state.auto_english_saved_mode.take()
-                    && state.engine().mode() != saved
-                {
-                    state.engine().set_mode(saved);
-                    state.notify_tray();
-                }
+                state.update_field_mode();
                 state.sync_popup(&Preedit::default());
             }
 
@@ -142,7 +130,8 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
             // done：合成器那边状态更新完了（比如 activate + content_type 后紧跟一个 done），
             // 这里的 serial 就是 commit 要用的编号，同时原子应用待生效的 content_type
             im::Event::Done => {
-                state.serial += 1;
+                state.serial = state.serial.wrapping_add(1);
+                state.awaiting_content = false;
                 state.active_content_hint = state.pending_content_hint;
                 state.active_content_purpose = state.pending_content_purpose;
                 let sensitive = state.is_sensitive_field();
@@ -152,28 +141,7 @@ impl Dispatch<im::ZwpInputMethodV2, ()> for State {
                     state.engine().reset();
                     state.sync_popup(&Preedit::default());
                 }
-                // URL / Email / Number / Terminal 等标准输入框：按配置自动临时切英文，切回普通框自动恢复
-                if state.is_english_purpose_field() {
-                    if state.auto_english_saved_mode.is_none()
-                        && state.engine().mode() == Mode::Chinese
-                    {
-                        state.auto_english_saved_mode = Some(Mode::Chinese);
-                        state.engine().set_mode(Mode::English);
-                        state.sync_popup(&Preedit::default());
-                        state.notify_tray();
-                        if state.debug {
-                            eprintln!(
-                                "pliers: 检测到英文优先输入框（purpose={}），临时切换为英文模式",
-                                state.active_content_purpose
-                            );
-                        }
-                    }
-                } else if let Some(saved) = state.auto_english_saved_mode.take()
-                    && state.engine().mode() != saved
-                {
-                    state.engine().set_mode(saved);
-                    state.notify_tray();
-                }
+                state.update_field_mode();
                 if state.debug && sensitive {
                     eprintln!(
                         "pliers: 检测到敏感输入框（hint={:#x} purpose={} password={}），已暂停学习",
@@ -259,7 +227,7 @@ impl Dispatch<grab::ZwpInputMethodKeyboardGrabV2, ()> for State {
                     None => return,
                 };
                 state.refresh_mods();
-                if state.debug {
+                if state.log_input() {
                     let preedit = state.engine().text().to_string();
                     eprintln!(
                         "pliers: 收到 keycode={key} keysym=0x{keysym:04x} {}（shift={} caps={} ctrl/alt/super={} 预编辑={preedit:?}）",
@@ -279,8 +247,8 @@ impl Dispatch<grab::ZwpInputMethodKeyboardGrabV2, ()> for State {
                     .key(key, keysym, pressed, repeatable, std::time::Instant::now());
             }
 
-            // 合成器报的修饰键状态。我们自己的判断不靠它（见 xkb 模块），
-            // 但既然送来了就顺手同步给虚拟键盘
+            // 合成器报的修饰键状态：将 `mods_locked`（Caps Lock）与 `group`（键盘布局）同步进
+            // 本地 xkb 状态（修复启动前/非焦点时已开启 Caps Lock 不同步问题），同时转发给虚拟键盘
             grab::Event::Modifiers {
                 mods_depressed,
                 mods_latched,
@@ -288,10 +256,15 @@ impl Dispatch<grab::ZwpInputMethodKeyboardGrabV2, ()> for State {
                 group,
                 ..
             } => {
-                if state.debug {
+                if state.log_input() {
                     eprintln!(
                         "pliers: 收到 modifiers 事件 depressed={mods_depressed:#x} latched={mods_latched:#x} locked={mods_locked:#x} group={group}"
                     );
+                }
+                if let Some(keyboard) = &mut state.keyboard {
+                    keyboard.sync_locked_and_group(mods_locked, group);
+                    let (_, caps) = keyboard.shift_and_caps();
+                    state.caps_lock = caps;
                 }
                 state.sync_mods_to_vk((mods_depressed, mods_latched, mods_locked, group));
             }
@@ -361,10 +334,16 @@ impl Dispatch<wl_surface::WlSurface, ()> for State {
         if let wl_surface::Event::PreferredBufferScale { factor } = event
             && let Some(popup) = &mut state.popup
             && popup.surface_id() == surface.id()
+            && popup.set_preferred_scale(factor)
         {
-            popup.set_preferred_scale(factor);
             if state.debug {
                 eprintln!("pliers: 候选框表面首选整数缩放 {factor}x");
+            }
+            if state.engine.is_some() {
+                let preedit = state.engine().preedit();
+                if !preedit.candidates.is_empty() {
+                    state.sync_popup(&preedit);
+                }
             }
         }
     }
@@ -381,13 +360,19 @@ impl Dispatch<frac_scale::WpFractionalScaleV1, ()> for State {
     ) {
         if let frac_scale::Event::PreferredScale { scale } = event
             && let Some(popup) = &mut state.popup
+            && popup.set_fractional_scale(scale)
         {
-            popup.set_fractional_scale(scale);
             if state.debug {
                 eprintln!(
                     "pliers: 候选框分数缩放 {:.3}x ({scale}/120)",
                     scale as f32 / 120.0
                 );
+            }
+            if state.engine.is_some() {
+                let preedit = state.engine().preedit();
+                if !preedit.candidates.is_empty() {
+                    state.sync_popup(&preedit);
+                }
             }
         }
     }

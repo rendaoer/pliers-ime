@@ -11,8 +11,6 @@
 //! 长词奖励不是装饰：单字的词频天生比词高（打 `shijian` 时「是」+「见」两个单字的
 //! 权重加起来能压过「时间」），没有奖励就会切成"一个字一个字"的傻句子。
 
-use std::collections::HashSet;
-
 use crate::dict::Dict;
 
 /// 一个词最多几个音节。词库里有 9 个音节的词（「巴布亚长斑裳凤蝶」），
@@ -81,16 +79,44 @@ pub(crate) fn equivalent_weight(text: &str, base_score: f64) -> i64 {
     (adjusted.exp().round() as i64).clamp(1, MAX_SENTENCE_BASE_WEIGHT)
 }
 
-/// 一条路：完整分数 + 纯语料基线分 + 已经拼出来的词
+/// 搜索时维护整串与 UTF-8 词界，只有最终入选的路径才拆成独立字符串。
+#[derive(Default)]
 struct Path {
     score: f64,
     base_score: f64,
-    words: Vec<String>,
+    text: String,
+    starts: Vec<usize>,
 }
 
 impl Path {
-    fn text(&self) -> String {
-        self.words.concat()
+    fn last(&self) -> Option<&str> {
+        self.starts.last().map(|&start| &self.text[start..])
+    }
+
+    fn extend(&self, word: &str, score: f64, base_gain: f64) -> Self {
+        let mut text = String::with_capacity(self.text.len() + word.len());
+        text.push_str(&self.text);
+        text.push_str(word);
+        let mut starts = Vec::with_capacity(self.starts.len() + 1);
+        starts.extend_from_slice(&self.starts);
+        starts.push(self.text.len());
+        Self {
+            score,
+            base_score: self.base_score + base_gain,
+            text,
+            starts,
+        }
+    }
+
+    fn segments(&self) -> Vec<String> {
+        self.starts
+            .iter()
+            .enumerate()
+            .map(|(i, &start)| {
+                let end = self.starts.get(i + 1).copied().unwrap_or(self.text.len());
+                self.text[start..end].to_owned()
+            })
+            .collect()
     }
 }
 
@@ -109,7 +135,18 @@ fn bigram_bonus(dict: &Dict, prev: Option<&str>, next: &str) -> (f64, f64) {
     } else {
         0.0
     };
-    let static_bonus = dict.static_bigram_bonus(prev, next);
+    let mut static_bonus = dict.static_bigram_bonus(prev, next);
+    // 词库常把副词并入前词、把助词并入动词。完整搭配优先，缺失时仅对
+    // 明确的语法边界折扣回退到内置词表，避免给外部模型增加 SQL 查询。
+    if static_bonus == 0.0 && (prev.ends_with('再') || prev == "地") {
+        let modifier = if prev.ends_with('再') { "再" } else { "地" };
+        let verb = next
+            .strip_suffix("一下")
+            .or_else(|| next.strip_suffix(['了', '过', '着']))
+            .filter(|s| !s.is_empty())
+            .unwrap_or(next);
+        static_bonus = 0.85 * crate::lm::bigram_bonus(modifier, verb);
+    }
     let total = if personal > 0.0 {
         personal + static_bonus * 0.25
     } else {
@@ -138,6 +175,55 @@ fn edge_gains(word: &str, base_weight: i64, user_count: i64) -> (f64, f64) {
         (boosted as f64).ln() - (base_w as f64).ln()
     };
     (base_gain + user_gain, base_gain)
+}
+
+/// 仅供试打诊断，使用与束搜索相同的词边与上下文打分。
+#[derive(serde::Serialize)]
+pub struct SentenceScore {
+    pub lexical: f64,
+    pub bigram: f64,
+    pub personal: f64,
+}
+
+impl SentenceScore {
+    pub fn total(&self) -> f64 {
+        self.lexical + self.bigram + self.personal
+    }
+}
+
+pub(crate) fn explain_segments(
+    dict: &Dict,
+    scheme: &str,
+    code: &str,
+    words: &[String],
+    prev: Option<&str>,
+) -> Option<SentenceScore> {
+    let syllables: Vec<_> = code.split_whitespace().collect();
+    let mut score = SentenceScore {
+        lexical: 0.0,
+        bigram: 0.0,
+        personal: 0.0,
+    };
+    let mut start = 0;
+    for (i, word) in words.iter().enumerate() {
+        let end = start + word.chars().count();
+        let part = syllables.get(start..end)?.join(" ");
+        let (_, weight, count) = dict
+            .exact_sentence_parts(scheme, &part, EDGE_WORDS)
+            .into_iter()
+            .find(|(text, _, _)| text == word)?;
+        let (gain, base) = edge_gains(word, weight, count);
+        let before = if i == 0 {
+            prev
+        } else {
+            Some(words[i - 1].as_str())
+        };
+        score.lexical += base;
+        score.personal += gain - base;
+        score.bigram += bigram_bonus(dict, before, word).0;
+        start = end;
+    }
+    (start == syllables.len()).then_some(score)
 }
 
 /// 从 `start` 往后吃 `len` 个音节，查词并算这条边的 `(词, 完整增益, 纯语料基线增益)`。
@@ -173,9 +259,10 @@ fn advance(
     always: bool,
     prev_word: Option<&str>,
 ) {
-    let mut extended = Vec::with_capacity(paths[start].len());
-    for path in &paths[start] {
-        let internal_prev = path.words.last().map(String::as_str);
+    let (prefix, suffix) = paths.split_at_mut(start + len);
+    let target = &mut suffix[0];
+    for path in &prefix[start] {
+        let internal_prev = path.last();
         let prev = internal_prev.or(prev_word);
         let (bonus, static_bonus) = bigram_bonus(dict, prev, word);
         if !always && bonus == 0.0 {
@@ -187,25 +274,22 @@ fn advance(
         } else {
             0.0
         };
-        let mut words = path.words.clone();
-        words.push(word.to_string());
-        extended.push(Path {
-            score: path.score + gain + bonus,
-            base_score: path.base_score + base_gain + internal_static,
-            words,
-        });
+        // 束宽只有 8。按分数直接插入，低分路径不分配字符串，同分保留原顺序。
+        let score = path.score + gain + bonus;
+        let pos = target.partition_point(|item| item.score >= score);
+        if pos >= BEAM {
+            continue;
+        }
+        let next = path.extend(word, score, base_gain + internal_static);
+        if let Some(old) = target.iter().position(|item| item.text == next.text) {
+            if old < pos {
+                continue;
+            }
+            target.remove(old);
+        }
+        target.insert(pos, next);
+        target.truncate(BEAM);
     }
-    if extended.is_empty() {
-        return;
-    }
-    let target = &mut paths[start + len];
-    target.extend(extended);
-    target.sort_by(|a, b| b.score.total_cmp(&a.score));
-    // 同一个句子可能有好几种切法，留分数最高的那种就够了；
-    // 不然前 3 条全是「那我现在」，把「那我先在」这种真正不同的候选挤掉
-    let mut seen = HashSet::new();
-    target.retain(|path| seen.insert(path.text()));
-    target.truncate(BEAM);
 }
 
 /// Viterbi 前半截：算出盖住每个前缀位置的最好几条路。
@@ -220,11 +304,7 @@ fn build_paths(
     // paths[i]：盖住前 i 个音节的最好的几条路
     let mut paths: Vec<Vec<Path>> = Vec::with_capacity(count + 1);
     paths.resize_with(count + 1, Vec::new);
-    paths[0].push(Path {
-        score: 0.0,
-        base_score: 0.0,
-        words: Vec::new(),
-    });
+    paths[0].push(Path::default());
 
     for start in 0..count {
         if paths[start].is_empty() {
@@ -252,12 +332,11 @@ fn finish_detailed(mut best: Vec<(Path, String)>, limit: usize) -> Vec<SentenceC
     best.sort_by(|a, b| b.0.score.total_cmp(&a.0.score));
     let mut out: Vec<SentenceCandidate> = Vec::with_capacity(limit);
     for (path, code) in best {
-        let text = path.text();
-        if !text.is_empty() && !out.iter().any(|old| old.text == text) {
+        if !path.text.is_empty() && !out.iter().any(|old| old.text == path.text) {
             out.push(SentenceCandidate {
-                text,
+                segments: path.segments(),
+                text: path.text,
                 code,
-                segments: path.words,
                 score: path.score,
                 base_score: path.base_score,
             });
@@ -450,7 +529,7 @@ pub fn detailed_candidates_with_tail(
             for (rank, (word, gain, base_gain)) in scored_edges.drain(..).enumerate() {
                 let always = rank == 0 || gain >= top_gain - ALT_WORD_MARGIN;
                 for path in &paths[start] {
-                    let internal_prev = path.words.last().map(String::as_str);
+                    let internal_prev = path.last();
                     let prev = internal_prev.or(prev_word);
                     let (bonus, static_bonus) = bigram_bonus(dict, prev, &word);
                     if !always && bonus == 0.0 {
@@ -461,14 +540,12 @@ pub fn detailed_candidates_with_tail(
                     } else {
                         0.0
                     };
-                    let mut words = path.words.clone();
-                    words.push(word.clone());
                     finals.push((
-                        Path {
-                            score: path.score + gain + bonus,
-                            base_score: path.base_score + base_gain + internal_static,
-                            words,
-                        },
+                        path.extend(
+                            &word,
+                            path.score + gain + bonus,
+                            base_gain + internal_static,
+                        ),
                         full_code.clone(),
                     ));
                 }

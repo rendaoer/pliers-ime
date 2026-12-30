@@ -63,21 +63,13 @@ pub(super) fn quick_switches(s: &Snapshot) -> Vec<MenuItem<PliersTray>> {
     ]
 }
 
-/// 底部操作区：拉起独立全屏配置/词库面板（可连续修改多项配置不关闭），以及重载配置
+/// 底部操作区：拉起统一多标签全屏管理面板（配置/词库/皮肤/方案/数据一站式连续管理），以及重载配置
 pub(super) fn panel_and_footer_items() -> Vec<MenuItem<PliersTray>> {
     vec![
         StandardItem {
-            label: "打开配置面板…".into(),
+            label: "打开管理面板…".into(),
             activate: Box::new(|tray: &mut PliersTray, _| {
-                open_panel(tray.socket.clone(), "pliers 配置", "config");
-            }),
-            ..Default::default()
-        }
-        .into(),
-        StandardItem {
-            label: "管理词库…".into(),
-            activate: Box::new(|tray: &mut PliersTray, _| {
-                open_panel(tray.socket.clone(), "pliers 词库", "dict");
+                open_panel(tray.socket.clone(), "pliers 管理面板", "config");
             }),
             ..Default::default()
         }

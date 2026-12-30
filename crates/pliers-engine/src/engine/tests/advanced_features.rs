@@ -540,3 +540,116 @@ fn 翻页与选词按键支持按配置切换() {
         (1, 0)
     );
 }
+
+#[test]
+fn 分号与单引号快选第2和第3候选且非组词态仍输出中文标点() {
+    let dict = crate::dict::testing::sample_dict();
+    let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), dict.syllables(), true);
+    let mut engine = Engine::new(
+        dict,
+        Box::new(flypy),
+        Settings {
+            quick_pick: true,
+            ..Settings::default()
+        },
+    );
+
+    // 1) 组词中按 `;` 直接上屏第 2 候选（`ni` → 第 2 个是「尼」）
+    type_letters(&mut engine, "ni");
+    let second = engine.preedit().candidates[1].clone();
+    assert_eq!(engine.on_key(key(b';' as u32)), Action::Commit(second));
+
+    // 2) 组词中按 `'` 直接上屏第 3 候选（`ni` → 第 3 个是「泥」）
+    type_letters(&mut engine, "ni");
+    let third = engine.preedit().candidates[2].clone();
+    assert_eq!(engine.on_key(key(b'\'' as u32)), Action::Commit(third));
+
+    // 3) 非组词态按 `;` 与 `'` 照常输出中文标点 `；` 与成对单引号
+    assert_eq!(
+        engine.on_key(key(b';' as u32)),
+        Action::Commit("；".to_string())
+    );
+    assert_eq!(
+        engine.on_key(key(b'\'' as u32)),
+        Action::Commit("‘".to_string())
+    );
+    assert_eq!(
+        engine.on_key(key(b'\'' as u32)),
+        Action::Commit("’".to_string())
+    );
+}
+
+#[test]
+fn 反引号辅助码精准过滤单字重码并干净上屏() {
+    let dict = crate::dict::testing::sample_dict();
+    let flypy = DoublePinyin::new(Layout::preset("flypy").unwrap(), dict.syllables(), true);
+    let mut engine = Engine::new(
+        dict,
+        Box::new(flypy),
+        Settings {
+            aux_code: true,
+            aux_table: crate::aux::AuxTable::load(None),
+            ..Settings::default()
+        },
+    );
+
+    // `ni` 正常第 1 是「你」，按 `` `d ``（三点水）后应过滤出「泥」置顶
+    type_letters(&mut engine, "ni");
+    assert_eq!(engine.preedit().candidates[0], "你");
+    engine.on_key(key(b'`' as u32));
+    engine.on_key(key(b'd' as u32));
+    assert_eq!(
+        engine.preedit().candidates[0],
+        "泥",
+        "ni`d 应筛出「泥」：{:?}",
+        engine.preedit().candidates
+    );
+    // 空格上屏应把整串 `ni`d` 一起吃掉，不残留缓冲
+    assert_eq!(
+        engine.on_key(key(KEY_SPACE)),
+        Action::Commit("泥".to_string())
+    );
+    assert_eq!(engine.text(), "");
+
+    // 光标在开头（edit_cursor == 0）敲反引号不会生成空主码 `` `ni ``
+    type_letters(&mut engine, "ni");
+    engine.on_key(key(KEY_HOME));
+    let _ = engine.on_key(key(b'`' as u32));
+    assert!(!engine.text().starts_with('`'));
+
+    // 光标移回反引号左侧后，应可正常编辑主编码（不被 aux_split 阻断）
+    type_letters(&mut engine, "n");
+    engine.on_key(key(b'`' as u32));
+    engine.on_key(key(b'd' as u32));
+    assert_eq!(engine.text(), "n`d");
+    // 光标左移 2 格到 `n` 后、`` ` `` 前，补上 `i` 形成 `ni`d`
+    engine.on_key(key(KEY_LEFT));
+    engine.on_key(key(KEY_LEFT));
+    engine.on_key(key(b'i' as u32));
+    assert_eq!(engine.text(), "ni`d");
+    assert_eq!(engine.preedit().candidates[0], "泥");
+    assert_eq!(
+        engine.on_key(key(KEY_SPACE)),
+        Action::Commit("泥".to_string())
+    );
+}
+
+#[test]
+fn 同时按左右_shift_不误触发轻按切换() {
+    let mut eng = engine_with(Settings {
+        toggle_keys: ToggleKeys::parse(&["shift".into()]).unwrap(),
+        ..Settings::default()
+    });
+    assert_eq!(eng.mode(), Mode::Chinese);
+    eng.on_key(KeyInput::press(Key::ShiftLeft));
+    eng.on_key(KeyInput::press(Key::ShiftRight));
+    eng.on_key(KeyInput {
+        pressed: false,
+        ..KeyInput::press(Key::ShiftRight)
+    });
+    eng.on_key(KeyInput {
+        pressed: false,
+        ..KeyInput::press(Key::ShiftLeft)
+    });
+    assert_eq!(eng.mode(), Mode::Chinese, "同时按两侧 Shift 不应误切中英文");
+}

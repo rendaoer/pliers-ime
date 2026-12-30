@@ -104,16 +104,26 @@ impl PopupSurface {
         self.surface.id()
     }
 
-    pub fn set_preferred_scale(&mut self, factor: i32) {
+    pub fn set_preferred_scale(&mut self, factor: i32) -> bool {
         if factor > 0 {
-            self.preferred_scale = Some(factor.clamp(1, 4));
+            let clamped = Some(factor.clamp(1, 4));
+            if self.preferred_scale != clamped {
+                self.preferred_scale = clamped;
+                return true;
+            }
         }
+        false
     }
 
-    pub fn set_fractional_scale(&mut self, scale_120: u32) {
+    pub fn set_fractional_scale(&mut self, scale_120: u32) -> bool {
         if scale_120 > 0 {
-            self.fractional_scale_120 = Some(scale_120.clamp(120, 480));
+            let clamped = Some(scale_120.clamp(120, 480));
+            if self.fractional_scale_120 != clamped {
+                self.fractional_scale_120 = clamped;
+                return true;
+            }
         }
+        false
     }
 
     /// 决定本帧渲染缩放比例及是否走 `wp_viewport` 分数缩放路径
@@ -207,8 +217,14 @@ impl PopupSurface {
         self.surface.commit();
     }
 
-    /// attach 一个空 buffer 就是"隐藏"
+    /// attach 一个空 buffer 就是"隐藏"；同时复位 `wp_viewport` destination 符合协议规范
     pub fn hide(&mut self) {
+        if self.viewport_active
+            && let Some(vp) = &self.viewport
+        {
+            vp.set_destination(-1, -1);
+            self.viewport_active = false;
+        }
         self.surface.attach(None, 0, 0);
         self.surface.commit();
     }
@@ -243,7 +259,7 @@ impl PopupSurface {
     /// 新建一块缓冲区：一块自己的 shm + pool + buffer。
     /// 每块内存单独一个文件，比所有缓冲区挤一个 pool 多花几页，但不用管对齐和扩容
     fn create_slot(&mut self, width: i32, height: i32) -> Result<usize, Box<dyn Error>> {
-        self.evict(width);
+        self.evict(width, height);
         let size = (width * height * 4) as usize;
         let file = pliers_popup::shm_file(size)?;
         let pool = self
@@ -269,10 +285,10 @@ impl PopupSurface {
         Ok(self.slots.len() - 1)
     }
 
-    /// 缓冲区别攒太多：宽度不是现在要用的、而且合成器已经还回来的，直接扔
-    fn evict(&mut self, keep_width: i32) {
+    /// 缓冲区别攒太多：尺寸不是现在要用的、而且合成器已经还回来的，直接扔
+    fn evict(&mut self, keep_width: i32, keep_height: i32) {
         self.slots
-            .retain(|slot| slot.busy || slot.width == keep_width);
+            .retain(|slot| slot.busy || (slot.width == keep_width && slot.height == keep_height));
         while self.slots.len() >= MAX_SLOTS {
             match self.slots.iter().position(|slot| !slot.busy) {
                 Some(index) => {

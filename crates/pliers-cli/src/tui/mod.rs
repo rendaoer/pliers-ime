@@ -178,6 +178,8 @@ pub struct ListPageSpec<'a> {
     pub checkbox_style: bool,
     /// Enter 键在底部提示栏的说明（None 则不显示 Enter 提示）
     pub enter_label: Option<&'a str>,
+    /// 可选顶栏多标签页：`(所有标签名, 当前激活下标)`，支持 `Tab` / `Shift+Tab` / `1-9` 切页
+    pub tabs: Option<(&'a [&'a str], usize)>,
 }
 
 /// 列表页交互事件
@@ -187,6 +189,8 @@ pub enum PageEvent {
     Select(usize),
     /// 按下已注册的快捷键
     Hotkey { key: char, all: bool, index: usize },
+    /// 切换到顶栏指定下标的标签页
+    SwitchTab(usize),
     /// 按 Esc / q / Ctrl+C 退出页面
     Quit,
 }

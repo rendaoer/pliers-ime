@@ -4,6 +4,42 @@
 
 ## [Unreleased]
 
+### 新增
+
+- `pliers lookup --explain` 可查看候选的规范码、词段、语料分、搭配分与个人调频，支持与 `--json` 同用。
+
+- **双拼体验全面增强**：
+  - 双拼接入模糊音（`scheme.fuzzy`）与相邻键颠倒纠错（`scheme.typo_correct`）。
+  - 候选框顶部编码栏自动将双拼编码按两键音节分组展示并精确映射编辑光标，新增可选解码全拼提示（`popup.preedit_pinyin`）。
+  - 新增主行快选第 2 / 第 3 候选开关（`engine.quick_pick`）：组词中按 `;` 直出第 2 候选、`'` 直出第 3 候选（非组词态仍正常输出中文标点，全拼隔音与微软双拼自动让步）。
+  - 新增反引号 `` ` `` 引导的轻量辅助码过滤（`engine.aux_code` / `engine.aux_table`）：内置常用高频重码单字小鹤形码表，并支持热加载外部纯文本形码表（`~/.config/pliers/aux.txt`）。
+- **交互与同步增强**：
+  - **一站式多标签 TUI 管理面板**：`pliers config` / `dict` / `skin` / `scheme` / `user` 合并入统一顶栏标签会话，支持 `Tab` / `Shift+Tab` / `1–5` 零闪烁跨页切换并保留各页光标位置。
+  - **地址栏/终端自动临时英文**（`engine.auto_english_purpose`，默认开启）：识别标准 `zwp_text_input_v3.content_purpose`（URL / Email / Number / Digits / Terminal），自动临时切换英文并在离开焦点时恢复。
+  - **轻按 Shift 超时防误触与左右键区分**：新增 `engine.shift_tap_ms`（默认 300ms）与 `lshift` / `rshift` 切换键选项。
+  - **`pliers user export` / `import [--replace]`**：支持个人学习数据（`user.db`）的 JSON 导出备份与跨设备智能累加合并导入。
+- **渲染与视觉增强**：
+  - 接入 Wayland `wp_fractional_scale_v1` + `wp_viewporter` 与 `wl_surface` v6 `preferred_buffer_scale`，实现 1.25x / 1.5x / 1.75x 分数缩放物理像素 1:1 清晰渲染。
+  - 支持 `popup.theme = "auto"` 自定义浅/深主题映射（`popup.theme_light` / `popup.theme_dark`）、可选柔和底部投影（`popup.shadow`）及超长候选省略号截断（`…`）。
+
+### 变更
+
+- 新建拼音词库预生成简拼表，旧包按首音节和第二音节首字母查询，避免首次简拼时扫描整库。全拼切分跳过不可达后缀，整句搜索减少字符串复制。
+
+- **事件驱动极简系统托盘**：
+  - 移除托盘后台 500ms 定时轮询，改由主循环事件驱动推送状态，实现空闲 0 唤醒、切模式 0ms 瞬时刷新。
+  - 托盘右键菜单精简为 7 行平铺结构（零二级子菜单、无滚动条），完整与连续配置通过「打开管理面板…」自动唤起终端进入一站式多标签 TUI（支持 `xdg-terminal-exec` / `$PLIERS_TERMINAL` 与 `app-id="pliers-tui"` 浮动弹窗规则）。
+- **性能优化**：为字体字形覆盖检测新增单字符缓存与光栅缓存上限，SQLite 只读词包按文件体积自适应页缓存大小。
+
+### 修复
+
+- 修复地址栏和终端未切英文、姓名和日期时间框误切英文，以及手动切回中文后被重复 `done` 事件覆盖的问题。
+- 敏感输入框屏蔽按键和输入内容调试日志，并暂停删词。试打快照包含已提交但尚未写回主文件的 WAL 数据。
+- 改善“我想再重试一下”“开心地笑了”和末尾半音节“好好用”的首选，稳定多词包同分候选顺序。
+
+- 修复双拼奇数键（如 `wom`、`key`、`veg`）误触发英文补全闪跳抢占首位的问题。
+- 修复启动 pliers 前或非焦点期间已开启 Caps Lock / 切换 XKB 键盘布局时，本地 `xkb::State` 的锁定修饰键与布局组不同步的问题。
+
 ## [0.10.0] - 2026-12-30
 
 ### 新增

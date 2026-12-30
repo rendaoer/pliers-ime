@@ -72,7 +72,8 @@ pub(super) fn render_list_page(
     searching: bool,
 ) {
     let area = frame.area();
-    let header_height = if spec.feedback.is_some() { 5 } else { 4 };
+    let has_tabs = spec.tabs.is_some();
+    let header_height = 4 + u16::from(spec.feedback.is_some()) + u16::from(has_tabs);
     let search_height = if searching || !query.is_empty() { 3 } else { 0 };
 
     let outer = Layout::default()
@@ -85,24 +86,44 @@ pub(super) fn render_list_page(
         ])
         .split(area);
 
-    let mut header_lines = vec![
-        Line::from(vec![
-            Span::styled(
-                format!(" {}", spec.title),
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("  {}", spec.subtitle),
-                Style::default().fg(Color::DarkGray),
-            ),
-        ]),
-        Line::from(Span::styled(
-            format!(" {}", spec.status_line),
-            Style::default().fg(Color::Gray),
-        )),
-    ];
+    let mut header_lines = Vec::with_capacity(4);
+    if let Some((tabs, active)) = spec.tabs {
+        let mut tab_spans = vec![Span::raw(" ")];
+        for (i, label) in tabs.iter().enumerate() {
+            if i > 0 {
+                tab_spans.push(Span::styled("  ", Style::default().fg(Color::DarkGray)));
+            }
+            let text = format!(" {} {} ", i + 1, label);
+            if i == active {
+                tab_spans.push(Span::styled(
+                    text,
+                    Style::default()
+                        .bg(Color::Cyan)
+                        .fg(Color::Black)
+                        .add_modifier(Modifier::BOLD),
+                ));
+            } else {
+                tab_spans.push(Span::styled(text, Style::default().fg(Color::Gray)));
+            }
+        }
+        header_lines.push(Line::from(tab_spans));
+    }
+    header_lines.push(Line::from(vec![
+        Span::styled(
+            format!(" {}", spec.title),
+            Style::default()
+                .fg(Color::Cyan)
+                .add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            format!("  {}", spec.subtitle),
+            Style::default().fg(Color::DarkGray),
+        ),
+    ]));
+    header_lines.push(Line::from(Span::styled(
+        format!(" {}", spec.status_line),
+        Style::default().fg(Color::Gray),
+    )));
     if let Some(fb) = spec.feedback {
         header_lines.push(Line::from(Span::styled(
             format!(" {}", fb.message),
@@ -332,6 +353,11 @@ pub(super) fn render_list_page(
     }
     if has_upper {
         hints.push("大写=全部".to_string());
+    }
+    if let Some((tabs, _)) = spec.tabs
+        && tabs.len() > 1
+    {
+        hints.push(format!("Tab/1-{} 切页", tabs.len()));
     }
     hints.push("Esc/q 退出".to_string());
 

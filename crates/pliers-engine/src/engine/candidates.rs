@@ -59,29 +59,45 @@ impl Engine {
             self.pool.truncate(self.pool_size);
             return;
         }
+        // 若含反引号 `` ` `` 辅助码后缀（如 `ni`r`），拆出主编码与形码过滤串
+        let aux_split: Option<(String, String)> = self
+            .split_aux_buffer()
+            .map(|(m, a)| (m.to_string(), a.to_string()));
+        let query_buf: String = aux_split
+            .as_ref()
+            .map_or_else(|| self.buffer.clone(), |(m, _)| m.clone());
+        let query_limit = if aux_split.is_some() {
+            self.pool_size.max(120)
+        } else {
+            self.pool_size
+        };
+
         // 1) 用户自己拼过的整串（分段挑出来的句子）：这是他自己的选择，排最前
         self.pool = self
             .dict
-            .phrases(&self.buffer, self.limit)
+            .phrases(&query_buf, self.limit)
             .into_iter()
-            .map(|text| Candidate::whole(text, &self.buffer).learned())
+            .map(|text| Candidate::whole(text, &query_buf).learned())
             .collect();
         // 2) 英文补全：只有这串字母**不像拼音**的时候才给（`shou` 不该冒出 `should`）。
-        //    `hello` 的第一个候选就是 `hello`，`hel` 出 help/hello/hell。
-        //    英文和中文**交错着排**，别让一排英文把中文全挤到后面（见 [`mix`]）
-        let english = self.english_candidates();
+        //    辅助码模式下跳过英文补全，专注过滤中文重码字
+        let english = if aux_split.is_some() {
+            Vec::new()
+        } else {
+            self.english_candidates()
+        };
         // 3) 方案给的：整词、整句、以及"只匹配前面一段"的候选（带 consumed），并透传上文词
         let mut chinese = self.scheme.candidates_with_context(
             &self.dict,
-            &self.buffer,
+            &query_buf,
             self.prev_word.as_deref(),
-            self.pool_size,
+            query_limit,
         );
         // 有上文时，按「个人整词 bigram 优先 + 强静态二元搭配」把匹配上文的整串候选往前挪
         //（绝不把分段候选顶到整词前面；也不按整句首字 `segments[0]` 抢位，避免「的 → 是」
         // 把单字拆出的「是后/是见」顶到「时候/时间」前面 —— 整句首词衔接已由 Viterbi 内部处理）
         if let Some(prev) = self.prev_word.as_deref() {
-            let buffer_chars = self.buffer.chars().count();
+            let buffer_chars = query_buf.chars().count();
             let whole_end = chinese
                 .iter()
                 .take_while(|c| c.consumed >= buffer_chars)
@@ -133,10 +149,41 @@ impl Engine {
                 self.pool.push(candidate);
             }
         }
+        // 辅助码后缀过滤：把命中形码的候选置顶，并把所有整串候选的 consumed 对齐整条 buffer
+        //（确保选词上屏时连同 `` `r `` 一并吃掉）
+        if let Some((_, aux_filter)) = aux_split.as_ref() {
+            let full_len = self.buffer.chars().count();
+            let main_len = query_buf.chars().count();
+            for cand in &mut self.pool {
+                if cand.consumed >= main_len {
+                    cand.consumed = full_len;
+                }
+            }
+            if !aux_filter.is_empty() && !self.aux_table.is_empty() {
+                let mut matched: Vec<Candidate> = Vec::new();
+                let mut rest: Vec<Candidate> = Vec::new();
+                for cand in self.pool.drain(..) {
+                    if !cand.raw
+                        && !cand.english
+                        && self.aux_table.matches_word(&cand.text, aux_filter)
+                    {
+                        matched.push(cand);
+                    } else {
+                        rest.push(cand);
+                    }
+                }
+                if !matched.is_empty() {
+                    self.pool = matched;
+                } else {
+                    // 没筛出任何字时保留原候选列表，避免候选框发空
+                    self.pool = rest;
+                }
+            }
+        }
         // 用户按 Del 删过的：这串键上不再出现。
         // 但**词库里本来就有**的候选不受影响 —— 那些删不掉（早先版本误删留下的黑名单
         // 也就自动失效了，不用手工清库）
-        let hidden = self.dict.hidden(&self.buffer);
+        let hidden = self.dict.hidden(&query_buf);
         if !hidden.is_empty() {
             self.pool
                 .retain(|candidate| candidate.from_dict || !hidden.contains(&candidate.text));
@@ -162,10 +209,12 @@ impl Engine {
                 .push(Candidate::whole(text.clone(), &text).as_raw());
         }
         // 命中时间/日期/星期/uuid/iso 等内置动态触发词与用户自定义短语时，
-        // 注入实时结果（不写入 user.db）
-        self.inject_dynamic_datetime();
-        self.inject_snippets();
-        self.pool.truncate(self.pool_size);
+        // 注入实时结果（不写入 user.db）；辅助码精确筛字时跳过注入，避免干扰单字筛选
+        if aux_split.is_none() {
+            self.inject_dynamic_datetime();
+            self.inject_snippets();
+            self.pool.truncate(self.pool_size);
+        }
     }
 
     /// 注入自定义短语（匹配当前输入串或首位候选词）：

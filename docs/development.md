@@ -34,6 +34,7 @@ pliers-engine  ←──┬──  pliers-popup  ──┐
 ### 拼音查询与分类词包（`pliers-engine/src/{pinyin.rs,dict/,packs.rs}`）
 
 * **内存切词 + SQLite 精确查词**：宽前缀 `LIKE 'ni%'` 在百万词库上会触发慢扫描；因此由 `pinyin.rs` 在内存中基于 412 个合法音节切分并展开补全码，`dict/query.rs` 仅执行命中 `(scheme, code, weight DESC)` 索引的精确查询，并附带只读基础权重缓存 `exact_cache`。
+* **简拼查询**：`pliers-dict --rime` 在导入时生成 `abbreviation` 表，按 2 到 6 个音节的首字母索引高频词。旧词包会按首音节和第二个首字母查一组短范围。两种路径都只缓存基础权重，按当前个人词频重排。
 * **只读多词包 + 独立用户库**：分类词包以只读模式并挂并动态限权（防止无权重百科词包压垮主词库）；用户数据独立存放在 `user.db`（WAL + `0600` 权限，由 `dict/user_db.rs` 管理），通过 SQLite `ATTACH` 联合查询并做内存缓存。
 
 ### 选词排序、整句 Viterbi 与多音字隔离（`dict/` / `sentence/` / `lm.rs`）
@@ -77,25 +78,34 @@ cargo run -- -r --debug      # 同时输出每个按键的判定过程到 stderr
 
 ### 常用测试与调试命令
 
-```bash
+```nu
 # 全量 Lint 与单元测试（无需 Wayland 合成器与本地词库）
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 
 # 不启输入法直接模拟敲击，查看候选与耗时（使用 user.db 临时副本）
 cargo run -- lookup uihz -l flypy
+cargo run -- lookup kaixindixiaole --explain
+
+# 对比旧词包与预建简拼表。基准程序只会修改临时副本
+cargo run --release -p pliers-engine --example typing_bench -- ~/.local/share/pliers/packs/pinyin/cn-wanxiang.db
 
 # 离线渲染候选框与全部 7 套内置主题预览 PNG
 cargo run -p pliers-popup --example dump_popup
 cargo run -p pliers-popup --example dump_popup -- --themes target/themes.png
 
 # 选词排序回归测试（基于真实词库副本，验证核心高频句与噪声过滤）
-cp ~/.local/share/pliers/packs/pinyin/cn-wanxiang.db /tmp/cn-wanxiang.db
-PLIERS_RANKING_DICT=/tmp/cn-wanxiang.db cargo test -p pliers-engine --test ranking --release
+with-env { PLIERS_RANKING_DICT: ("~/.local/share/pliers/packs/pinyin/cn-wanxiang.db" | path expand) } {
+    cargo test -p pliers-engine --test ranking --release
+}
 
 # Mock Wayland 合成器端到端协议测试（无需真合成器）
 ./tools/run_mock_tests.sh
 ```
+
+`lookup --explain` 显示按空格前当前页的评分。整句对数分由词段、搭配与词段调频三项相加得到。词库权重和整词调频使用另一套尺度，不能直接与对数分相加。英文、动态短语等没有拼音评分的候选会省略相关项。
+
+`typing_bench` 单独统计新引擎首次触发简拼的耗时，并对预热后的简拼、全拼、长句和小鹤双拼给出逐键 P50、P95、P99。结果不含候选框渲染。CI 默认校验并使用 `dict-latest` 的万象资产，可通过仓库变量 `PLIERS_RANKING_TAG` 固定到已发布的词库快照。
 
 ---
 

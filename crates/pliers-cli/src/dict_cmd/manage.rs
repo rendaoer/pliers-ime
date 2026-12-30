@@ -48,9 +48,20 @@ pub(super) fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
                 .into(),
         );
     }
+    crate::hub::run(
+        crate::hub::HubTab::Dict,
+        crate::config_cmd::Target::File,
+        offline,
+        mirror,
+    )
+}
 
-    let mut session = Session::enter()?;
-    let mut cursor = 0usize;
+pub(crate) fn run_in_session(
+    session: &mut Session,
+    cursor: &mut usize,
+    offline: bool,
+    mirror: Option<&str>,
+) -> Result<crate::hub::TabOutcome> {
     let mut feedback: Option<Feedback> = None;
 
     let hotkeys = [
@@ -150,14 +161,16 @@ pub(super) fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
             searchable: true,
             checkbox_style: true,
             enter_label: Some("启停/下载"),
+            tabs: Some((crate::hub::TAB_LABELS, crate::hub::HubTab::Dict.index())),
         };
 
-        let (key, all, idx) = match session.run_list_page(&spec, &mut cursor)? {
+        let (key, all, idx) = match session.run_list_page(&spec, cursor)? {
             PageEvent::Select(i) => (' ', false, i),
             PageEvent::Hotkey { key, all, index } => (key, all, index),
-            PageEvent::Quit => break,
+            PageEvent::SwitchTab(next) => return Ok(Some(next)),
+            PageEvent::Quit => return Ok(None),
         };
-        cursor = idx;
+        *cursor = idx;
 
         let applicable = |r: &PackRow| match key {
             'i' => !r.installed && find_spec(&r.id).is_some(),
@@ -227,5 +240,4 @@ pub(super) fn manage_cmd(offline: bool, mirror: Option<&str>) -> Result<()> {
             _ => {}
         }
     }
-    Ok(())
 }

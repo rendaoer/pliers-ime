@@ -241,6 +241,13 @@ pub struct Settings {
     pub learn: bool,
     /// 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未启用 `bracket` 翻页时生效）
     pub bracket_pick: bool,
+    /// 快选第 2/3 候选：组词中按 `;` 直接上屏第 2 候选、`'` 直接上屏第 3 候选
+    ///（微软双拼占 `;`、全拼占 `'` 时自动让步给输入方案；非组词态仍正常输出标点）
+    pub quick_pick: bool,
+    /// 启用反引号 `` ` `` 引导的辅助码（形码）过滤（如 `ni` + `` `r `` 直接置顶「你」）
+    pub aux_code: bool,
+    /// 辅助码映射表（开启 `aux_code` 时使用）
+    pub aux_table: crate::aux::AuxTable,
     /// 自定义短语表（`snippets.toml` + `config.toml` 的 `[snippets]`）
     pub snippets: snippets::Snippets,
     /// 中英文自动加空格（盘古之白）：在连续提交的汉字与 ASCII 字母/数字交界自动补半角空格
@@ -289,6 +296,9 @@ impl Default for Settings {
             predict: false,
             learn: true,
             bracket_pick: true,
+            quick_pick: false,
+            aux_code: false,
+            aux_table: crate::aux::AuxTable::default(),
             snippets: snippets::Snippets::default(),
             auto_space: false,
             calculator: true,

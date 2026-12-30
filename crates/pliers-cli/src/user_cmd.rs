@@ -94,8 +94,18 @@ fn stats(as_json: bool) -> Result<()> {
 }
 
 fn interactive() -> Result<()> {
-    let mut session = Session::enter()?;
-    let mut cursor = 0usize;
+    crate::hub::run(
+        crate::hub::HubTab::User,
+        crate::config_cmd::Target::File,
+        false,
+        None,
+    )
+}
+
+pub(crate) fn run_in_session(
+    session: &mut Session,
+    cursor: &mut usize,
+) -> Result<crate::hub::TabOutcome> {
     let mut feedback: Option<Feedback> = None;
 
     loop {
@@ -139,6 +149,52 @@ fn interactive() -> Result<()> {
                     DetailLine::Blank,
                     DetailLine::text(
                         "保留你高频使用的常用词与短语，仅淘汰 90 天以上只出现过一次的偶发记录。",
+                    ),
+                ],
+            },
+            ListEntry {
+                label: "导出备份（JSON）".into(),
+                badge: "跨设备同步".into(),
+                badge_tone: Tone::Good,
+                summary: "将词频/自造句/搭配/屏蔽名单导出为 JSON（0600 权限）".into(),
+                search_text: "export backup".into(),
+                active: false,
+                detail_title: "导出个人学习数据备份（export）".into(),
+                detail_lines: vec![
+                    DetailLine::kv(
+                        "导出内容",
+                        "词频、按码词频、自造句、搭配、屏蔽名单",
+                        Tone::Good,
+                    ),
+                    DetailLine::kv(
+                        "文件权限",
+                        "自动收紧为 0600（仅当前用户可读）",
+                        Tone::Normal,
+                    ),
+                    DetailLine::Blank,
+                    DetailLine::text(
+                        "导出为纯文本 JSON，便于跨设备迁移或在重装系统前备份你的输入习惯。",
+                    ),
+                ],
+            },
+            ListEntry {
+                label: "合并导入备份".into(),
+                badge: "无损合并".into(),
+                badge_tone: Tone::Accent,
+                summary: "从 JSON 备份导入，次数累加、时间取最新".into(),
+                search_text: "import restore".into(),
+                active: false,
+                detail_title: "从 JSON 备份合并导入（import）".into(),
+                detail_lines: vec![
+                    DetailLine::kv(
+                        "合并策略",
+                        "相同条目累加次数，last_used 取最新时间戳",
+                        Tone::Accent,
+                    ),
+                    DetailLine::kv("热生效", "导入完成后自动通知运行中的实例重载", Tone::Normal),
+                    DetailLine::Blank,
+                    DetailLine::text(
+                        "不会覆盖现有习惯；如需彻底替换请使用命令行 `pliers user import <文件> --replace`。",
                     ),
                 ],
             },
@@ -240,14 +296,16 @@ fn interactive() -> Result<()> {
             searchable: false,
             checkbox_style: false,
             enter_label: Some("执行"),
+            tabs: Some((crate::hub::TAB_LABELS, crate::hub::HubTab::User.index())),
         };
 
-        let choice = match session.run_list_page(&spec, &mut cursor)? {
+        let choice = match session.run_list_page(&spec, cursor)? {
             PageEvent::Select(i) => i,
             PageEvent::Hotkey { .. } => continue,
-            PageEvent::Quit => break,
+            PageEvent::SwitchTab(next) => return Ok(Some(next)),
+            PageEvent::Quit => return Ok(None),
         };
-        cursor = choice;
+        *cursor = choice;
 
         if choice == 0 {
             if !path.exists() {
@@ -261,12 +319,64 @@ fn interactive() -> Result<()> {
             }
             continue;
         }
+        if choice == 1 {
+            let Some(dest_str) = session.input_page(
+                "导出用户学习数据",
+                "JSON 备份（自动设 0600 权限）",
+                "目标备份文件路径",
+                "输入保存路径（支持 ~ 展开），确认后立即写出当前全部个人学习数据",
+                "~/pliers-user-backup.json",
+            )?
+            else {
+                continue;
+            };
+            let trimmed = dest_str.trim();
+            if trimmed.is_empty() {
+                feedback = Some(Feedback::warn("未输入导出路径"));
+                continue;
+            }
+            let dest = pliers_engine::config::expand(trimmed);
+            feedback = Some(match export_to_file(&path, &dest) {
+                Ok(total) => Feedback::ok(format!("已导出 {total} 条记录到 {}", dest.display())),
+                Err(e) => Feedback::err(format!("导出失败：{e}")),
+            });
+            continue;
+        }
+        if choice == 2 {
+            let Some(src_str) = session.input_page(
+                "合并导入用户学习数据",
+                "相同条目累加次数 · 自动热重载",
+                "备份 JSON 文件路径",
+                "输入之前导出的 JSON 备份路径（支持 ~ 展开）",
+                "~/pliers-user-backup.json",
+            )?
+            else {
+                continue;
+            };
+            let trimmed = src_str.trim();
+            if trimmed.is_empty() {
+                feedback = Some(Feedback::warn("未输入导入路径"));
+                continue;
+            }
+            let src = pliers_engine::config::expand(trimmed);
+            feedback = Some(match import_from_file(&path, &src, false) {
+                Ok(report) => Feedback::ok(format!(
+                    "已合并导入 {} 条记录（词频 {} · 自造句 {} · 搭配 {}）",
+                    report.total(),
+                    report.words + report.code_words,
+                    report.phrases,
+                    report.bigrams
+                )),
+                Err(e) => Feedback::err(format!("导入失败：{e}")),
+            });
+            continue;
+        }
 
         let scope = match choice {
-            1 => ClearScope::Bigrams,
-            2 => ClearScope::Words,
-            3 => ClearScope::Phrases,
-            4 => ClearScope::Hidden,
+            3 => ClearScope::Bigrams,
+            4 => ClearScope::Words,
+            5 => ClearScope::Phrases,
+            6 => ClearScope::Hidden,
             _ => ClearScope::All,
         };
         let label = scope_label(scope);
@@ -286,7 +396,6 @@ fn interactive() -> Result<()> {
             feedback = Some(Feedback::info(format!("已取消清理「{label}」")));
         }
     }
-    Ok(())
 }
 
 fn prune() -> Result<()> {
@@ -343,6 +452,37 @@ fn clear(scope_name: &str, yes: bool) -> Result<()> {
         scope_label(scope)
     );
     Ok(())
+}
+
+fn export_to_file(user_path: &Path, dest: &Path) -> Result<usize> {
+    let backup = export_user_data_at(user_path)?;
+    let json = serde_json::to_string_pretty(&backup)?;
+    if let Some(dir) = dest.parent()
+        && !dir.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(dest, format!("{json}\n"))?;
+    pliers_engine::dict::restrict_private_permissions(dest);
+    Ok(backup.words.len()
+        + backup.code_words.len()
+        + backup.phrases.len()
+        + backup.bigrams.len()
+        + backup.hidden.len())
+}
+
+fn import_from_file(
+    user_path: &Path,
+    src: &Path,
+    replace: bool,
+) -> Result<pliers_engine::dict::UserImportReport> {
+    let raw = std::fs::read_to_string(src)
+        .map_err(|e| format!("读不了备份文件 {}：{e}", src.display()))?;
+    let backup: UserBackup =
+        serde_json::from_str(&raw).map_err(|e| format!("备份 JSON 格式有误：{e}"))?;
+    let report = import_user_data_at(user_path, &backup, replace)?;
+    reload_running_if_any();
+    Ok(report)
 }
 
 fn export(dest: Option<&Path>) -> Result<()> {

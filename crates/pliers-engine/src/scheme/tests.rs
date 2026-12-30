@@ -495,3 +495,15 @@ fn 全拼拼写纠错支持常见误拼与相邻换位() {
         .collect();
     assert!(!strict_out.contains(&"你好".to_string()), "{strict_out:?}");
 }
+
+#[test]
+fn 罕见感叹音节不会截断句尾补全且保留显式隔音() {
+    let dict = crate::dict::testing::sample_dict_with(&[
+        ("yo", "哟", 5000),
+        ("n", "嗯", 1_000_000),
+        ("yong", "用", 500_000),
+    ]);
+    let scheme = FullPinyin::new(dict.syllables(), true);
+    assert_eq!(scheme.candidates(&dict, "haoyon", 5)[0].text, "好用");
+    assert_eq!(scheme.candidates(&dict, "haoyo'n", 5)[0].text, "好哟嗯");
+}

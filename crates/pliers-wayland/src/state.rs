@@ -27,6 +27,28 @@ use pliers_engine::skin::SystemColorScheme;
 use pliers_engine::{Action, Config, Engine, KeyInput, Mode, Preedit};
 use pliers_popup::Painter;
 
+/// 同一输入框会反复发送 done。手动选择在当前英文优先会话内始终有效。
+#[derive(Default)]
+pub(crate) enum FieldMode {
+    #[default]
+    Normal,
+    TemporaryEnglish,
+    Manual,
+}
+
+impl FieldMode {
+    fn update(&mut self, english_field: bool, current: Mode) -> Option<Mode> {
+        if !english_field {
+            return matches!(std::mem::take(self), Self::TemporaryEnglish).then_some(Mode::Chinese);
+        }
+        if matches!(self, Self::Normal) && current == Mode::Chinese {
+            *self = Self::TemporaryEnglish;
+            return Some(Mode::English);
+        }
+        None
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct State {
     // 合成器那边的对象
@@ -62,8 +84,8 @@ pub(crate) struct State {
     pub(crate) pending_content_purpose: u32,
     pub(crate) active_content_hint: u32,
     pub(crate) active_content_purpose: u32,
-    /// 因 URL/Email/Terminal/Number 输入框自动临时切英文前保存的原模式，离开后自动恢复
-    pub(crate) auto_english_saved_mode: Option<Mode>,
+    pub(crate) field_mode: FieldMode,
+    pub(crate) awaiting_content: bool,
     /// 收到过几次 `done`；`commit` 的 serial 必须等于这个数
     pub(crate) serial: u32,
     /// 最近一次按键的合成器时间戳，转发按键时要带上
@@ -123,7 +145,6 @@ impl State {
 
     // ---- 把引擎的决定翻译成协议请求 ----------------------------------------
 
-    /// 处理一个已经翻译好的按键：在 Wayland 边界转为平台无关的 [`Key`]，问引擎该干什么，然后照做
     pub(crate) fn is_password_field(&self) -> bool {
         is_password_purpose(self.active_content_purpose)
     }
@@ -133,9 +154,37 @@ impl State {
     }
 
     pub(crate) fn is_english_purpose_field(&self) -> bool {
-        self.config.engine.auto_english_purpose
+        self.active
+            && self.config.engine.auto_english_purpose
             && !self.is_password_field()
             && is_english_purpose(self.active_content_purpose)
+    }
+
+    pub(crate) fn manual_mode_selected(&mut self) {
+        if self.is_english_purpose_field() {
+            self.field_mode = FieldMode::Manual;
+        }
+    }
+
+    pub(crate) fn update_field_mode(&mut self) {
+        let current = self.engine().mode();
+        let english_field = self.is_english_purpose_field();
+        if let Some(mode) = self.field_mode.update(english_field, current)
+            && mode != current
+        {
+            self.engine().set_mode(mode);
+            self.sync_popup(&Preedit::default());
+            self.notify_tray();
+        }
+    }
+
+    /// 尚未收到首个 done，或敏感类型正在切换时，也不记录输入细节。
+    pub(crate) fn log_input(&self) -> bool {
+        self.debug
+            && self.active
+            && !self.awaiting_content
+            && !self.is_sensitive_field()
+            && !is_sensitive_content(self.pending_content_hint, self.pending_content_purpose)
     }
 
     /// 推送最新状态给托盘线程（事件驱动，空闲 0 唤醒、变化 0ms 瞬时同步）
@@ -162,7 +211,7 @@ impl State {
         );
         let mode_before = self.engine().mode();
         let action = self.engine().on_key(input);
-        if self.debug {
+        if self.log_input() {
             match &action {
                 Action::UpdatePreedit(preedit) if preedit.candidates.is_empty() => {
                     eprintln!("pliers:   → 预编辑清空，候选框收起");
@@ -210,7 +259,7 @@ impl State {
         let mode_now = self.engine().mode();
         if mode_now != mode_before {
             // 用户在临时英文框内手动切了模式，尊重手动选择不再自动覆盖恢复
-            self.auto_english_saved_mode = None;
+            self.manual_mode_selected();
             self.set_preedit(&Preedit::default());
             self.show_notice(mode_now.label());
             self.notify_tray();
@@ -248,7 +297,7 @@ impl State {
     }
 
     pub(crate) fn hide_notice(&mut self) {
-        if self.debug && self.notice {
+        if self.log_input() && self.notice {
             eprintln!("pliers:   → 提示按下一次键就收掉");
         }
         self.notice = false;
@@ -274,7 +323,7 @@ impl State {
         if !self.notice_expired() {
             return;
         }
-        if self.debug {
+        if self.log_input() {
             eprintln!("pliers:   → 提示到点，自己收掉");
         }
         let preedit = self.engine().preedit();
@@ -313,7 +362,7 @@ impl State {
         let Some((keycode, keysym)) = self.repeat.due(std::time::Instant::now()) else {
             return;
         };
-        if self.debug {
+        if self.log_input() {
             eprintln!("pliers:   → 长按重复 keycode={keycode} keysym=0x{keysym:04x}");
         }
         self.handle_key(keycode, keysym, true);
@@ -415,7 +464,7 @@ impl State {
 
     /// 把按键原样交给应用（通过虚拟键盘）
     pub(crate) fn forward(&self, keycode: u32, pressed: bool) {
-        if self.debug {
+        if self.log_input() {
             eprintln!(
                 "pliers:   → 转发 keycode={keycode} {}（shift={} caps={} ctrl/alt/super={}）",
                 if pressed { "按下" } else { "抬起" },
@@ -441,7 +490,7 @@ impl State {
             return;
         }
         self.last_mods = mods;
-        if self.debug {
+        if self.log_input() {
             eprintln!(
                 "pliers:   → 虚拟键盘 modifiers(depressed={:#x}, latched={:#x}, locked={:#x}, group={})",
                 mods.0, mods.1, mods.2, mods.3
@@ -469,5 +518,60 @@ impl State {
         self.shift_held = shift;
         self.caps_lock = caps;
         self.sync_mods_to_vk(masks);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 手动选择保持到离开英文优先输入框() {
+        let mut state = State {
+            active: true,
+            active_content_purpose: 6,
+            ..State::default()
+        };
+        assert_eq!(
+            state.field_mode.update(true, Mode::Chinese),
+            Some(Mode::English)
+        );
+        state.manual_mode_selected();
+        assert_eq!(state.field_mode.update(true, Mode::Chinese), None);
+        assert_eq!(state.field_mode.update(false, Mode::Chinese), None);
+        assert_eq!(
+            state.field_mode.update(true, Mode::Chinese),
+            Some(Mode::English)
+        );
+        assert_eq!(
+            state.field_mode.update(false, Mode::English),
+            Some(Mode::Chinese)
+        );
+        assert_eq!(state.field_mode.update(true, Mode::English), None);
+        assert_eq!(state.field_mode.update(false, Mode::English), None);
+    }
+
+    #[test]
+    fn 敏感输入框与焦点切换期间禁止输入日志() {
+        let mut state = State {
+            debug: true,
+            active: true,
+            ..State::default()
+        };
+        assert!(state.log_input());
+        state.awaiting_content = true;
+        assert!(!state.log_input());
+        state.awaiting_content = false;
+        state.pending_content_purpose = 8;
+        assert!(!state.log_input());
+        state.pending_content_purpose = 0;
+        state.active_content_purpose = 9;
+        assert!(!state.log_input());
+        state.active_content_purpose = 0;
+        state.active_content_hint = 0x80;
+        assert!(!state.log_input());
+        state.active_content_hint = 0;
+        state.active = false;
+        assert!(!state.log_input());
     }
 }

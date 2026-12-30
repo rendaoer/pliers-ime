@@ -77,6 +77,14 @@ impl Scheme for FullPinyin {
         limit: usize,
     ) -> Vec<Candidate> {
         let mut complete = self.segmenter.complete_segmentations(input);
+        let all_codes = self.segmenter.codes_for(input, &complete);
+        let tail = if !self.sentence {
+            None
+        } else if complete.is_empty() {
+            self.segmenter.tail_options(input)
+        } else {
+            self.segmenter.compact_tail(input, &complete)
+        };
         if !self.fuzzy.is_empty() {
             let mut expanded = Vec::new();
             for seq in &complete {
@@ -92,7 +100,6 @@ impl Scheme for FullPinyin {
             complete = expanded;
         }
         let exact_codes: Vec<String> = complete.iter().map(|s| s.join(" ")).collect();
-        let all_codes = self.segmenter.lookup_codes(input);
         let extra_codes: Vec<String> = all_codes
             .into_iter()
             .filter(|code| !exact_codes.contains(code))
@@ -106,29 +113,22 @@ impl Scheme for FullPinyin {
         // 3. 整句候选：精确覆盖全部输入时同时评估多种音节切分，并把上文 prev_word 透传进 Viterbi
         let mut built: Vec<sentence::SentenceCandidate> = Vec::new();
         if self.sentence {
-            if !complete.is_empty() {
-                for item in sentence::detailed_candidates_multi(
-                    dict,
-                    self.name(),
-                    &complete,
-                    prev_word,
-                    limit,
-                ) {
-                    if !built.iter().any(|old| old.text == item.text) {
-                        built.push(item);
-                        if built.len() >= limit {
-                            break;
-                        }
-                    }
-                }
-            } else if let Some((prefix, tails)) = self.segmenter.tail_options(input) {
-                // 尾巴上还有半截音节（`nawoxianz`）：用完整前缀 + 各种补全拼句尾
+            if let Some((prefix, tails)) = tail {
                 push_sentences_with_tail(
                     &mut built,
                     dict,
                     self.name(),
                     &prefix,
                     &tails,
+                    prev_word,
+                    limit,
+                );
+            }
+            if !complete.is_empty() && built.is_empty() {
+                built = sentence::detailed_candidates_multi(
+                    dict,
+                    self.name(),
+                    &complete,
                     prev_word,
                     limit,
                 );

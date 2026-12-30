@@ -149,6 +149,11 @@ jobs:
           PLIERS_PINYIN="$PWD/pinyin.db" cargo run --release -p pliers-ime -- status pinyin | tee /tmp/status.txt
           grep -q "词条" /tmp/status.txt
 
+      - name: 验证万象词库的简拼表和首选排序
+        run: |
+          test "$(sqlite3 pinyin-wanxiang.db 'SELECT count(*) FROM abbreviation')" -gt 0
+          PLIERS_RANKING_DICT="$PWD/pinyin-wanxiang.db" cargo test --locked -p pliers-engine --test ranking
+
       - name: 压缩 + 记指纹
         run: |
           # 自检那一步用 pliers 打开过词库，会留下一个只有头的 -wal（数据都在主库里）。

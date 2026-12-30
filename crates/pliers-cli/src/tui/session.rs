@@ -174,6 +174,18 @@ impl Session {
                         return Ok(PageEvent::Select(*cursor));
                     }
                 }
+                KeyCode::Tab if spec.tabs.is_some() => {
+                    let (tabs, active) = spec.tabs.unwrap();
+                    if !tabs.is_empty() {
+                        return Ok(PageEvent::SwitchTab((active + 1) % tabs.len()));
+                    }
+                }
+                KeyCode::BackTab if spec.tabs.is_some() => {
+                    let (tabs, active) = spec.tabs.unwrap();
+                    if !tabs.is_empty() {
+                        return Ok(PageEvent::SwitchTab((active + tabs.len() - 1) % tabs.len()));
+                    }
+                }
                 KeyCode::Char(c) => {
                     let lower = c.to_ascii_lowercase();
                     if let Some(hk) = spec.hotkeys.iter().find(|h| h.key == lower) {
@@ -184,6 +196,15 @@ impl Session {
                                 all: is_upper,
                                 index: *cursor,
                             });
+                        }
+                    } else if let Some((tabs, active)) = spec.tabs
+                        && let Some(digit) = c.to_digit(10)
+                        && digit >= 1
+                        && (digit as usize) <= tabs.len()
+                    {
+                        let target = (digit - 1) as usize;
+                        if target != active {
+                            return Ok(PageEvent::SwitchTab(target));
                         }
                     }
                 }

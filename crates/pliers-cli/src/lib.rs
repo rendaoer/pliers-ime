@@ -15,6 +15,7 @@ mod doctor;
 mod english;
 mod fetch;
 mod guide;
+mod hub;
 mod init;
 mod lookup;
 mod scheme_cmd;
@@ -42,52 +43,16 @@ pub fn preview_config_tui(width: u16, height: u16) -> ratatui::buffer::Buffer {
     cfg.dict.wubi_path = "~/.local/share/pliers/wubi.db".into();
     cfg.english.path = "~/.local/share/pliers/english.db".into();
     let mut fields = client::fields_from_config(&cfg);
-    // 公开预览图统一用 `~/` 展示，避免带出本机用户名
+    // 公开预览图统一用 `~/` 展示，避免带出本机用户名（遍历全部字段，新增配置项自动覆盖）
     if let Ok(home) = std::env::var("HOME")
         && !home.is_empty()
     {
-        let payload = [
-            "kind",
-            "layout",
-            "name",
-            "sentence",
-            "fuzzy",
-            "dict_path",
-            "user_path",
-            "wubi_path",
-            "candidates",
-            "pool",
-            "toggle",
-            "page_keys",
-            "left_right",
-            "start",
-            "indicator",
-            "chinese_punctuation",
-            "predict",
-            "learn",
-            "bracket_pick",
-            "snippets_path",
-            "auto_space",
-            "calculator",
-            "quick_symbol",
-            "traditional",
-            "capital_english",
-            "popup_theme",
-            "popup_layout",
-            "popup_font",
-            "popup_font_size",
-            "popup_show_preedit",
-            "english",
-            "english_limit",
-            "english_path",
-            "english_extra",
-            "english_packs",
-            "dict_packs",
-        ]
-        .into_iter()
-        .map(|k| format!("{k}={}", fields.get(k).replace(&home, "~")))
-        .collect::<Vec<_>>()
-        .join("\t");
+        let payload = fields
+            .pairs()
+            .iter()
+            .map(|(k, v)| format!("{k}={}", v.replace(&home, "~")))
+            .collect::<Vec<_>>()
+            .join("\t");
         fields = client::Fields::parse(&payload);
     }
     let entries = config_cmd::build_entries(&fields);
@@ -113,6 +78,7 @@ pub fn preview_config_tui(width: u16, height: u16) -> ratatui::buffer::Buffer {
         searchable: true,
         checkbox_style: false,
         enter_label: Some("编辑"),
+        tabs: Some((hub::TAB_LABELS, hub::HubTab::Config.index())),
     };
     tui::render_list_page_buffer(&spec, selected, width, height)
 }

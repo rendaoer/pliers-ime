@@ -1,15 +1,17 @@
 //! 排序回归测试：拿**真实词库**跑一批「第一名必须是它」的用例。
 //!
-//! 词库是几十 MB 的派生物、不进仓库，所以默认跳过；想跑就指一份词库副本：
+//! 通过环境变量指定一份已构建完成的万象词库，测试会自动创建临时副本。
 //!
 //! ```text
-//! PLIERS_RANKING_DICT=/path/to/pinyin.db cargo test -p pliers-engine --test ranking --release
+//! with-env { PLIERS_RANKING_DICT: "/path/to/pinyin.db" } { cargo test -p pliers-engine --test ranking --release }
 //! ```
 //!
-//! 用副本（别直接指正在用的词库：输入法开着会独占它）。用户数据走临时文件，
+//! 词库与用户数据都使用临时文件，
 //! 不会碰你自己的调频记录。改排序（词频、整句、调频）之前先跑一遍，改完再跑一遍。
 
-use pliers_engine::{Action, Config, Engine, Key, KeyInput};
+use pliers_engine::{
+    Action, Dict, DoublePinyin, Engine, FullPinyin, Key, KeyInput, Layout, Settings,
+};
 
 /// (输入, 空格上屏该是什么)。往里加用例就是在给排序上保险
 const FIRST_CHOICE: &[(&str, &str)] = &[
@@ -116,26 +118,51 @@ fn 常用词第一名() {
         eprintln!("没设 PLIERS_RANKING_DICT，跳过（见文件头说明）");
         return;
     };
-    let user = std::env::temp_dir().join(format!("pliers-ranking-{}.db", std::process::id()));
-    let config = Config::parse(&format!(
-        "[scheme]\nkind = \"full-pinyin\"\n[english]\nenabled = false\n\
-         [dict]\npath = {:?}\nuser_path = {:?}\n",
-        dict.to_string_lossy(),
-        user.to_string_lossy()
-    ))
-    .unwrap();
+    let input = std::path::PathBuf::from(dict);
+    let dir = tempfile::tempdir().unwrap();
+    let dict = dir.path().join("cn-wanxiang.db");
+    std::fs::copy(input, &dict).unwrap();
+    // 固定词库、禁用学习，不读取本机配置、分类词包、短语或用户数据库。
+    let user = dir.path().join("user.db");
+    let polluted_user = dir.path().join("polluted.db");
+    let make_engine = |flypy: bool, polluted: bool, pack: bool| {
+        let data = if polluted { &polluted_user } else { &user };
+        let db = if pack {
+            Dict::open_with_packs(None, std::slice::from_ref(&dict), data).unwrap()
+        } else {
+            Dict::open(&dict, data).unwrap()
+        };
+        let scheme: Box<dyn pliers_engine::Scheme> = if flypy {
+            Box::new(DoublePinyin::new(
+                Layout::preset("flypy").unwrap(),
+                db.syllables(),
+                true,
+            ))
+        } else {
+            Box::new(FullPinyin::new(db.syllables(), true))
+        };
+        Engine::new(
+            db,
+            scheme,
+            Settings {
+                english: false,
+                learn: false,
+                ..Settings::default()
+            },
+        )
+    };
 
     let mut wrong = Vec::new();
     for (input, expected) in FIRST_CHOICE {
         // 每个用例一个新引擎：上一条的选词不会带到下一条
-        let mut engine = Engine::from_config(&config).unwrap();
+        let mut engine = make_engine(false, false, false);
         let got = typed(&mut engine, input);
         if got != *expected {
             wrong.push(format!("{input}: 期望「{expected}」，实际「{got}」"));
         }
     }
     for (input, noise) in NEVER_LISTED {
-        let mut engine = Engine::from_config(&config).unwrap();
+        let mut engine = make_engine(false, false, false);
         let mut last = None;
         for ch in input.chars() {
             last = Some(press(&mut engine, Key::Char(ch)));
@@ -147,29 +174,31 @@ fn 常用词第一名() {
         }
     }
     for (input, want) in TOP5_CONTAINS {
-        let mut engine = Engine::from_config(&config).unwrap();
+        let mut engine = make_engine(false, false, false);
         let mut last = None;
         for ch in input.chars() {
             last = Some(press(&mut engine, Key::Char(ch)));
         }
-        if let Some(Action::UpdatePreedit(preedit)) = last
-            && !preedit.candidates.iter().any(|c| c == want)
-        {
+        let Some(Action::UpdatePreedit(preedit)) = last else {
+            wrong.push(format!("{input}: 应有候选「{want}」，实际 {last:?}"));
+            continue;
+        };
+        if !preedit.candidates.iter().take(5).any(|c| c == want) {
             wrong.push(format!(
                 "{input}: 前 5 候选应包含「{want}」，实际 {:?}",
                 preedit.candidates
             ));
         }
     }
-    let flypy_config = Config::parse(&format!(
-        "[scheme]\nkind = \"double-pinyin\"\nlayout = \"flypy\"\n[english]\nenabled = false\n\
-         [dict]\npath = {:?}\nuser_path = {:?}\n",
-        dict.to_string_lossy(),
-        user.to_string_lossy()
-    ))
-    .unwrap();
+    // 分类词包路径还会合并内置音节表，两种加载方式都应给出相同的首选。
+    for (input, expected) in FIRST_CHOICE {
+        let got = typed(&mut make_engine(false, false, true), input);
+        if got != *expected {
+            wrong.push(format!("[pack] {input}: 期望「{expected}」，实际「{got}」"));
+        }
+    }
     for (input, expected) in FLYPY_FIRST_CHOICE {
-        let mut engine = Engine::from_config(&flypy_config).unwrap();
+        let mut engine = make_engine(true, false, false);
         let got = typed(&mut engine, input);
         if got != *expected {
             wrong.push(format!(
@@ -181,12 +210,8 @@ fn 常用词第一名() {
     // 重度个人单字频 + bigram 污染压力测试：
     // 模拟真实日常打字后（的/是/了/吗/在/不/后 等高频单字各选 25 次，且存在「的→是」「是→后」等高频 bigram），
     // 批量验证常用双字词（无上文 & 上文「的」后）都不会被两个高频单字拆出的非词组合劫持
-    let polluted_user =
-        std::env::temp_dir().join(format!("pliers-ranking-polluted-{}.db", std::process::id()));
-    let _ = std::fs::remove_file(&polluted_user);
     {
-        let dict_conn =
-            pliers_engine::Dict::open(std::path::Path::new(&dict), &polluted_user).unwrap();
+        let dict_conn = Dict::open(&dict, &polluted_user).unwrap();
         for ch in [
             "的", "是", "了", "吗", "在", "不", "我", "有", "就", "都", "后",
         ] {
@@ -209,13 +234,6 @@ fn 常用词第一名() {
             }
         }
     }
-    let polluted_flypy = Config::parse(&format!(
-        "[scheme]\nkind = \"double-pinyin\"\nlayout = \"flypy\"\n[english]\nenabled = false\n\
-         [dict]\npath = {:?}\nuser_path = {:?}\n",
-        dict.to_string_lossy(),
-        polluted_user.to_string_lossy()
-    ))
-    .unwrap();
     for (input, expected) in [
         ("uihz", "时候"),
         ("uijm", "时间"),
@@ -233,7 +251,7 @@ fn 常用词第一名() {
         ("xmzd", "现在"),
     ] {
         // 无上文
-        let mut engine = Engine::from_config(&polluted_flypy).unwrap();
+        let mut engine = make_engine(true, true, false);
         let got = typed(&mut engine, input);
         if got != expected {
             wrong.push(format!(
@@ -242,7 +260,7 @@ fn 常用词第一名() {
         }
         // 上文为「的」后（如「的时候」「的时间」「的事情」）
         if matches!(input, "uihz" | "uijm" | "uiqk" | "uijp") {
-            let mut engine = Engine::from_config(&polluted_flypy).unwrap();
+            let mut engine = make_engine(true, true, false);
             let prev = typed(&mut engine, "de");
             assert_eq!(prev, "的");
             let got = typed(&mut engine, input);
@@ -253,7 +271,5 @@ fn 常用词第一名() {
             }
         }
     }
-    let _ = std::fs::remove_file(&polluted_user);
-    let _ = std::fs::remove_file(&user);
     assert!(wrong.is_empty(), "排序退步了：\n{}", wrong.join("\n"));
 }

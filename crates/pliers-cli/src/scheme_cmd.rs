@@ -70,9 +70,9 @@ pub fn command(args: &SchemeArgs) -> Result<()> {
     }
 }
 
-fn current_scheme_id(config: &Config) -> String {
+fn current_scheme_id(config: &Config, temp: bool) -> String {
     let path = pliers_engine::config::config_path();
-    if pliers_engine::config::config_is_read_only(&path)
+    if (temp || pliers_engine::config::config_is_read_only(&path))
         && let Ok(Reply::Done(payload)) = client::ask("status")
     {
         let fields = client::Fields::parse(&payload);
@@ -96,8 +96,10 @@ fn current_scheme_id(config: &Config) -> String {
     }
 }
 
-fn target_hint() -> &'static str {
-    if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
+fn target_hint(temp: bool) -> &'static str {
+    if temp {
+        "运行中实例内存（--temp，重启恢复）"
+    } else if pliers_engine::config::config_is_read_only(&pliers_engine::config::config_path()) {
         "只读配置 · 修改运行中实例内存（重启恢复）"
     } else {
         "配置文件（自动热重载）"
@@ -105,9 +107,20 @@ fn target_hint() -> &'static str {
 }
 
 fn interactive_pick() -> Result<()> {
-    let mut session = Session::enter()?;
-    let mut cursor = 0usize;
-    let mut first_render = true;
+    crate::hub::run(
+        crate::hub::HubTab::Scheme,
+        config_cmd::Target::File,
+        false,
+        None,
+    )
+}
+
+pub(crate) fn run_in_session(
+    session: &mut Session,
+    cursor: &mut usize,
+    temp: bool,
+) -> Result<crate::hub::TabOutcome> {
+    let mut first_render = *cursor == 0;
     let mut feedback: Option<Feedback> = None;
 
     let hotkeys = [Hotkey {
@@ -118,7 +131,7 @@ fn interactive_pick() -> Result<()> {
 
     loop {
         let config = config_cmd::read_config().unwrap_or_default();
-        let current = current_scheme_id(&config);
+        let current = current_scheme_id(&config, temp);
         let custom = custom_scheme::list_custom_schemes();
 
         let mut ids: Vec<String> = Vec::new();
@@ -173,7 +186,7 @@ fn interactive_pick() -> Result<()> {
 
         if first_render {
             if let Some(pos) = ids.iter().position(|id| id == &current) {
-                cursor = pos;
+                *cursor = pos;
             }
             first_render = false;
         }
@@ -184,7 +197,7 @@ fn interactive_pick() -> Result<()> {
         );
         let spec = ListPageSpec {
             title: "输入方案管理",
-            subtitle: target_hint(),
+            subtitle: target_hint(temp),
             status_line: &status,
             list_title: "内置与自定义方案",
             detail_panel_title: "方案详情",
@@ -194,24 +207,25 @@ fn interactive_pick() -> Result<()> {
             searchable: true,
             checkbox_style: false,
             enter_label: Some("切换"),
+            tabs: Some((crate::hub::TAB_LABELS, crate::hub::HubTab::Scheme.index())),
         };
 
-        let idx = match session.run_list_page(&spec, &mut cursor)? {
+        let idx = match session.run_list_page(&spec, cursor)? {
             PageEvent::Select(i) | PageEvent::Hotkey { index: i, .. } => i,
-            PageEvent::Quit => break,
+            PageEvent::SwitchTab(next) => return Ok(Some(next)),
+            PageEvent::Quit => return Ok(None),
         };
-        cursor = idx;
-        feedback = Some(match apply_scheme_message(&ids[idx], false) {
+        *cursor = idx;
+        feedback = Some(match apply_scheme_message(&ids[idx], temp) {
             Ok(msg) => Feedback::ok(msg),
             Err(e) => Feedback::err(e.to_string()),
         });
     }
-    Ok(())
 }
 
 fn list_cmd(as_json: bool) -> Result<()> {
     let config = config_cmd::read_config().unwrap_or_default();
-    let current = current_scheme_id(&config);
+    let current = current_scheme_id(&config, false);
     let custom = custom_scheme::list_custom_schemes();
 
     if as_json {

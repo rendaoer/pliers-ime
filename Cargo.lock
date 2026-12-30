@@ -1272,8 +1272,10 @@ dependencies = [
  "pliers-wayland",
  "png",
  "ratatui",
+ "rusqlite",
  "serde_json",
  "swash",
+ "tempfile",
  "tiny-skia",
  "unicode-width",
 ]
@@ -1296,6 +1298,7 @@ dependencies = [
  "ruzstd",
  "serde",
  "sha2 0.11.3",
+ "tempfile",
  "toml",
  "toml_edit",
  "ureq",

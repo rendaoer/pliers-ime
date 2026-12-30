@@ -89,6 +89,15 @@ kind = "full-pinyin"
 # 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未开启 `[`/`]` 翻页时生效）
 # bracket_pick = true
 
+# 分号/单引号快选第 2 / 第 3 候选：小鹤/自然码双拼强烈推荐，右手不离主键盘行；
+# 非组词态照常输出全角标点；微软双拼占 `;`、全拼占 `'` 时自动让步给方案（默认关）
+# quick_pick = false
+
+# 反引号辅助码过滤：组词中按 `` ` `` + 1~2 位小鹤形码精准筛字（如 `ni` + `` `r `` → 你、`ni` + `` `d `` → 泥）
+# aux_code = false
+# 可选外部辅助码表路径（留空默认尝试 ~/.config/pliers/aux.txt 并叠加内置高频形码表，支持热重载）
+# aux_table = "~/.config/pliers/aux.txt"
+
 # 自定义短语 TOML 文件路径（留空则自动尝试加载 ~/.config/pliers/snippets.toml，保存即热重载）
 # snippets = "~/.config/pliers/snippets.toml"
 

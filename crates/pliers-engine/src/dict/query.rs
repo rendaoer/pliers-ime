@@ -269,7 +269,7 @@ impl Dict {
             }
         }
         let mut out: Vec<(String, i64)> = merged.into_iter().collect();
-        out.sort_by_key(|(_, weight)| std::cmp::Reverse(*weight));
+        out.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
         if cacheable {
             let mut cache = self.exact_cache.borrow_mut();
             if cache.len() >= EXACT_CACHE_MAX_KEYS {

@@ -215,3 +215,29 @@ fn 静态二元模型与上文穿透解决同音消歧() {
     let out = detailed_candidates(&dict, "pinyin", &syllables(&["man", "man", "di"]), None, 5);
     assert_eq!(out[0].text, "慢慢地", "{out:?}");
 }
+
+#[test]
+fn 词库合并副词或助词时仍能匹配搭配且解释分与搜索一致() {
+    let dict = crate::dict::testing::sample_dict_with(&[
+        ("wo xiang zai", "我想在", 1607),
+        ("wo xiang zai", "我想再", 1446),
+        ("chong shi yi xia", "重试一下", 954),
+        ("kai xin", "开心", 49_544),
+        ("di", "地", 610_459),
+        ("xiao le", "笑了", 15_638),
+        ("di xiao le", "低笑了", 2140),
+    ]);
+    for (code, expected) in [
+        ("kai xin di xiao le", "开心地笑了"),
+        ("wo xiang zai chong shi yi xia", "我想再重试一下"),
+    ] {
+        let syllables = code
+            .split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let out = detailed_candidates(&dict, "pinyin", &syllables, None, 5);
+        assert_eq!(out[0].text, expected, "{out:?}");
+        let explain = explain_segments(&dict, "pinyin", code, &out[0].segments, None).unwrap();
+        assert!((explain.total() - out[0].score).abs() < 1e-9);
+    }
+}

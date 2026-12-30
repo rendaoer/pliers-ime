@@ -32,6 +32,7 @@ use std::os::fd::AsRawFd;
 
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
 
 use control::Control;
 use pliers_engine::skin::SystemColorScheme;
@@ -46,36 +47,25 @@ pub use pliers_engine;
 const KEYMAP_FORMAT_XKB_V1: u32 = 1;
 /// `zwp_text_input_v3.content_hint` 隐私相关位掩码（0x40 = hidden_text，0x80 = sensitive_data）
 const CONTENT_HINT_SENSITIVE_MASK: u32 = 0x40 | 0x80;
-/// `zwp_text_input_v3.content_purpose` 枚举值
-const CONTENT_PURPOSE_DIGITS: u32 = 2;
-const CONTENT_PURPOSE_NUMBER: u32 = 3;
-const CONTENT_PURPOSE_URL: u32 = 6;
-const CONTENT_PURPOSE_EMAIL: u32 = 7;
-const CONTENT_PURPOSE_PASSWORD: u32 = 8;
-const CONTENT_PURPOSE_PIN: u32 = 9;
-const CONTENT_PURPOSE_TERMINAL: u32 = 12;
 
-/// 是否为密码或 PIN 输入框：所有按键直接透传给应用，绝不组词也不记录
-const fn is_password_purpose(purpose: u32) -> bool {
-    matches!(purpose, CONTENT_PURPOSE_PASSWORD | CONTENT_PURPOSE_PIN)
+fn is_password_purpose(purpose: u32) -> bool {
+    matches!(
+        ContentPurpose::try_from(purpose),
+        Ok(ContentPurpose::Password | ContentPurpose::Pin)
+    )
 }
 
-/// 是否为天然偏英文/数字/命令的标准输入框（URL 栏 / 邮箱 / 数字 / 终端）：
-/// 开启 `engine.auto_english_purpose` 时自动临时切换为英文模式，离开后恢复
-const fn is_english_purpose(purpose: u32) -> bool {
+fn is_english_purpose(purpose: u32) -> bool {
+    use ContentPurpose::*;
     matches!(
-        purpose,
-        CONTENT_PURPOSE_DIGITS
-            | CONTENT_PURPOSE_NUMBER
-            | CONTENT_PURPOSE_URL
-            | CONTENT_PURPOSE_EMAIL
-            | CONTENT_PURPOSE_TERMINAL
+        ContentPurpose::try_from(purpose),
+        Ok(Digits | Number | Url | Email | Terminal)
     )
 }
 
 /// 是否为敏感输入框（无痕/隐私窗口的 `sensitive_data`、`hidden_text`，或密码/PIN 框）：
 /// 不允许写入 `user.db`，也不留存跨框上文
-const fn is_sensitive_content(hint: u32, purpose: u32) -> bool {
+fn is_sensitive_content(hint: u32, purpose: u32) -> bool {
     (hint & CONTENT_HINT_SENSITIVE_MASK) != 0 || is_password_purpose(purpose)
 }
 
@@ -435,21 +425,20 @@ mod tests {
     fn 识别密码框与无痕敏感输入框内容类型() {
         assert!(!is_password_purpose(0)); // normal
         assert!(!is_password_purpose(7)); // name
-        assert!(is_password_purpose(CONTENT_PURPOSE_PASSWORD)); // 8 = password
-        assert!(is_password_purpose(CONTENT_PURPOSE_PIN)); // 9 = pin
+        assert!(is_password_purpose(8)); // 8 = password
+        assert!(is_password_purpose(9)); // 9 = pin
 
         assert!(!is_sensitive_content(0, 0));
         assert!(is_sensitive_content(0x80, 0)); // sensitive_data（无痕窗口）
         assert!(is_sensitive_content(0x40, 0)); // hidden_text
-        assert!(is_sensitive_content(0, CONTENT_PURPOSE_PASSWORD));
-        assert!(is_sensitive_content(0, CONTENT_PURPOSE_PIN));
+        assert!(is_sensitive_content(0, 8));
+        assert!(is_sensitive_content(0, 9));
 
-        assert!(!is_english_purpose(0)); // normal
-        assert!(is_english_purpose(CONTENT_PURPOSE_URL));
-        assert!(is_english_purpose(CONTENT_PURPOSE_EMAIL));
-        assert!(is_english_purpose(CONTENT_PURPOSE_DIGITS));
-        assert!(is_english_purpose(CONTENT_PURPOSE_NUMBER));
-        assert!(is_english_purpose(CONTENT_PURPOSE_TERMINAL));
-        assert!(!is_english_purpose(CONTENT_PURPOSE_PASSWORD));
+        for purpose in 0..=14 {
+            assert_eq!(
+                is_english_purpose(purpose),
+                matches!(purpose, 2 | 3 | 5 | 6 | 13)
+            );
+        }
     }
 }

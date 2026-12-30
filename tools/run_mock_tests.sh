@@ -75,6 +75,9 @@ cp "$SRC_DICT" "$TEST_DICT"
 DICT="$TEST_DICT"
 echo "词库：$DICT（测试用的副本）"
 LOGS="$(mktemp -d)"
+# --dict 指定的测试库不能被用户本机已启用的独立主词包替代。
+export PLIERS_PACKS_DIR="$LOGS/packs"
+export PLIERS_SOCKET="$LOGS/control.sock"
 # 用户数据（选过哪些词、自己拼的句子、拉黑的词）是**另一个文件**：
 # 每个场景一个全新的空文件 —— 既不会动你自己那份 user.db，
 # 也不会让上一个场景选过的词把候选顺序顶乱
@@ -297,10 +300,16 @@ run() { # run <名字> <按键> <期望提交> <模式> [额外环境变量]
     sleep 0.4
     env PLIERS_PINYIN="$dict" PLIERS_USER_DB="$(users "$name")" PLIERS_ENGLISH="$(english "$name")" \
         PLIERS_CONFIG="$CFG" $extra \
-        WAYLAND_DISPLAY="$SOCK" timeout 30 ./target/debug/pliers >>"$log" 2>&1
+        WAYLAND_DISPLAY="$SOCK" timeout 30 ./target/debug/pliers >"$log.ime" 2>&1
     wait "$mock"
+    # 两个进程同时写同一文件会互相覆盖，尤其会丢失按键之前的敏感框状态日志。
+    cat "$log.ime" >> "$log"
 
-    if grep -q "PASS" "$log"; then
+    if [[ "$mode" == password || "$mode" == sensitive ]] &&
+       { ! grep -q '检测到敏感输入框' "$log.ime" || grep -Eq 'pliers: .*([Kk]eycode=|keysym=|预编辑|提交文本|分段上屏)' "$log.ime"; }; then
+        printf '  FAIL %s 敏感框日志未脱敏或未开启调试\n' "$name"
+        fail=$((fail + 1))
+    elif grep -q "PASS" "$log"; then
         pass=$((pass + 1))
         printf '  \033[32mPASS\033[0m %-16s %s\n' "$name" "$(grep -o 'mock: PASS.*' "$log" | head -1 | cut -c13-)"
     else
@@ -384,6 +393,14 @@ echo "== 在线改配置（pliers config set --temp / status / reload）=="
 run_control
 # 自动重读：改配置文件不用通知它，保存后一秒内生效
 run_watch
+
+echo "== 输入框类型 / 隐私 / 手动切换 =="
+run url          "nihao " ""   url
+run terminal     "nihao " ""   terminal
+run name         "nihao " 你好 name
+run email_toggle "nihao " 你好 email_toggle
+run password     "nihao " ""   password  "PLIERS_DEBUG=1"
+run sensitive    "nihao " 你好 sensitive "PLIERS_DEBUG=1"
 
 echo "== 快捷键 / 焦点 =="
 run shortcut       "a"       ""    shortcut

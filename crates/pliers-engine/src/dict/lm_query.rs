@@ -13,7 +13,7 @@ use super::Dict;
 /// `lm_cache` 最多缓存多少个 `(prev, next)` 查分结果，防止长时间运行无限增长
 const LM_CACHE_MAX_KEYS: usize = 16_384;
 
-/// 检查 SQLite 连接中是否存在指定表名（启动时查一次，零运行时开销）
+/// 检查 SQLite 连接中是否存在指定表名
 pub(super) fn table_exists(conn: &Connection, table: &str) -> bool {
     conn.query_row(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?1 LIMIT 1",

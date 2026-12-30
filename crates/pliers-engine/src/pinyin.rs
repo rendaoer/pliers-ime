@@ -67,24 +67,49 @@ zun zuo";
 /// 切词器。音节表是从词库里读出来的 412 个音节 —— 词库说什么音合法，就是什么
 pub struct Segmenter {
     /// 按长度从长到短排好，切的时候优先匹配长音节
-    by_length: Vec<String>,
+    by_initial: std::collections::HashMap<u8, Vec<String>>,
+    longest: usize,
 }
 
 impl Segmenter {
     pub fn new(syllables: &[String]) -> Self {
-        let mut by_length = syllables.to_vec();
-        by_length.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
-        by_length.dedup();
-        Self { by_length }
+        let mut by_initial = std::collections::HashMap::<u8, Vec<String>>::new();
+        let mut longest = 0;
+        for syl in syllables {
+            if let Some(&initial) = syl.as_bytes().first() {
+                by_initial.entry(initial).or_default().push(syl.clone());
+                longest = longest.max(syl.len());
+            }
+        }
+        for group in by_initial.values_mut() {
+            group.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+            group.dedup();
+        }
+        Self {
+            by_initial,
+            longest,
+        }
+    }
+
+    fn group(&self, input: &str) -> &[String] {
+        input
+            .as_bytes()
+            .first()
+            .and_then(|b| self.by_initial.get(b))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// 输入 → 要查的码（去重、保序、最多 [`MAX_CODES`] 个）
+    #[cfg(test)]
     pub fn lookup_codes(&self, input: &str) -> Vec<String> {
+        self.codes_for(input, &self.complete_segmentations(input))
+    }
+
+    pub fn codes_for(&self, input: &str, complete: &[Vec<String>]) -> Vec<String> {
         let mut codes = Vec::new();
 
         // 1. 能完整切完的切法：`xian` → ["xian"] 和 ["xi","an"] 都查
-        let complete = self.segmentations(input, MAX_SEGMENTATIONS);
-        for syllables in &complete {
+        for syllables in complete {
             codes.push(syllables.join(" "));
         }
 
@@ -96,7 +121,7 @@ impl Segmenter {
         //    但用户打一个 `n` 想看的是「你/那/年」这一串，不是「嗯」这一个字
         let one_letter = input.chars().count() == 1;
         if one_letter || complete.iter().any(|syllables| syllables.len() >= 2) {
-            for syllables in &complete {
+            for syllables in complete {
                 let Some((last, head)) = syllables.split_last() else {
                     continue;
                 };
@@ -164,9 +189,11 @@ impl Segmenter {
     }
 
     fn is_plain_syllable_prefix(&self, input: &str) -> bool {
-        self.by_length
-            .iter()
-            .any(|syllable| syllable.starts_with(input))
+        input.is_empty()
+            || self
+                .group(input)
+                .iter()
+                .any(|syllable| syllable.starts_with(input))
     }
 
     /// 分段上屏用的前缀码：把输入按音节边界切成"前一段 + 剩下的一截"，
@@ -274,27 +301,68 @@ impl Segmenter {
     /// 无 `'` 时的常规切词
     fn segmentations_plain(&self, input: &str, max: usize) -> Vec<Vec<String>> {
         let mut out = Vec::new();
-        self.walk(input, Vec::new(), &mut out, max);
+        // 先从右向左标记可达后缀。即使长串末尾拼错，也只检查每个位置一次。
+        let mut reachable = vec![false; input.len() + 1];
+        reachable[input.len()] = true;
+        for (pos, _) in input.char_indices().rev() {
+            let rest = &input[pos..];
+            reachable[pos] = self
+                .group(rest)
+                .iter()
+                .any(|syl| rest.starts_with(syl) && reachable[pos + syl.len()]);
+        }
+        if reachable[0] {
+            self.walk(input, &reachable, &mut Vec::new(), &mut out, max * 8);
+        }
         out.sort_by_key(Vec::len);
         out.truncate(max);
         out
     }
 
-    fn walk(&self, rest: &str, done: Vec<String>, out: &mut Vec<Vec<String>>, max: usize) {
-        if out.len() >= max * 8 {
-            return; // 剪枝：够用了，别再往下找了
-        }
+    fn walk<'a>(
+        &'a self,
+        rest: &str,
+        reachable: &[bool],
+        done: &mut Vec<&'a str>,
+        out: &mut Vec<Vec<String>>,
+        budget: usize,
+    ) {
         if rest.is_empty() {
-            out.push(done);
+            out.push(done.iter().map(|s| (*s).to_owned()).collect());
             return;
         }
-        for syllable in &self.by_length {
-            if let Some(tail) = rest.strip_prefix(syllable.as_str()) {
-                let mut next = done.clone();
-                next.push(syllable.clone());
-                self.walk(tail, next, out, max);
+        for syl in self.group(rest) {
+            if out.len() >= budget {
+                break;
+            }
+            if let Some(tail) = rest.strip_prefix(syl)
+                && reachable[syl.len()]
+            {
+                done.push(syl);
+                self.walk(tail, &reachable[syl.len()..], done, out, budget);
+                done.pop();
             }
         }
+    }
+
+    /// 全切分都以罕见感叹音节收尾时，优先考虑更紧凑的普通音节补全。
+    /// 显式撇号仍由用户决定边界。
+    pub fn compact_tail(
+        &self,
+        input: &str,
+        complete: &[Vec<String>],
+    ) -> Option<(Vec<String>, Vec<String>)> {
+        let min = complete.iter().map(Vec::len).min()?;
+        if min < 3
+            || !complete.iter().filter(|seq| seq.len() == min).all(|seq| {
+                seq.last()
+                    .is_some_and(|s| NOT_A_SEGMENT_TAIL.contains(&s.as_str()))
+            })
+        {
+            return None;
+        }
+        self.tail_options(input)
+            .filter(|(prefix, _)| prefix.len() + 1 < min)
     }
 
     /// 切不干净时用：`("ni", "h")` —— 前面切得动的那部分 + 后面那截半成品。
@@ -339,7 +407,7 @@ impl Segmenter {
         // 2) 总音节数更少优先（`ming + tia` 2 音节胜过 `ming ti + a` 3 音节）
         // 3) 同等条件下前缀更长（尾巴更短）优先
         let mut scored: Vec<(bool, usize, usize, String, String)> = Vec::new();
-        for cut in (0..input.len()).rev() {
+        for cut in (input.len().saturating_sub(self.longest)..input.len()).rev() {
             if !input.is_char_boundary(cut) {
                 continue;
             }
@@ -383,7 +451,7 @@ impl Segmenter {
 
     /// 以 `prefix` 开头的音节（按字典序）
     fn completions(&self, prefix: &str) -> impl Iterator<Item = &str> {
-        self.by_length
+        self.group(prefix)
             .iter()
             .filter(move |syllable| syllable.starts_with(prefix))
             .map(|syllable| syllable.as_str())
@@ -590,5 +658,11 @@ mod tests {
         let (prefix, tails) = seg.tail_options("mingtia").expect("该有半截补全");
         assert_eq!(prefix, ["ming"]);
         assert!(tails.contains(&"tian".to_string()), "{tails:?}");
+    }
+
+    #[test]
+    fn 歧义长串的无效后缀不会枚举所有拆分() {
+        let input = "xian".repeat(32) + "q";
+        assert!(segmenter().complete_segmentations(&input).is_empty());
     }
 }

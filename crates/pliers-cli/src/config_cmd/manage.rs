@@ -346,15 +346,17 @@ pub(super) fn target_label(target: Target) -> &'static str {
 
 pub fn interactive(target: Target) -> Result<()> {
     if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
-        return fancy(target);
+        return crate::hub::run(crate::hub::HubTab::Config, target, false, None);
     }
     line_interactive(target)
 }
 
-fn fancy(target: Target) -> Result<()> {
+pub(crate) fn run_in_session(
+    session: &mut Session,
+    cursor: &mut usize,
+    target: Target,
+) -> Result<crate::hub::TabOutcome> {
     let mut fields = load_fields(target)?;
-    let mut session = Session::enter()?;
-    let mut cursor = 0usize;
     let mut feedback: Option<Feedback> = None;
 
     let hotkeys = [Hotkey {
@@ -378,14 +380,16 @@ fn fancy(target: Target) -> Result<()> {
             searchable: true,
             checkbox_style: false,
             enter_label: Some("编辑"),
+            tabs: Some((crate::hub::TAB_LABELS, crate::hub::HubTab::Config.index())),
         };
 
-        let (choice, quick) = match session.run_list_page(&spec, &mut cursor)? {
+        let (choice, quick) = match session.run_list_page(&spec, cursor)? {
             PageEvent::Select(i) => (i, false),
             PageEvent::Hotkey { index, .. } => (index, true),
-            PageEvent::Quit => break,
+            PageEvent::SwitchTab(next) => return Ok(Some(next)),
+            PageEvent::Quit => return Ok(None),
         };
-        cursor = choice;
+        *cursor = choice;
 
         if let Some(setting) = settings::SETTINGS.get(choice) {
             let current = fields.get(setting.status_field).to_string();
@@ -426,8 +430,7 @@ fn fancy(target: Target) -> Result<()> {
                 continue;
             }
 
-            let Some(value) = edit_setting_in_session(&mut session, target, setting, &current)?
-            else {
+            let Some(value) = edit_setting_in_session(session, target, setting, &current)? else {
                 continue;
             };
             let send_val = if setting.key == "popup.font" && value.trim().is_empty() {
@@ -464,7 +467,6 @@ fn fancy(target: Target) -> Result<()> {
             };
         }
     }
-    Ok(())
 }
 
 /// 在全屏 TUI 中应用修改并返回状态栏反馈，不直接 println 破坏屏幕

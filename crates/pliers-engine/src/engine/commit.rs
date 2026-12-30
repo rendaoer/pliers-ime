@@ -184,19 +184,11 @@ impl Engine {
         }
     }
 
-    /// Del：删掉选中的候选 —— **只删"自己拼出来的"**（`user_phrase` 里的）。
-    ///
-    /// 词库里原本就有的词、以及整句候选拼出来的词，都不动（回一句"删不了"）：
-    /// 词库是导入出来的，那是别人整理的数据。
-    ///
-    /// 删的时候做三件事：
-    /// 1. `user_phrase` 里那一行真删掉；
-    /// 2. 清掉"我用过它"的偏好（`user_word`）；
-    /// 3. 记进黑名单（`user_hidden`）—— 不然整句候选会立刻把同一个词拼回来，看着像没删掉。
-    ///
-    /// 删完把候选列表**重新显示出来**（选中回到第一个）：删没删掉一眼就能看见，
-    /// 也不用担心"接着按 Del 又把下一个删了"
+    /// Del 仅修改个人记忆。敏感框不写库，包括清调频和联想屏蔽。
     pub(super) fn forget(&mut self) -> Action {
+        if self.sensitive {
+            return Action::Notice("敏感输入框已暂停词库修改".into());
+        }
         let Some(candidate) = self.pool.get(self.cursor).cloned() else {
             // 组词当中 Del 一律吃掉，**绝不转发**：不然它会漏给应用，
             // 在终端里就是一串 `^[[3~`（Del 的转义序列）
@@ -258,9 +250,13 @@ impl Engine {
         if candidate.raw {
             return Action::Notice("无可删候选".to_string());
         }
+        let phrase_key = self
+            .split_aux_buffer()
+            .map_or(self.buffer.as_str(), |(main, _)| main)
+            .to_string();
         // 用户自己分段拼出来记住的词/句（user_phrase）：直接删掉用户记忆并清调频，不写黑名单
         if candidate.learned {
-            if let Err(e) = self.dict.forget_phrase(&self.buffer, &text) {
+            if let Err(e) = self.dict.forget_phrase(&phrase_key, &text) {
                 eprintln!("pliers: 删整句失败：{e}");
             }
             let res = match candidate.code.as_deref() {
@@ -297,7 +293,7 @@ impl Engine {
                     Err(e) => eprintln!("pliers: 删相邻词失败：{e}"),
                 }
             }
-            match self.dict.forget_phrase(&self.buffer, &text) {
+            match self.dict.forget_phrase(&phrase_key, &text) {
                 Ok(removed) => cleared |= removed,
                 Err(e) => eprintln!("pliers: 删整句失败：{e}"),
             }
@@ -319,7 +315,7 @@ impl Engine {
             Ok(removed) => cleared |= removed,
             Err(e) => eprintln!("pliers: 清偏好失败：{e}"),
         }
-        match self.dict.forget_phrase(&self.buffer, &text) {
+        match self.dict.forget_phrase(&phrase_key, &text) {
             Ok(removed) => cleared |= removed,
             Err(e) => eprintln!("pliers: 删整句失败：{e}"),
         }
@@ -384,9 +380,10 @@ impl Engine {
     }
 
     /// 记住"用户在这串键上挑过哪些段"：整串拼完（候选都上屏了）就存进词库，
-    /// 下次敲同一串键直接把这句话给他
+    /// 下次敲同一串键直接把这句话给他。若包含反引号辅助码后缀，仅记录主编码部分。
     fn record_pick(&mut self, eaten: &str, text: &str) {
-        self.picked_keys.push_str(eaten);
+        let clean = eaten.split_once('`').map_or(eaten, |(main, _)| main);
+        self.picked_keys.push_str(clean);
         self.picked_text.push_str(text);
         self.picked_parts += 1;
     }

@@ -737,3 +737,52 @@ fn 独立语言模型词包提供统计搭配加分与冷启动联想() {
     assert_eq!(preds.first().map(String::as_str), Some("用例"), "{preds:?}");
     assert_eq!(preds.get(1).map(String::as_str), Some("报告"), "{preds:?}");
 }
+
+#[test]
+fn 新旧简拼查询与多包合并一致且缓存不锁死调频() {
+    let dir = temp_dir("abbr");
+    let pack = dir.join("cn-wanxiang.db");
+    let old = dir.join("old.db");
+    let user = dir.join("user.db");
+    let conn = Connection::open(&pack).unwrap();
+    create_schema(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO syllable VALUES ('wei'),('shen'),('me'),('wo'),('shi');
+        INSERT INTO word VALUES
+        ('pinyin','wei shen me','为什么',3000),
+        ('pinyin','wo shi','我是',4000),
+        ('pinyin','wei shen','委身',2000),
+        ('pinyin','wo shi','卧室',1999),
+        ('pinyin','wo shi','🎵',9000),
+        ('wubi','wo shi','无关',9000);",
+    )
+    .unwrap();
+    std::fs::copy(&pack, &old).unwrap();
+    assert_eq!(build_abbreviation_table(&conn).unwrap(), 3);
+    assert_eq!(build_abbreviation_table(&conn).unwrap(), 3);
+    drop(conn);
+    for packs in [vec![old.clone()], vec![pack.clone()], vec![old, pack]] {
+        let dict = Dict::open_with_packs(None, &packs, &user).unwrap();
+        assert_eq!(words(dict.abbreviations("ws", 5)), ["我是", "委身"]);
+        assert_eq!(words(dict.abbreviations("wsm", 5)), ["为什么"]);
+        dict.note_used_for("wei shen", "委身").unwrap();
+        assert_eq!(words(dict.abbreviations("ws", 1)), ["委身"]);
+        dict.forget_boost_for("wei shen", "委身").unwrap();
+        assert_eq!(words(dict.abbreviations("ws", 1)), ["我是"]);
+    }
+}
+
+#[test]
+fn 多包相同权重按文字稳定排序() {
+    let dir = temp_dir("stable");
+    let pack = dir.join("cn-wanxiang.db");
+    let conn = Connection::open(&pack).unwrap();
+    create_schema(&conn).unwrap();
+    conn.execute_batch(
+        "INSERT INTO word VALUES
+        ('pinyin','shi','是',3000), ('pinyin','shi','事',3000), ('pinyin','shi','时',3000);",
+    )
+    .unwrap();
+    let dict = Dict::open_with_packs(None, &[pack], &dir.join("user.db")).unwrap();
+    assert_eq!(words(dict.exact("pinyin", "shi", 3)), ["事", "时", "是"]);
+}

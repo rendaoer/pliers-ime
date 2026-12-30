@@ -28,8 +28,8 @@ mod paths;
 
 pub use edit::{config_is_read_only, write_setting};
 pub use paths::{
-    config_path, default_dict_path, default_english_path, default_packs_dir, default_snippets_path,
-    default_user_path, default_wubi_path, expand,
+    config_path, default_aux_path, default_dict_path, default_english_path, default_packs_dir,
+    default_snippets_path, default_user_path, default_wubi_path, expand,
 };
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -233,6 +233,15 @@ pub struct EngineConfig {
     /// 以词定字：组词中按 `[` 取当前选中词的首字、按 `]` 取尾字（未开启 `[`/`]` 翻页时生效）
     #[serde(default = "default_true")]
     pub bracket_pick: bool,
+    /// 组词中按 `;` 快选第 2 候选、按 `'` 快选第 3 候选（小鹤/自然码双拼强烈推荐；默认关）
+    #[serde(default)]
+    pub quick_pick: bool,
+    /// 开启反引号 `` ` `` 引导的辅助码单字过滤（如 `ni` + `` `r `` 筛出「你」；默认关）
+    #[serde(default)]
+    pub aux_code: bool,
+    /// 可选外部辅助码表文件路径（留空默认尝试加载 `~/.config/pliers/aux.txt` 并叠加内置高频表）
+    #[serde(default)]
+    pub aux_table: String,
     /// 自定义短语文件（TOML 格式，留空则默认自动加载 `~/.config/pliers/snippets.toml`）
     #[serde(default)]
     pub snippets: String,
@@ -268,6 +277,9 @@ impl Default for EngineConfig {
             predict: false,
             learn: true,
             bracket_pick: true,
+            quick_pick: false,
+            aux_code: false,
+            aux_table: String::new(),
             snippets: String::new(),
             auto_space: false,
             calculator: true,

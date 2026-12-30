@@ -364,4 +364,28 @@ pub const SETTINGS: &[SettingSpec] = &[
         kind: ValueKind::Choice(&["true", "false"]),
         desc: "为候选框绘制柔和底部外投影，提升浅色背景上的悬浮层次感",
     },
+    SettingSpec {
+        key: "engine.quick_pick",
+        label: "分号引号快选词",
+        group: "习惯",
+        status_field: "quick_pick",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "组词中按 ; 直接上屏第 2 候选、按 ' 直接上屏第 3 候选（小鹤/自然码双拼强烈推荐；非组词态仍输出标点）",
+    },
+    SettingSpec {
+        key: "engine.aux_code",
+        label: "反引号辅助码",
+        group: "习惯",
+        status_field: "aux_code",
+        kind: ValueKind::Choice(&["true", "false"]),
+        desc: "组词中按反引号 ` + 1~2 位小鹤形码精准筛字（如 ni`r → 你、ni`d → 泥）",
+    },
+    SettingSpec {
+        key: "engine.aux_table",
+        label: "自定义辅助码表",
+        group: "习惯",
+        status_field: "aux_table",
+        kind: ValueKind::Text,
+        desc: "外部辅助码表纯文本文件路径（留空默认加载 ~/.config/pliers/aux.txt 并叠加内置常用形码表）",
+    },
 ];

@@ -376,6 +376,7 @@ impl Session {
                 searchable: true,
                 checkbox_style: true,
                 enter_label: Some("确认"),
+                tabs: None,
             };
 
             match self.run_list_page(&spec, &mut cursor)? {
@@ -398,7 +399,7 @@ impl Session {
                     let all_on = checked.iter().all(|&on| on);
                     checked.fill(!all_on);
                 }
-                PageEvent::Hotkey { .. } => {}
+                PageEvent::SwitchTab(_) | PageEvent::Hotkey { .. } => {}
                 PageEvent::Quit => return Ok(None),
             }
         }

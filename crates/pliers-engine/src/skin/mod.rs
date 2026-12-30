@@ -562,6 +562,10 @@ extends = "{base}"
 layout = "{layout}"
 # 是否在候选框顶部显示当前输入的编码（竖排推荐开启）
 show_preedit = {show_preedit}
+# 开启编码栏时，双拼模式是否在编码旁附带解码后的全拼提示
+# preedit_pinyin = false
+# 是否绘制候选框外围柔和底部阴影
+# shadow = false
 
 # 可选：指定字体家族名或字体文件路径（如 "Noto Sans CJK SC" 或 "~/.local/share/fonts/xxx.ttf"）
 # font = ""

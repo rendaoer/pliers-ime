@@ -201,6 +201,12 @@ impl SettingSpec {
             ("popup.preedit_pinyin", "false") => "编码栏仅显示分组编码，不附带全拼提示（默认）",
             ("popup.shadow", "true") => "候选框外围绘制柔和底部投影",
             ("popup.shadow", "false") => "无外投影，保持紧凑贴边（默认）",
+            ("engine.quick_pick", "true") => {
+                "组词中按 ; 选第 2 候选、按 ' 选第 3 候选（双手不离主行）"
+            }
+            ("engine.quick_pick", "false") => "仅用空格与数字键 1–9 选词（默认）",
+            ("engine.aux_code", "true") => "组词中按 ` + 形码快速筛选单字重码（支持外部码表）",
+            ("engine.aux_code", "false") => "不拦截反引号，保持常规选词（默认）",
 
             _ => self.desc,
         }
@@ -258,6 +264,9 @@ impl SettingSpec {
             "engine.predict" => config.engine.predict.to_string(),
             "engine.learn" => config.engine.learn.to_string(),
             "engine.bracket_pick" => config.engine.bracket_pick.to_string(),
+            "engine.quick_pick" => config.engine.quick_pick.to_string(),
+            "engine.aux_code" => config.engine.aux_code.to_string(),
+            "engine.aux_table" => config.engine.aux_table.clone(),
             "engine.snippets" => config.engine.snippets.clone(),
             "engine.auto_space" => config.engine.auto_space.to_string(),
             "engine.calculator" => config.engine.calculator.to_string(),

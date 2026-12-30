@@ -343,6 +343,15 @@ impl Config {
             "engine.bracket_pick" => {
                 self.engine.bracket_pick = parse_bool(value).ok_or_else(|| bad("true / false"))?;
             }
+            "engine.quick_pick" => {
+                self.engine.quick_pick = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
+            "engine.aux_code" => {
+                self.engine.aux_code = parse_bool(value).ok_or_else(|| bad("true / false"))?;
+            }
+            "engine.aux_table" => {
+                self.engine.aux_table = value.trim().to_string();
+            }
             "engine.snippets" => {
                 self.engine.snippets = value.trim().to_string();
             }
@@ -387,12 +396,7 @@ impl Config {
             }
             other => {
                 return Err(format!(
-                    "不认识的配置项 {other:?}（能改的：scheme.kind / scheme.layout / \
-                     scheme.sentence / scheme.name / dict.path / dict.user_path / \
-                     dict.max_candidates / dict.pool_size / engine.toggle_keys / \
-                     engine.start_mode / engine.indicator / \
-                     engine.chinese_punctuation / engine.predict / english.enabled / english.limit /
-                     english.path / english.extra / popup.theme / popup.font）"
+                    "不认识的配置项 {other:?}（运行 `pliers config list` 查看全部可配置项）"
                 ));
             }
         }
@@ -501,6 +505,8 @@ fn toml_value(key: &str, value: &str) -> toml_edit::Item {
         | "engine.predict"
         | "engine.learn"
         | "engine.bracket_pick"
+        | "engine.quick_pick"
+        | "engine.aux_code"
         | "engine.auto_space"
         | "engine.calculator"
         | "engine.quick_symbol"

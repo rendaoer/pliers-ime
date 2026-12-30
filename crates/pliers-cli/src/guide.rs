@@ -75,8 +75,16 @@ fn section_keys() -> String {
             "默认整页上下翻页；从 page_keys 去掉 arrows 后 ↑/↓ 改为上下逐个选词",
         ),
         (
-            "Ctrl + 空格",
-            "默认切换中英文（可通过 engine.toggle_keys 增加轻按 Shift）",
+            "Ctrl + 空格 / Shift",
+            "默认 Ctrl+空格切中英（toggle_keys 支持 shift/lshift/rshift，shift_tap_ms 防误触）",
+        ),
+        (
+            "; / '（快选第 2/3 词）",
+            "开启 engine.quick_pick 后组词中 ; 选第 2、' 选第 3，手不离主行（非组词仍出标点）",
+        ),
+        (
+            "` + 形码（辅助码筛字）",
+            "开启 engine.aux_code 后组词中按反引号 ` + 1~2 位小鹤形码精准筛单字（如 ni`r → 你）",
         ),
         (
             "[ / ]（以词定字）",
@@ -249,11 +257,19 @@ fn section_modes() -> String {
         ),
         (
             "中英文自动加空格",
-            "pliers config set engine.auto_space true（盘古之白，默认关闭，也可在托盘切换）",
+            "pliers config set engine.auto_space true（盘古之白，默认关闭）",
+        ),
+        (
+            "地址栏/终端自动英文",
+            "engine.auto_english_purpose = true（默认开启，进入 URL/邮箱/终端框临时切英，离开恢复）",
         ),
         (
             "首字母大写自动英文",
             "pliers config set engine.capital_english true（中文模式下直接敲 Hello/NixOS，默认关）",
+        ),
+        (
+            "分号快选 & 反引号辅助码",
+            "engine.quick_pick = true（;/' 选第 2/3 词）；engine.aux_code = true（`+形码，支持 ~/.config/pliers/aux.txt）",
         ),
         (
             "长句多档逐词分段",
@@ -264,12 +280,12 @@ fn section_modes() -> String {
             "pliers dict install cn-emoji（支持全拼/双拼/英文关键词直接出彩绘 Emoji）",
         ),
         (
-            "隐私模式 & 清理",
-            "pliers config set engine.learn false；或 pliers user",
+            "隐私模式 & 备份迁移",
+            "pliers config set engine.learn false；pliers user export/import 跨设备无损合并备份",
         ),
         (
-            "全屏交互面板",
-            "pliers dict · pliers config · pliers scheme · pliers skin · pliers user",
+            "一站式多标签管理面板",
+            "pliers config / dict / skin / scheme / user 任一入口打开后，按 Tab 或 1–5 无缝切页",
         ),
     ] {
         out.push_str(&kv(k, v));

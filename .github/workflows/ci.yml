@@ -120,6 +120,24 @@ jobs:
             fi
           fi
 
+      - name: 万象词库首选回归（主库与分类词包）
+        env:
+          DICT_TAG: ${{ vars.PLIERS_RANKING_TAG || 'dict-latest' }}
+        run: |
+          base="https://github.com/rendaoer/pliers-ime/releases/download/$DICT_TAG"
+          file=pinyin-wanxiang.db.zst
+          cd target/e2e-dict
+          curl --retry 3 -fsSL "$base/$file.sha256" -o "$file.sha256"
+          read -r checksum _ < "$file.sha256"
+          if [ ! -f "$file" ] || ! echo "$checksum  $file" | sha256sum --check --status; then
+            curl --retry 3 -fsSL "$base/$file" -o "$file"
+            echo "$checksum  $file" | sha256sum --check
+          fi
+          zstd -df "$file" -o pinyin-wanxiang.db
+          export PLIERS_RANKING_DICT="$PWD/pinyin-wanxiang.db"
+          cd ../..
+          cargo test --locked -p pliers-engine --test ranking
+
       - name: 运行 Mock 合成器端到端测试
         run: |
           export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/tmp}"

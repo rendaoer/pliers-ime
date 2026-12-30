@@ -123,7 +123,13 @@ impl Engine {
             if key.key.is_shift() {
                 if key.pressed {
                     if self.toggle.matches_shift(key.key) {
-                        self.shift_tap = Some((key.key, std::time::Instant::now()));
+                        match self.shift_tap {
+                            // 同一侧 Shift 重复 pressed：保留初始按下时间戳，避免长按超时被刷新
+                            Some((prev_key, _)) if prev_key == key.key => {}
+                            // 同时按下另一侧 Shift：视为组合动作，取消轻按判定
+                            Some(_) => self.shift_tap = None,
+                            None => self.shift_tap = Some((key.key, std::time::Instant::now())),
+                        }
                     } else {
                         self.shift_tap = None;
                     }
@@ -271,10 +277,37 @@ impl Engine {
             }
         }
 
+        // 反引号 `` ` `` 引导的辅助码过滤（开启 `engine.aux_code` 且在组词态下生效）：
+        // 首次敲 `` ` ``（且光标不在开头，确保主编码非空）进入辅助码后缀；
+        // 光标位于 `` ` `` 右侧时接收小写字母 `a-z`（最多 4 位）；光标移回 `` ` `` 左侧则照常编辑主编码
+        if composing
+            && self.aux_code
+            && !self.in_calc_mode()
+            && !self.in_symbol_mode()
+            && !self.literal()
+        {
+            if key.key == Key::Char('`') && self.edit_cursor > 0 && !self.buffer.contains('`') {
+                self.insert_char('`');
+                self.eat(key.keycode);
+                return self.changed();
+            }
+            if self.cursor_in_aux()
+                && let Some((_, aux)) = self.split_aux_buffer()
+                && let Key::Char(ch) = key.key
+                && ch.is_ascii_lowercase()
+                && aux.len() < 4
+            {
+                self.insert_char(ch);
+                self.eat(key.keycode);
+                return self.changed();
+            }
+        }
+
         // 能进组词的字符：由当前方案决定（全拼 a-z 且组词中支持 `'` 隔音、微软双拼含 `;`、自定义码表按 alphabet）。
-        // 大写有自己的去处，见下面那段；计算器与符号模式由上方分支专门处理
+        // 大写有自己的去处，见下面那段；计算器、符号模式与辅助码后缀区由上方分支专门处理
         if !self.in_calc_mode()
             && !self.in_symbol_mode()
+            && !self.cursor_in_aux()
             && let Key::Char(ch) = key.key
             && !ch.is_ascii_uppercase()
             && if composing {
@@ -368,6 +401,24 @@ impl Engine {
             && let Some(action) = self.commit_bracket_char(key.keycode, key.key == Key::Char('['))
         {
             return action;
+        }
+
+        // 快选第 2 / 第 3 候选（小鹤/自然码双拼常用：`;` 选第 2、`'` 选第 3，手指无需离开主键盘行）：
+        // 放在方案 `accepts_in_composing` 之后，因此微软双拼的 `;` 和全拼的 `'` 隔音会自动优先；
+        // 仅在当前页存在对应候选时触发，否则回退为正常标点上屏
+        if composing
+            && self.quick_pick
+            && !self.in_calc_mode()
+            && !self.in_symbol_mode()
+            && !self.literal()
+            && matches!(key.key, Key::Char(';' | '\''))
+        {
+            let idx = if key.key == Key::Char(';') { 1 } else { 2 };
+            if idx < self.limit && self.pool.get(self.page_start() + idx).is_some() {
+                self.eat(key.keycode);
+                self.cursor = self.page_start() + idx;
+                return self.commit_candidate(key.keycode);
+            }
         }
 
         // 中文标点：中文模式下 `,` `.` `?` 这些直接打成全角，`"` / `'` 成对交替输出左右引号。

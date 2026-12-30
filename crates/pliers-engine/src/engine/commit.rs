@@ -39,9 +39,23 @@ impl Engine {
         Action::UpdatePreedit(self.preedit())
     }
 
-    /// 上屏当前选中的候选（可能只吃掉前面一段：`nihaoma` 选「你好」还剩 `ma`）
+    /// 上屏当前选中的候选（可能只吃掉前面一段：`nihaoma` 选「你好」还剩 `ma`）；
+    /// 若选中了带 `expand_buffer` 的分类下钻入口（如 `/` 面板中的 `表情 /bq`），
+    /// 则直接展开缓冲到目标命令并刷新候选列表，不上屏。
     pub(super) fn commit_candidate(&mut self, keycode: u32) -> Action {
         self.eat(keycode);
+        if let Some(expand_to) = self
+            .pool
+            .get(self.cursor)
+            .or_else(|| self.pool.first())
+            .and_then(|c| c.expand_buffer.clone())
+        {
+            self.buffer = expand_to;
+            self.edit_cursor = self.buffer.chars().count();
+            self.cursor = 0;
+            self.refresh_pool();
+            return Action::UpdatePreedit(self.preedit());
+        }
         let picked = self.take_word();
         match picked {
             // 整串都吃掉了：这次组词结束
@@ -343,11 +357,11 @@ impl Engine {
         let picked = self
             .pool
             .get(self.cursor)
-            .filter(|candidate| candidate.consumed >= chars)
+            .filter(|candidate| candidate.consumed >= chars && candidate.expand_buffer.is_none())
             .or_else(|| {
-                self.pool
-                    .iter()
-                    .find(|candidate| candidate.consumed >= chars)
+                self.pool.iter().find(|candidate| {
+                    candidate.consumed >= chars && candidate.expand_buffer.is_none()
+                })
             })
             .cloned();
         match picked {
@@ -411,6 +425,15 @@ impl Engine {
     fn note_pick_candidate(&mut self, candidate: &Candidate) {
         let word = candidate.text.as_str();
         let can_learn = self.learning();
+        // 斜杠命令补全（如 `/compact`、`/plan`）：仅记录个人命令使用频率以便下次排前，
+        // 不写中文二元搭配，也不留作 `prev_word` 以免污染后续中文选词。
+        if word.starts_with('/') {
+            if can_learn && let Err(e) = self.dict.note_used(word) {
+                eprintln!("pliers: 记斜杠命令频率失败：{e}");
+            }
+            self.prev_word = None;
+            return;
+        }
         let prev_owned = self.prev_word.clone();
         if can_learn {
             self.dict.with_user_tx(|| {

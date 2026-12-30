@@ -6,6 +6,11 @@
 
 ### 新增
 
+- **增强 `/` 符号与斜杠命令面板**：
+  - 支持**分类下钻浏览**：输入 `/` 保留 `/` 在首位，紧跟高频符号与可下钻分类入口（如 `表情 /bq`、`箭头 /jt`、`时间 /time`），选中后直接展开对应列表；输入 `//` 展示完整目录。
+  - 支持**模糊匹配、单字符纠错与同义词**（如 `/emjoi`、`/tj`、`/arw`、`/grk`、`/face`、`/money`）以及**单符号直达**（`/pi`→`π`、`/alpha`→`α`、`/check`→`✓`、`/rmb`→`¥` 等）。
+  - 支持 `/` 下**动态实用命令**：`/time`（`/sj`）、`/date`（`/rq`）、`/week`（`/xq`）、`/ts`、`/iso`、`/uuid`。
+  - 支持 **`/单词` 斜杠命令补全**：内置高频 AI Agent / CLI 命令表（`/compact`、`/plan`、`/swarm`、`/grill-me` 等）融合英文词库前缀补全，并自动学习常用 `/命令` 频次（不污染中文上下文）。
 - **全拼拼写纠错 (`scheme.typo_correct`)**：默认开启常见习惯误拼（`gn→ng`、`mg→ng`、`iou→iu`、`uei→ui`、`uen→un`、`nue/lue↔nve/lve`）与单次相邻按键颠倒纠错（如 `nihoa→nihao`、`woemn→women`），仅在原串无正常拼音切分时触发，零干扰正常拼音与英文单词。
 - **数据驱动的统计 Bigram 语言模型 (`cn-lm`)**：
   - `pliers-engine` 支持挂载只读 SQLite `bigram` 表（独立 `lm_dbs` 快路径 + 内存查询缓存），自动与内置 `data/bigram.toml` 与个人 `user_bigram` 融合，同时增强整句 Viterbi 消歧、上文重排与冷启动上屏联想。

@@ -187,19 +187,26 @@ fn section_tools() -> String {
 fn section_symbols() -> String {
     let mut out = String::new();
     out.push_str(&ui::heading(
-        "三、`/` 快捷特殊符号与彩绘 Emoji 面板（engine.quick_symbol = true）",
+        "三、`/` 快捷符号、动态命令与 `/单词` 补全面板（engine.quick_symbol = true）",
     ));
     out.push('\n');
 
-    let defaults_preview: String = symbols::quick_defaults()
-        .iter()
-        .take(10)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(" ");
+    let defaults_preview = symbols::quick_defaults().join(" ");
     out.push_str(&kv(
-        "/",
-        &format!("常用速选：{defaults_preview} …（空格直接输出 `/`）"),
+        "/  或  //",
+        &format!("`/` 空格直接出斜杠，紧跟 {defaults_preview} 与可下钻分类菜单；`//` 展开完整目录"),
+    ));
+    out.push_str(&kv(
+        "/pi  /alpha  /check  /rmb",
+        "单符号直达：π · α · ✓ · ¥ · ★ · ∞ · © · ™ 等（无需死记分组代码）",
+    ));
+    out.push_str(&kv(
+        "/time /date /ts /iso /uuid",
+        "动态命令：实时输出时间/日期/星期/时间戳/ISO 8601/UUID v4（也支持 /sj /rq /xq）",
+    ));
+    out.push_str(&kv(
+        "/com  /pl  /sw  /gr",
+        "`/单词` 补全：内置高频 Agent/CLI 命令（/compact /plan /swarm /grill-me）+ 英文词表，记住常用项",
     ));
 
     for group in symbols::groups() {
@@ -226,7 +233,7 @@ fn section_symbols() -> String {
 
     out.push_str(&format!(
         "\n  {}\n",
-        ui::dim("提示：支持前缀匹配（如 /arr → 箭头）；打 Unix 路径（如 /etc/nixos/flake.nix）自动转路径原文，数字不误触选词。")
+        ui::dim("提示：支持模糊匹配与单字符纠错（如 /emjoi、/arw、/grk）；选中分类项自动下钻展开；打路径（/etc/nixos/flake.nix）自动转原文。")
     ));
     out
 }

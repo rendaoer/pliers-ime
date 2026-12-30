@@ -321,6 +321,110 @@ fn 快捷特殊符号面板与路径原文兼容() {
 }
 
 #[test]
+fn 斜杠面板支持分类下钻_模糊直达_动态命令与斜杠单词补全学习() {
+    let mut engine = engine();
+
+    // 1) 单打 `/`：第 1 位是 `/`，后面含高频符号与可下钻分类（如 `表情 /bq`），选中下钻不直接上屏标签
+    engine.on_key(key(b'/' as u32));
+    let cands = engine.preedit().candidates.clone();
+    assert_eq!(cands[0], "/", "{cands:?}");
+    let bq_idx = cands
+        .iter()
+        .position(|c| c == "表情 /bq")
+        .expect("单打 / 应包含下钻分类 表情 /bq");
+    // 按对应数字键（1-based）下钻到 `/bq`
+    let digit = (b'1' + bq_idx as u8) as u32;
+    let action = engine.on_key(key(digit));
+    assert!(
+        matches!(action, Action::UpdatePreedit(_)),
+        "选中分类入口应下钻刷新候选而非上屏：{action:?}"
+    );
+    assert_eq!(engine.text(), "/bq");
+    assert_eq!(engine.preedit().candidates[0], "😀");
+    assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("😀".into()));
+
+    // 2) 打 `//`：第 1 位保持 `//`（不干扰注释），紧接分类目录
+    engine.on_key(key(b'/' as u32));
+    engine.on_key(key(b'/' as u32));
+    let cands = engine.preedit().candidates.clone();
+    assert_eq!(cands[0], "//", "{cands:?}");
+    assert_eq!(cands[1], "表情 /bq", "{cands:?}");
+    assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("//".into()));
+
+    // 3) 模糊纠错与单符号直达：`/emjoi`、`/pi`
+    for ch in "/emjoi".chars() {
+        engine.on_key(key(ch as u32));
+    }
+    assert_eq!(engine.preedit().candidates[0], "表情 /bq");
+    assert!(engine.preedit().candidates.contains(&"😀".to_string()));
+    engine.on_key(key(KEY_ESCAPE));
+
+    for ch in "/pi".chars() {
+        engine.on_key(key(ch as u32));
+    }
+    assert_eq!(engine.preedit().candidates[0], "π");
+    assert_eq!(engine.on_key(key(KEY_SPACE)), Action::Commit("π".into()));
+
+    // 4) `/` 动态命令：`/time`、`/date`、`/uuid`
+    for ch in "/time".chars() {
+        engine.on_key(key(ch as u32));
+    }
+    let cands = engine.preedit().candidates.clone();
+    assert_eq!(cands[0].len(), 8, "/time 首位应为 HH:MM:SS：{cands:?}");
+    assert_eq!(&cands[0][2..3], ":");
+    engine.on_key(key(KEY_ESCAPE));
+
+    for ch in "/uuid".chars() {
+        engine.on_key(key(ch as u32));
+    }
+    let cands = engine.preedit().candidates.clone();
+    assert_eq!(cands[0].len(), 36, "/uuid 首位应为 UUID v4：{cands:?}");
+    engine.on_key(key(KEY_ESCAPE));
+
+    // 5) `/单词` Agent 命令补全 + 英文词表补全 + 使用频次学习
+    for ch in "/gr".chars() {
+        engine.on_key(key(ch as u32));
+    }
+    assert!(
+        engine
+            .preedit()
+            .candidates
+            .contains(&"/grill-me".to_string()),
+        "{:?}",
+        engine.preedit().candidates
+    );
+    engine.on_key(key(KEY_ESCAPE));
+
+    // 输入 `/com` 包含 `/compact` 和 `/commit`；手动选中 `/commit` 后下次 `/com` 首位变成 `/commit`
+    for ch in "/com".chars() {
+        engine.on_key(key(ch as u32));
+    }
+    let cands = engine.preedit().candidates.clone();
+    assert_eq!(cands[0], "/compact", "{cands:?}");
+    let commit_idx = cands
+        .iter()
+        .position(|c| c == "/commit")
+        .expect("/com 应包含 /commit");
+    assert_eq!(
+        engine.on_key(key((b'1' + commit_idx as u8) as u32)),
+        Action::Commit("/commit".into())
+    );
+    // 再次输入 `/com`，刚选过的 `/commit` 应自动升到第 1 位
+    for ch in "/com".chars() {
+        engine.on_key(key(ch as u32));
+    }
+    assert_eq!(
+        engine.preedit().candidates[0],
+        "/commit",
+        "刚选过的 /commit 应按频率升到首位：{:?}",
+        engine.preedit().candidates
+    );
+    // 并且不会把 `/commit` 记作中文 prev_word 污染后续选词
+    assert!(engine.prev_word.is_none());
+    engine.on_key(key(KEY_ESCAPE));
+}
+
+#[test]
 fn 离线简繁切换支持候选和上屏转繁体且共享简体用户词频() {
     let mut engine = engine_with(Settings {
         traditional: true,

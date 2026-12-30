@@ -46,20 +46,7 @@ impl Engine {
             return;
         }
         if self.in_symbol_mode() {
-            let mut items: Vec<Candidate> = symbols::candidates(&self.buffer)
-                .into_iter()
-                .map(|text| Candidate::whole(text, &self.buffer).as_raw())
-                .collect();
-            if let Some(can_render) = self.glyph_filter.as_deref() {
-                let raw_buf = self.buffer.as_str();
-                let has_any = items
-                    .iter()
-                    .any(|c| c.text == raw_buf || can_render(&c.text));
-                if has_any {
-                    items.retain(|c| c.text == raw_buf || can_render(&c.text));
-                }
-            }
-            self.pool = items;
+            self.pool = self.symbol_candidates();
             self.pool.truncate(self.pool_size);
             return;
         }
@@ -261,6 +248,103 @@ impl Engine {
                 insert_at += 1;
             }
         }
+    }
+
+    /// `/` 快捷符号、动态命令与 `/单词` 补全候选生成。
+    fn symbol_candidates(&mut self) -> Vec<Candidate> {
+        let rest = self.buffer.strip_prefix('/').unwrap_or("");
+        let lower_rest = rest.to_ascii_lowercase();
+
+        // 英文词库前缀补全（供 `/单词` 补全使用，如 `/comp` → `/compact`、`/compile`）
+        let english_completions: Vec<String> = if lower_rest.len() >= 2
+            && !symbols::is_path_like(&self.buffer)
+            && lower_rest.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            self.english
+                .as_ref()
+                .map(|words| words.candidates(&lower_rest, 24))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        // 查用户历史上选过的 `/命令` 频率，让常用命令自动浮到最前面
+        let command_boosts = if !lower_rest.is_empty() && !symbols::is_path_like(&self.buffer) {
+            let mut keys: Vec<String> = Vec::new();
+            for &cmd in symbols::slash_commands() {
+                if cmd.starts_with(&lower_rest) {
+                    keys.push(format!("/{cmd}"));
+                }
+            }
+            for word in &english_completions {
+                let cmd = format!("/{}", word.to_ascii_lowercase());
+                if !keys.contains(&cmd) {
+                    keys.push(cmd);
+                }
+            }
+            if keys.is_empty() {
+                std::collections::HashMap::new()
+            } else {
+                self.dict.boosts(&keys)
+            }
+        } else {
+            std::collections::HashMap::new()
+        };
+
+        let mut items: Vec<Candidate> = Vec::new();
+
+        // 精确命中动态命令（`/time`、`/date`、`/week`、`/ts`、`/iso`、`/uuid`）时，把实时值放最前
+        if let Some(dyn_kind) = symbols::match_dynamic(&self.buffer) {
+            let dt_kind = match dyn_kind {
+                symbols::SlashDynamic::Time => DateTimeKind::Time,
+                symbols::SlashDynamic::Date => DateTimeKind::Date(0),
+                symbols::SlashDynamic::Week => DateTimeKind::Weekday,
+                symbols::SlashDynamic::Timestamp => DateTimeKind::Timestamp,
+                symbols::SlashDynamic::Iso => DateTimeKind::Iso,
+                symbols::SlashDynamic::Uuid => DateTimeKind::Uuid,
+            };
+            let formatted = match dt_kind {
+                DateTimeKind::Uuid => vec![snippets::generate_uuid_v4()],
+                _ => self
+                    .dict
+                    .local_datetime(0)
+                    .map(|dt| format_dynamic_datetime(dt_kind, dt))
+                    .unwrap_or_default(),
+            };
+            for val in formatted {
+                items.push(Candidate::whole(val, &self.buffer).as_raw());
+            }
+        }
+
+        let entries = symbols::resolve(&self.buffer, &english_completions, &command_boosts);
+        for entry in entries {
+            let cand = match entry {
+                symbols::SlashEntry::Text(text) => Candidate::whole(text, &self.buffer).as_raw(),
+                symbols::SlashEntry::Command(cmd) => Candidate::whole(cmd, &self.buffer).english(),
+                symbols::SlashEntry::Category { label, expand_to } => {
+                    Candidate::whole(label, &self.buffer).with_expand(expand_to)
+                }
+            };
+            if !items.iter().any(|old| old.text == cand.text) {
+                items.push(cand);
+            }
+        }
+
+        if let Some(can_render) = self.glyph_filter.as_deref() {
+            let raw_buf = self.buffer.as_str();
+            let has_any = items.iter().any(|c| {
+                c.text == raw_buf || c.expand_buffer.is_some() || c.english || can_render(&c.text)
+            });
+            if has_any {
+                items.retain(|c| {
+                    c.text == raw_buf
+                        || c.expand_buffer.is_some()
+                        || c.english
+                        || can_render(&c.text)
+                });
+            }
+        }
+        items
     }
 
     /// 英文补全候选，接进候选池（在"用户自己拼的句子"之后、方案的中文候选之前）。

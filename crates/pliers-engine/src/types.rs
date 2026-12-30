@@ -359,6 +359,8 @@ pub struct Candidate {
     /// 该候选对应的规范输入码（如 `"ne"`、`"ni hao"`、`"wqiy"`），用于按码隔离个人调频，
     /// 避免多音字或表情跨读音串频
     pub code: Option<String>,
+    /// 选中后不上屏文本，而是将预编辑缓冲替换为该字符串并重新展开候选（用于 `/` 分类下钻菜单）
+    pub expand_buffer: Option<String>,
 }
 
 impl Candidate {
@@ -374,6 +376,7 @@ impl Candidate {
             predicted: false,
             segments: Vec::new(),
             code: None,
+            expand_buffer: None,
         }
     }
 
@@ -389,6 +392,7 @@ impl Candidate {
             predicted: false,
             segments: Vec::new(),
             code: None,
+            expand_buffer: None,
         }
     }
 
@@ -404,7 +408,15 @@ impl Candidate {
             predicted: true,
             segments: Vec::new(),
             code: None,
+            expand_buffer: None,
         }
+    }
+
+    /// 标记为分类下钻候选：选中后把缓冲替换为 `buffer` 并刷新候选，不直接上屏
+    pub fn with_expand(mut self, buffer: impl Into<String>) -> Self {
+        self.expand_buffer = Some(buffer.into());
+        self.raw = true;
+        self
     }
 
     /// 给整句候选挂上 Viterbi 切分出的词段

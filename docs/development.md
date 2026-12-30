@@ -33,9 +33,9 @@ pliers-engine  ←──┬──  pliers-popup  ──┐
 
 ### 拼音查询与分类词包（`pliers-engine/src/{pinyin.rs,dict/,packs.rs}`）
 
-* **内存切词 + SQLite 精确查词**：宽前缀 `LIKE 'ni%'` 在百万词库上会触发慢扫描；因此由 `pinyin.rs` 在内存中基于 412 个合法音节切分并展开补全码，`dict/query.rs` 仅执行命中 `(scheme, code, weight DESC)` 索引的精确查询，并附带只读基础权重缓存 `exact_cache`。
+* **内存切词 + SQLite 精确查词**：宽前缀 `LIKE 'ni%'` 在百万词库上会触发慢扫描；因此由 `pinyin.rs` 在内存中基于 412 个合法音节切分并展开补全码，`dict/query.rs` 仅执行命中 `(scheme, code, weight DESC)` 索引的精确查询。分类词包路径的 `exact_cache` 按方案、编码和每库查询深度缓存基础权重。浅查询使用至少 64 条的窗口，默认 90 个候选对应每库 192 条。缓存按最近访问顺序淘汰，最多保留 8,192 个键和 65,536 条结果，个人调频在命中后重新计算。
 * **简拼查询**：`pliers-dict --rime` 在导入时生成 `abbreviation` 表，按 2 到 6 个音节的首字母索引高频词。旧词包会按首音节和第二个首字母查一组短范围。两种路径都只缓存基础权重，按当前个人词频重排。
-* **只读多词包 + 独立用户库**：分类词包以只读模式并挂并动态限权（防止无权重百科词包压垮主词库）；用户数据独立存放在 `user.db`（WAL + `0600` 权限，由 `dict/user_db.rs` 管理），通过 SQLite `ATTACH` 联合查询并做内存缓存。
+* **只读多词包 + 独立用户库**：分类词包以只读模式并挂并动态限权（防止无权重百科词包压垮主词库）；用户数据独立存放在 `user.db`（WAL + `0600` 权限，由 `dict/user_db.rs` 管理），通过 SQLite `ATTACH` 联合查询并做内存缓存。个人调频按文字再按编码索引，判断其他读音时只查当前文字。选词词频和相邻词在同一事务中写入。写入或提交失败时先回滚，再从数据库重建学习缓存。
 
 ### 选词排序、整句 Viterbi 与多音字隔离（`dict/` / `sentence/` / `lm.rs`）
 
@@ -105,7 +105,7 @@ with-env { PLIERS_RANKING_DICT: ("~/.local/share/pliers/packs/pinyin/cn-wanxiang
 
 `lookup --explain` 显示按空格前当前页的评分。整句对数分由词段、搭配与词段调频三项相加得到。词库权重和整词调频使用另一套尺度，不能直接与对数分相加。英文、动态短语等没有拼音评分的候选会省略相关项。
 
-`typing_bench` 单独统计新引擎首次触发简拼的耗时，并对预热后的简拼、全拼、长句和小鹤双拼给出逐键 P50、P95、P99。结果不含候选框渲染。CI 默认校验并使用 `dict-latest` 的万象资产，可通过仓库变量 `PLIERS_RANKING_TAG` 固定到已发布的词库快照。
+`typing_bench` 单独统计新引擎首次触发简拼的耗时，并对预热后的简拼、全拼、长句和小鹤双拼给出逐键 P50、P95、P99。还会用 0、500、2,500 和 5,000 个合成学习编码测试上屏「我」后的下一词。每组三个数依次对应输入 `s`、`sh` 和 `shi` 的单键耗时。新引擎测 7 次，预热后测 50 次，均不含候选框渲染。CI 默认校验并使用 `dict-latest` 的万象资产，可通过仓库变量 `PLIERS_RANKING_TAG` 固定到已发布的词库快照。
 
 ---
 
@@ -118,7 +118,7 @@ with-env { PLIERS_RANKING_DICT: ("~/.local/share/pliers/packs/pinyin/cn-wanxiang
 3. **预编辑期间不可直接转发字符键**：处于预编辑状态时直接通过虚拟键盘转发字符键会导致应用内顺序错乱或丢字；结束组词并发送符号必须走 `Action::CommitAndForward`（先 `commit_string` 再转发按键）。
 4. **按下与抬起账本必须按“最后一次判定”同步**：长按退格删空预编辑后转为转发时，若抬起事件仍按首次按下时被吃掉而吞掉，GTK/XWayland 会误以为退格一直未松手而无限连删。
 5. **焦点离开即会话终止**：合成器发 `deactivate` 的同时即关闭 `text_input` 会话，此时无法再向旧输入框提交半截预编辑（协议固有限制）；因此切中英文与敲符号前会主动先上屏。
-6. **`input_popup` 角色不可复用通用 GUI 窗口**：Wayland 规定 surface 角色终身唯一，不能套用自带 `xdg_toplevel` 的 GUI 框架，必须直接向 `wl_shm` 绘制像素并遵循 `wl_buffer.release` 双缓冲轮换。
+6. **`input_popup` 角色不可复用通用 GUI 窗口**：Wayland 规定 surface 角色终身唯一，不能套用自带 `xdg_toplevel` 的 GUI 框架，必须直接向 `wl_shm` 绘制像素。最多保留 6 个缓冲区，收到 `wl_buffer.release` 后才复用或淘汰。全部占用时只保留最新待显示帧，隐藏时丢弃。只收到 `delete_id` 回执后读取返回 `WouldBlock` 时继续轮询。
 
 ---
 

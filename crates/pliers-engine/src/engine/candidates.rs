@@ -102,34 +102,15 @@ impl Engine {
                 .iter()
                 .take_while(|c| c.consumed >= buffer_chars)
                 .count();
-            let top_base = chinese
-                .first()
-                .and_then(|c| {
-                    c.code
-                        .as_deref()
-                        .and_then(|code| self.dict.base_weight(self.scheme.name(), code, &c.text))
-                })
-                .unwrap_or(0);
-            chinese[..whole_end].sort_by_key(|c| {
-                // 单字多音字保护：若该字从未在当前读音下被选过，且要么只在别的读音下用过
-                //（如 `ne`→呢 不该在「的 + ni」时顶掉「你」），要么当前读音基础权重极冷门
-                //（< 首位权重的 1/20），则不允许上文 bigram 把它跨读音提权到首位
-                if c.text.chars().count() == 1
-                    && let Some(code) = c.code.as_deref()
-                {
-                    if self.dict.has_only_other_code_usage(code, &c.text) {
-                        return std::cmp::Reverse(0);
-                    }
-                    if top_base > 0
-                        && self.dict.boost_count_for(code, &c.text) == 0
-                        && self
-                            .dict
-                            .base_weight(self.scheme.name(), code, &c.text)
-                            .is_some_and(|w| w.saturating_mul(20) < top_base)
-                    {
-                        return std::cmp::Reverse(0);
-                    }
-                }
+            // 先判定是否有搭配加分。绝大部分候选没有加分，无需逐个查基础权重。
+            // 将排序键预计算一次，保持同分候选原有顺序。
+            let top = chinese.first().and_then(|c| {
+                c.code
+                    .as_deref()
+                    .map(|code| (code.to_owned(), c.text.clone()))
+            });
+            let top_base = std::cell::OnceCell::new();
+            chinese[..whole_end].sort_by_cached_key(|c| {
                 let whole_cnt = self.dict.bigram_count(prev, &c.text);
                 let score = if whole_cnt > 0 {
                     10_000 + whole_cnt.min(dict::USER_BOOST_CAP) * 100
@@ -141,6 +122,35 @@ impl Engine {
                         0
                     }
                 };
+                if score == 0 {
+                    return std::cmp::Reverse(0);
+                }
+                // 单字多音字保护：若该字从未在当前读音下被选过，且要么只在别的读音下用过
+                //（如 `ne`→呢 不该在「的 + ni」时顶掉「你」），要么当前读音基础权重极冷门
+                //（< 首位权重的 1/20），则不允许上文 bigram 把它跨读音提权到首位
+                if c.text.chars().count() == 1
+                    && let Some(code) = c.code.as_deref()
+                {
+                    if self.dict.has_only_other_code_usage(code, &c.text) {
+                        return std::cmp::Reverse(0);
+                    }
+                    let top_base = *top_base.get_or_init(|| {
+                        top.as_ref()
+                            .and_then(|(key, text)| {
+                                self.dict.base_weight(self.scheme.name(), key, text)
+                            })
+                            .unwrap_or(0)
+                    });
+                    if top_base > 0
+                        && self.dict.boost_count_for(code, &c.text) == 0
+                        && self
+                            .dict
+                            .base_weight(self.scheme.name(), code, &c.text)
+                            .is_some_and(|w| w.saturating_mul(20) < top_base)
+                    {
+                        return std::cmp::Reverse(0);
+                    }
+                }
                 std::cmp::Reverse(score)
             });
         }

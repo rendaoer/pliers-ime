@@ -518,20 +518,51 @@ pub(super) fn attach_user(path: &Path) -> String {
     )
 }
 
-impl Dict {
-    /// 把一轮上屏触发的多笔 `user.db` 写入合并进单个事务，避免多次落盘开销
-    pub fn with_user_tx<F>(&self, f: F)
-    where
-        F: FnOnce(),
-    {
-        if self.conn.execute("BEGIN", ()).is_ok() {
-            f();
-            if self.conn.execute("COMMIT", ()).is_err() {
-                let _ = self.conn.execute("ROLLBACK", ());
-            }
-        } else {
-            f();
+/// 事务内的学习操作会同步修改内存。失败时先让 SQLite 回滚，再恢复三份索引。
+/// 正常上屏不复制用户词库。
+struct RestoreOnRollback<'a> {
+    dict: &'a Dict,
+    armed: bool,
+}
+
+impl Drop for RestoreOnRollback<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
         }
+        let dict = self.dict;
+        dict.bigrams.borrow_mut().clear();
+        dict.user_words.borrow_mut().clear();
+        dict.user_code_words.borrow_mut().clear();
+        if let Err(err) = dict.load_bigrams().and_then(|_| dict.load_user_words()) {
+            eprintln!("pliers: 回滚后重读个人词库失败：{err}");
+        }
+    }
+}
+
+impl Dict {
+    /// 兼容不返回错误的调用方。内部学习使用 try_user_tx 传播每一笔写入的错误。
+    pub fn with_user_tx(&self, f: impl FnOnce()) {
+        if let Err(err) = self.try_user_tx(|| {
+            f();
+            Ok(())
+        }) {
+            eprintln!("pliers: 用户词库事务失败：{err}");
+        }
+    }
+
+    pub(crate) fn try_user_tx<T>(&self, f: impl FnOnce() -> Result<T>) -> Result<T> {
+        // 局部变量逆序析构，事务必须比恢复守卫先释放（包括提前返回和展开栈）。
+        let mut recovery = RestoreOnRollback {
+            dict: self,
+            armed: false,
+        };
+        let tx = self.conn.unchecked_transaction()?;
+        recovery.armed = true;
+        let value = f()?;
+        tx.commit()?;
+        recovery.armed = false;
+        Ok(value)
     }
 
     /// 批量计算 `user_word` 带来的调频加分（`min(count, USER_BOOST_CAP) * USER_BOOST + recency`），
@@ -577,17 +608,11 @@ impl Dict {
     /// 若用户从未在 `code` 下选过 `text`，却在别的输入码下选过 `text`（例如只在 `ne` 下选过「呢」，
     /// 从未在 `ni` 下选过「呢」），则上文 bigram 不应把它跨读音顶到 `code` 的首位。
     pub fn has_only_other_code_usage(&self, code: &str, text: &str) -> bool {
-        let by_code = self.user_code_words.borrow();
-        if by_code
-            .get(code)
-            .and_then(|m| m.get(text))
-            .is_some_and(|&(c, _)| c > 0)
-        {
-            return false;
-        }
-        by_code
-            .iter()
-            .any(|(other, m)| other != code && m.get(text).is_some_and(|&(c, _)| c > 0))
+        // 加载时只保留正计数，删掉最后一个编码时同时移除文字。
+        self.user_code_words
+            .borrow()
+            .get(text)
+            .is_some_and(|codes| !codes.contains_key(code))
     }
 
     /// 批量查 `user_word` 的 `(count, last_used)`（直接读内存缓存，零 SQL）
@@ -676,44 +701,40 @@ impl Dict {
     /// 清掉"我用过这个词"的偏好（`user_word` 与 `user_code_word` 里所有相关记录）。
     /// 词条本身留着 —— 词库里真有的词不该因为一次误操作就消失
     pub fn forget_boost(&self, text: &str) -> Result<bool> {
-        let changed = self.conn.execute(
-            "DELETE FROM user.user_word WHERE text = ?1",
-            rusqlite::params![text],
-        )? + self.conn.execute(
-            "DELETE FROM user.user_code_word WHERE text = ?1",
-            rusqlite::params![text],
-        )?;
+        let changed = self.try_user_tx(|| {
+            let plain = self
+                .conn
+                .execute("DELETE FROM user.user_word WHERE text = ?1", [text])?;
+            let coded = self
+                .conn
+                .execute("DELETE FROM user.user_code_word WHERE text = ?1", [text])?;
+            Ok(plain + coded)
+        })?;
         self.user_words.borrow_mut().remove(text);
-        let mut by_code = self.user_code_words.borrow_mut();
-        by_code.retain(|_, entries| {
-            entries.remove(text);
-            !entries.is_empty()
-        });
+        self.user_code_words.borrow_mut().remove(text);
         Ok(changed > 0)
     }
 
     /// 仅清掉某个读音/输入码 `code` 下对 `text` 的偏好（不误伤该词在其它读音下的词频）；
     /// 若旧版无码 `user_word` 里也存在该词（兼容老数据），一并清掉确保 Del 立即见效
     pub fn forget_boost_for(&self, code: &str, text: &str) -> Result<bool> {
-        let mut changed = self.conn.execute(
-            "DELETE FROM user.user_code_word WHERE code = ?1 AND text = ?2",
-            rusqlite::params![code, text],
-        )?;
-        let mut by_code = self.user_code_words.borrow_mut();
-        if let Some(entries) = by_code.get_mut(code) {
-            entries.remove(text);
-            if entries.is_empty() {
-                by_code.remove(code);
-            }
-        }
-        drop(by_code);
-
-        if self.user_words.borrow().contains_key(text) {
-            changed += self.conn.execute(
-                "DELETE FROM user.user_word WHERE text = ?1",
-                rusqlite::params![text],
+        let changed = self.try_user_tx(|| {
+            let coded = self.conn.execute(
+                "DELETE FROM user.user_code_word WHERE code = ?1 AND text = ?2",
+                rusqlite::params![code, text],
             )?;
-            self.user_words.borrow_mut().remove(text);
+            let plain = self
+                .conn
+                .execute("DELETE FROM user.user_word WHERE text = ?1", [text])?;
+            Ok(coded + plain)
+        })?;
+        self.user_words.borrow_mut().remove(text);
+        let mut by_text = self.user_code_words.borrow_mut();
+        if let Some(codes) = by_text.get_mut(text) {
+            codes.remove(code);
+            if codes.is_empty() {
+                by_text.remove(text);
+            }
         }
         Ok(changed > 0)
     }
@@ -809,9 +830,9 @@ impl Dict {
         )?;
         stmt.execute(rusqlite::params![code, text, now])?;
         let mut map = self.user_code_words.borrow_mut();
-        map.entry(code.to_string())
+        map.entry(text.to_string())
             .or_default()
-            .entry(text.to_string())
+            .entry(code.to_string())
             .and_modify(|(c, ts)| {
                 *c += 1;
                 *ts = now;
@@ -822,7 +843,9 @@ impl Dict {
 
     /// 自动淘汰陈旧一次性记录并按上限裁剪 `user_word` / `user_code_word` / `user_bigram`（保护隐私与库体积）。
     pub fn prune_stale(&self) -> Result<usize> {
-        let removed = prune_tables(&self.conn, "user.", now_unix_secs())?;
+        let tx = self.conn.unchecked_transaction()?;
+        let removed = prune_tables(&tx, "user.", now_unix_secs())?;
+        tx.commit()?;
         if removed > 0 {
             self.bigrams.borrow_mut().clear();
             self.load_bigrams()?;

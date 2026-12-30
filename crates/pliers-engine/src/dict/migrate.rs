@@ -114,9 +114,9 @@ impl Dict {
                 let count: i64 = row.get(2)?;
                 let last_used: i64 = row.get(3)?;
                 if count > 0 {
-                    map.entry(code)
+                    map.entry(text)
                         .or_default()
-                        .insert(text, (count, last_used));
+                        .insert(code, (count, last_used));
                 }
             }
         }
@@ -168,7 +168,7 @@ impl Dict {
         };
 
         if legacy_singles.is_empty() && legacy_symbols.is_empty() {
-            let _ = self.conn.execute("PRAGMA user.user_version = 1", ());
+            self.conn.execute("PRAGMA user.user_version = 1", ())?;
             return Ok(());
         }
 
@@ -225,35 +225,34 @@ impl Dict {
             }
         }
 
-        self.with_user_tx(|| {
+        self.try_user_tx(|| {
             for (text, count, last_used) in &legacy_singles {
                 if let Some((codes, best_code, _)) = readings.get(text)
                     && codes.len() >= 2
                 {
-                    let _ = self.conn.execute(
+                    self.conn.execute(
                         "INSERT INTO user.user_code_word (code, text, count, last_used)
                          VALUES (?1, ?2, ?3, ?4)
                          ON CONFLICT(code, text) DO UPDATE SET
                              count = MAX(count, ?3),
                              last_used = MAX(last_used, ?4)",
                         rusqlite::params![best_code, text, count, last_used],
-                    );
-                    let _ = self.conn.execute(
+                    )?;
+                    self.conn.execute(
                         "DELETE FROM user.user_word WHERE text = ?1",
                         rusqlite::params![text],
-                    );
+                    )?;
                 }
             }
             for sym in &legacy_symbols {
-                let _ = self.conn.execute(
+                self.conn.execute(
                     "DELETE FROM user.user_word WHERE text = ?1",
                     rusqlite::params![sym],
-                );
+                )?;
             }
-        });
-
-        let _ = self.conn.execute("PRAGMA user.user_version = 1", ());
-        self.load_user_words()?;
-        Ok(())
+            self.conn.execute("PRAGMA user.user_version = 1", ())?;
+            Ok(())
+        })?;
+        self.load_user_words()
     }
 }

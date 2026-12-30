@@ -30,6 +30,7 @@ mod state;
 use std::error::Error;
 use std::os::fd::AsRawFd;
 
+use wayland_client::backend::{ReadEventsGuard, WaylandError};
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, Dispatch, QueueHandle};
 use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::ContentPurpose;
@@ -224,6 +225,16 @@ fn bind_control() -> Option<Control> {
     }
 }
 
+/// 只收到 wl_display.delete_id 等内部回执时，后端已读完数据却没有可派发事件。
+/// 此时 WouldBlock 表示继续等待，连接仍然有效。
+fn read_ready(guard: ReadEventsGuard) -> Result<(), WaylandError> {
+    match guard.read() {
+        Ok(_) => Ok(()),
+        Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// 主循环。
 ///
 /// 要同时等两个东西：合成器的事件（Wayland socket）和 `pliers ...` 发过来的命令
@@ -273,7 +284,7 @@ fn run_loop(
             }
             let ready = poll::readable(&fds, state.poll_timeout())?;
             if ready[0] {
-                guard.read()?;
+                read_ready(guard)?;
                 queue.dispatch_pending(state)?;
             } else {
                 drop(guard); // 是命令来了、系统主题/文件变了、收到信号或定时到点：取消这次读
@@ -284,7 +295,7 @@ fn run_loop(
             let wayland = guard.connection_fd().as_raw_fd();
             let ready = poll::readable(&[wayland], Some(std::time::Duration::ZERO))?;
             if ready[0] {
-                guard.read()?;
+                read_ready(guard)?;
                 queue.dispatch_pending(state)?;
             } else {
                 drop(guard);

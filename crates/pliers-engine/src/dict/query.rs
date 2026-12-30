@@ -1,10 +1,41 @@
 //! 词库精确查词、前缀查词、基础权重查询与融合调频排序。
 
 use super::user_db::{now_unix_secs, recency_bonus};
-use super::{
-    Dict, EXACT_CACHE_MAX_KEYS, EXACT_CACHE_PER_CODE, ExactCandidateRow, Result, USER_BOOST,
-    USER_BOOST_CAP,
-};
+use super::{Dict, ExactCandidateRow, Result, USER_BOOST, USER_BOOST_CAP};
+
+// 短查询沿用原来的 64 条窗口。不同深度不能共用结果，否则调频和多词包合并会受查询顺序影响。
+const MIN_FETCH: i64 = 64;
+const MAX_KEYS: usize = 8192;
+const MAX_ROWS: usize = 65_536;
+type CacheKey = (String, String, i64);
+type Weights = std::sync::Arc<[(String, i64)]>;
+
+/// 同时限制空查询数量和实际词条数。按最近访问顺序逐项淘汰，避免整表清空。
+#[derive(Default)]
+pub(super) struct ExactCache {
+    entries: hashlink::LinkedHashMap<CacheKey, Weights>,
+    rows: usize,
+}
+
+impl ExactCache {
+    fn get(&mut self, key: &CacheKey) -> Option<Weights> {
+        self.entries.to_back(key).map(|hit| hit.clone())
+    }
+
+    fn insert(&mut self, key: CacheKey, values: Weights) {
+        if values.len() > MAX_ROWS {
+            return;
+        }
+        self.rows += values.len();
+        if let Some(old) = self.entries.insert(key, values) {
+            self.rows -= old.len();
+        }
+        while self.entries.len() > MAX_KEYS || self.rows > MAX_ROWS {
+            let (_, old) = self.entries.pop_front().expect("超出缓存限额");
+            self.rows -= old.len();
+        }
+    }
+}
 
 /// 判断词条是否为纯表情/符号（不含汉字与字母数字），用于避免 Emoji 混入整句 Viterbi、简拼索引，
 /// 以及避免无个人调频的表情抢占正常汉字词的第 1 位候选
@@ -84,8 +115,8 @@ impl Dict {
         if let Some(&stat) = self
             .user_code_words
             .borrow()
-            .get(code)
-            .and_then(|m| m.get(text))
+            .get(text)
+            .and_then(|m| m.get(code))
         {
             return Some(stat);
         }
@@ -208,7 +239,8 @@ impl Dict {
         let per_db = (limit.saturating_mul(2) + 12) as i64;
         let cached = self.collect_exact_weights(scheme, code, per_db);
         let with_stats: Vec<ExactCandidateRow> = cached
-            .into_iter()
+            .iter()
+            .cloned()
             .map(|(text, weight)| {
                 let stat = self.lookup_user_stat(code, &text);
                 (text, weight, stat)
@@ -218,23 +250,13 @@ impl Dict {
     }
 
     /// 跨主库 + 所有分类词包收集 `scheme/code` 命中的词及最大基础权重（带只读结果缓存 + 预编译语句）
-    pub(super) fn collect_exact_weights(
-        &self,
-        scheme: &str,
-        code: &str,
-        per_db: i64,
-    ) -> Vec<(String, i64)> {
-        let fetch_limit = per_db.max(EXACT_CACHE_PER_CODE);
-        let cacheable = per_db <= EXACT_CACHE_PER_CODE;
-        if cacheable
-            && let Some(hit) = self
-                .exact_cache
-                .borrow()
-                .get(&(scheme.to_string(), code.to_string()))
-        {
-            return hit.clone();
+    pub(super) fn collect_exact_weights(&self, scheme: &str, code: &str, per_db: i64) -> Weights {
+        let fetch_limit = per_db.max(MIN_FETCH);
+        let key = (scheme.to_owned(), code.to_owned(), fetch_limit);
+        if let Some(hit) = self.exact_cache.borrow_mut().get(&key) {
+            return hit;
         }
-
+        let mut complete = true;
         let mut merged: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
         let sql = "SELECT text, weight FROM word WHERE scheme = ?1 AND code = ?2 ORDER BY weight DESC LIMIT ?3";
         let is_single_syl = !code.contains(' ');
@@ -247,18 +269,15 @@ impl Dict {
             if is_single_syl && cap.is_some_and(|c| c <= 500) && !merged.is_empty() {
                 continue;
             }
-            let Ok(mut stmt) = conn.prepare_cached(sql) else {
-                continue;
-            };
-            for query_code in &variants {
-                let Ok(mut rows) = stmt.query(rusqlite::params![scheme, query_code, fetch_limit])
-                else {
-                    continue;
-                };
-                while let Ok(Some(row)) = rows.next() {
-                    if let (Ok(text), Ok(raw_weight)) =
-                        (row.get::<_, String>(0), row.get::<_, i64>(1))
-                    {
+            // 暂时读不到某个词包时仍使用其他词包的结果，但不缓存不完整的一批。
+            let result = (|| -> rusqlite::Result<()> {
+                let mut stmt = conn.prepare_cached(sql)?;
+                for query_code in &variants {
+                    let mut rows =
+                        stmt.query(rusqlite::params![scheme, query_code, fetch_limit])?;
+                    while let Some(row) = rows.next()? {
+                        let text = row.get::<_, String>(0)?;
+                        let raw_weight = row.get::<_, i64>(1)?;
                         let weight = cap.map_or(raw_weight, |c| raw_weight.min(c));
                         merged
                             .entry(text)
@@ -266,16 +285,20 @@ impl Dict {
                             .or_insert(weight);
                     }
                 }
+                Ok(())
+            })();
+            if let Err(err) = result {
+                complete = false;
+                if !self.complained.replace(true) {
+                    eprintln!("pliers: 词库查询失败：{err}");
+                }
             }
         }
         let mut out: Vec<(String, i64)> = merged.into_iter().collect();
         out.sort_unstable_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        if cacheable {
-            let mut cache = self.exact_cache.borrow_mut();
-            if cache.len() >= EXACT_CACHE_MAX_KEYS {
-                cache.clear();
-            }
-            cache.insert((scheme.to_string(), code.to_string()), out.clone());
+        let out: Weights = out.into();
+        if complete {
+            self.exact_cache.borrow_mut().insert(key, out.clone());
         }
         out
     }
@@ -285,8 +308,8 @@ impl Dict {
     pub fn base_weight(&self, scheme: &str, code: &str, text: &str) -> Option<i64> {
         if !self.extra_dbs.is_empty() {
             let cached = self.collect_exact_weights(scheme, code, 32);
-            if let Some((_, w)) = cached.into_iter().find(|(t, _)| t == text) {
-                return Some(w);
+            if let Some((_, w)) = cached.iter().find(|(t, _)| t == text) {
+                return Some(*w);
             }
         }
         let dbs = std::iter::once((&self.conn, None))
@@ -388,5 +411,30 @@ impl Dict {
             out.push((text, score));
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn 命中更新淘汰顺序且总行数和空查询都有上限() {
+        let mut cache = ExactCache::default();
+        let key = |i: usize| ("pinyin".to_string(), i.to_string(), MIN_FETCH);
+        let rows: Weights = vec![("词".to_string(), 1); 256].into();
+        for i in 0..MAX_ROWS / 256 {
+            cache.insert(key(i), rows.clone());
+        }
+        assert!(cache.get(&key(0)).is_some());
+        cache.insert(key(MAX_KEYS), rows);
+        assert!(cache.get(&key(1)).is_none());
+        assert!(cache.get(&key(0)).is_some());
+        assert_eq!(cache.rows, MAX_ROWS);
+        for i in 1..=MAX_KEYS {
+            cache.insert(key(i), Weights::default());
+        }
+        assert_eq!(cache.rows, 0);
+        assert_eq!(cache.entries.len(), MAX_KEYS);
     }
 }

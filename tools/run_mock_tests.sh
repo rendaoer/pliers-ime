@@ -384,6 +384,12 @@ run forget         "nihaoma" ""    forget        # 再打一遍时按 Del 删掉
 # （漏出去在终端里就是 `^[[3~` 那串东西）
 run del_swallow    "n,i,h,a,o,m,a,del,del,del,space" "你好吗" script
 
+echo "== 候选框缓冲区复用、淘汰和延迟释放 =="
+run reuse          "nihao nihao nihao nihao nihao " "你好你好你好你好你好" reuse
+run evict          "jintiantianqihenhao" "" evict
+run slow           "jintiantianqihenhao" "" slow
+run slow_hide      "nihao nihao nihao " "你好你好你好" slow_hide
+
 echo "== 高分屏 =="
 run hidpi          "nihao "  你好  hidpi  "PLIERS_SCALE=2"
 

@@ -35,6 +35,7 @@ Modes: active | inactive | shortcut | shift | mixed | enter | escape | caps |
        watch (等 6 秒，留给"改配置文件看它自动重读"用) |
        segment (分段上屏 + 记住拼出来的句子) | forget (Del 忘掉自己拼的句子) |
        script (KEYS 写成"按键脚本"：字母照写，特殊键写 down/up/del/space/enter/esc，逗号分隔),
+       reuse / evict (逐帧归还缓冲区) | slow / slow_hide (延迟归还缓冲区),
        each optionally with a _nomods suffix.
 """
 import array
@@ -284,7 +285,21 @@ def main():
     log = []
     # 候选框：pool 的 fd 要一直留着，buffer 记住尺寸，attach 序列用来判定显示/隐藏。
     # frames 里留着每帧的像素，用来数"框里到底有没有字"
-    shm_fds = []
+    created = destroyed = peak = 0
+    held = set()
+    paced = []
+
+    def send_next():
+        if paced:
+            code = paced.pop(0)
+            for st in (1, 0):
+                conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, code, st))
+
+    def release_held():
+        for bid in held:
+            conn.send(bid, 0)
+        held.clear()
+
     pools = {}
     buffers = {}
     frames = []
@@ -337,12 +352,24 @@ def main():
                 objects[args[0]] = "wl_surface"
             elif iface == "wl_shm" and opcode == 0:                  # create_pool
                 objects[args[0]] = "wl_shm_pool"
-                shm_fds.append(args[1])                              # 别让 fd 被回收
+                created += 1
                 pools[args[0]] = (args[1], args[2])                  # fd, size
                 print(f"mock: shm pool id={args[0]} size={args[2]}", flush=True)
             elif iface == "wl_shm_pool" and opcode == 0:             # create_buffer
                 objects[args[0]] = "wl_buffer"
                 buffers[args[0]] = args[1:] + [pools.get(obj)]       # offset,w,h,stride,fmt,pool
+                peak = max(peak, len(buffers))
+            elif iface == "wl_shm_pool" and opcode == 1:
+                # buffer 中保留对底层存储的引用，直到它自己被销毁。
+                pools.pop(obj)
+                objects.pop(obj)
+                conn.send(1, 1, struct.pack("<I", obj))
+            elif iface == "wl_buffer" and opcode == 0:
+                assert obj not in held, "销毁了合成器仍在使用的缓冲区"
+                os.close(buffers.pop(obj)[-1][0])
+                destroyed += 1
+                objects.pop(obj)
+                conn.send(1, 1, struct.pack("<I", obj))
             elif iface == "zwp_input_method_v2" and opcode == 4:     # get_input_popup_surface
                 popup_id = args[0]
                 objects[popup_id] = "zwp_input_popup_surface_v2"
@@ -370,10 +397,17 @@ def main():
                             frames.append((w, h, data, offset, stride, inked))
                             print(f"mock: 框里数出 {inked} 个笔画像素（不透明 {opaque}）", flush=True)
                     # 真合成器渲染完就会 release，客户端才能重画这块内存
-                    conn.send(buffer_id, 0)
+                    if MODE in ("slow", "slow_hide") and len(frames) <= 6:
+                        assert buffer_id not in held, "重复使用尚未归还的缓冲区"
+                        held.add(buffer_id)
+                    else:
+                        conn.send(buffer_id, 0)
                     # 合成器会顺带告知光标矩形（相对候选框左上角）
                     if popup_id is not None:
                         conn.send(popup_id, 0, struct.pack("<iiii", 0, -h, 2, 24))
+                if MODE == "slow_hide" and buffer_id is None:
+                    release_held()
+                send_next()
             elif iface == "zwp_input_method_v2" and opcode == 5:      # grab_keyboard
                 grab_id = args[0]
                 objects[grab_id] = "zwp_input_method_keyboard_grab_v2"
@@ -544,29 +578,18 @@ def main():
                         else:
                             for ch in name:
                                 tap(EVDEV[ch], 0.03)
-                elif base_mode == "forget":
-                    # 和 segment 一样先分段拼一句并让它记住，
-                    # 但第三遍按的是 Del + 空格：删掉之后该回到词库自己给的第一候选
-                    def tap(code, pause=0.04):
-                        for state in (1, 0):
-                            conn.send(grab_id, 1, struct.pack("<IIII", 0, 0, code, state))
-                            time.sleep(pause)
-
-                    for ch in KEYS:
-                        tap(EVDEV[ch], 0.03)
-                    for _ in range(4):  # Tab×4 挪到「你好」（前四个是整句候选）
-                        tap(EVDEV_TAB, 0.03)
-                    tap(EVDEV[" "], 0.06)
-                    time.sleep(0.1)
-                    tap(EVDEV_TAB, 0.03)  # ma 的候选里第 2 个
-                    tap(EVDEV[" "], 0.06)
-                    time.sleep(0.1)
-                    for ch in KEYS:  # 再打一遍：这时第一条是记住的那句
-                        tap(EVDEV[ch], 0.03)
-                    time.sleep(0.1)
-                    tap(EVDEV_DELETE, 0.06)  # Del：删掉它
-                    time.sleep(0.1)
-                    tap(EVDEV[" "], 0.06)  # 空格：这次该上屏「你好吗」
+                elif base_mode in ("forget", "reuse", "evict"):
+                    # 每次收到 attach 后再发下一键，保证 release 及时送回。
+                    codes = [EVDEV[ch] for ch in KEYS]
+                    if base_mode == "forget":
+                        # 分段拼一句，重打后按 Del 忘掉整句，再按空格。
+                        paced = (codes + [EVDEV_TAB] * 4 + [EVDEV[" "], EVDEV_TAB, EVDEV[" "]]
+                                 + codes + [EVDEV_DELETE, EVDEV[" "]])
+                    else:
+                        paced = codes
+                    send_next()
+                    deadline = time.time() + max(5, len(paced) * 0.1)
+                    continue
                 elif base_mode == "symbol":
                     # 组词当中敲符号（/）：应该先把选中的候选上屏，再把符号转过来。
                     # 顺序反了的话，应用里会先冒出符号、文字跟在后面（",你好"）
@@ -675,6 +698,8 @@ def main():
                     time.sleep(0.5)
                 deadline = min(deadline, time.time() + 1.5)
             elif iface == "zwp_input_method_v2":
+                if MODE == "slow" and opcode == 1 and args[0] == KEYS:
+                    release_held()
                 log.append((opcode, args))
                 print(f"mock: input method request opcode={opcode} args={args}", flush=True)
             elif iface == "zwp_virtual_keyboard_v1":
@@ -682,6 +707,8 @@ def main():
                     log.append((f"vk{opcode}", args))
                     print(f"mock: virtual keyboard opcode={opcode} args={args}", flush=True)
 
+        if MODE in ("forget", "reuse", "evict") and grab_id and not paced:
+            deadline = min(deadline, time.time() + 0.6)
         for callback in list(pending_sync):
             pending_sync.remove(callback)
             synced += 1
@@ -733,7 +760,21 @@ def main():
     committed = "".join(commits)
     # 场景名去掉 _nomods 后缀后判断（_nomods = 合成器一个 modifiers 事件都不发）
     mode = MODE.removesuffix("_nomods")
-    if mode == "email_toggle":
+    if mode in ("reuse", "evict", "slow", "slow_hide"):
+        sizes = {(w, h) for _, w, h, *_ in shows}
+        ok = not pools and not held and peak <= 6 and created - destroyed == len(buffers)
+        if mode == "reuse":
+            ok &= popup_ok and committed == EXPECT and created == len(sizes) < len(shows)
+        elif mode == "evict":
+            # 多轮连续输入时，空格上屏后下一段从空缓冲开始。
+            prefixes = [word[:i] for word in KEYS.split() for i in range(1, len(word) + 1)]
+            ok &= popup_ok and destroyed > 0 and nonempty == prefixes and len(commits) == KEYS.count(" ")
+        elif mode == "slow":
+            ok &= len(shows) == 7 and nonempty[-1] == KEYS and not hides
+        else:
+            ok &= len(shows) == 6 and popup_events[-1][0] == "hide" and committed == EXPECT
+        print(f"mock: {'PASS' if ok else 'FAIL'}: {len(shows)} 帧，创建 {created}，销毁 {destroyed}，峰值 {peak}", flush=True)
+    elif mode == "email_toggle":
         ok = committed == EXPECT and nonempty and [item[1:] for item in forwards] == [[29, 1], [29, 0]]
         print(f"mock: {'PASS' if ok else 'FAIL'}: email toggle + done, commits {commits}", flush=True)
     elif mode in ("inactive", "url", "terminal", "password"):

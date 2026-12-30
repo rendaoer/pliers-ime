@@ -1293,6 +1293,7 @@ dependencies = [
 name = "pliers-engine"
 version = "0.10.0"
 dependencies = [
+ "hashlink",
  "rusqlite",
  "rustls",
  "ruzstd",

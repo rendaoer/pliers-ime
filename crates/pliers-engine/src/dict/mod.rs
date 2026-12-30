@@ -48,6 +48,7 @@ mod user_db;
 
 pub use abbreviation::build_abbreviation_table;
 use lm_query::table_exists;
+use query::ExactCache;
 pub(crate) use query::is_symbol_only_text;
 pub use stats::{ClearScope, LocalDateTime, Stats, UserStats};
 pub use user_db::{
@@ -181,9 +182,6 @@ pub const STALE_ONE_SHOT_SECS: i64 = 90 * 86_400;
 const ABBR_MIN_WEIGHT: i64 = 2_000;
 /// 每个简拼键最多保留多少个候选词
 const ABBR_PER_KEY: usize = 16;
-/// `exact_cache` 每个 `(scheme, code)` 最多缓存的词条数与总键上限
-const EXACT_CACHE_PER_CODE: i64 = 64;
-const EXACT_CACHE_MAX_KEYS: usize = 8_192;
 
 /// 为只读词库连接开启内存映射与自适应页缓存，避免频繁 `read()` 系统调用与小词包过度占内存
 fn tune_read_conn(conn: &Connection, path: Option<&Path>, read_only: bool) {
@@ -248,7 +246,6 @@ fn detect_pack_weight_cap(pack: &Path, conn: &Connection) -> Option<i64> {
     None
 }
 
-type ExactCache = std::collections::HashMap<(String, String), Vec<(String, i64)>>;
 type UserStat = (i64, i64);
 type UserCodeWords = std::collections::HashMap<String, std::collections::HashMap<String, UserStat>>;
 type AbbrCache = std::collections::HashMap<String, Vec<(String, i64, String)>>;
@@ -289,10 +286,10 @@ pub struct Dict {
     /// 个人词频缓存（无码兼容/英文词）：text -> (count, last_used)，启动时从 user.user_word 读一次，
     /// 写入/删除/淘汰同步更新。多词包查词与英文调频直接走内存 O(1)（零 SQL 延迟）
     user_words: std::cell::RefCell<std::collections::HashMap<String, UserStat>>,
-    /// 按码隔离的个人词频缓存：code -> (text -> (count, last_used))，启动时从 user.user_code_word 读一次，
+    /// 按码隔离的个人词频缓存：text -> (code -> (count, last_used))，启动时从 user.user_code_word 读一次，
     /// 写入/删除/淘汰同步更新，杜绝多音字（如 `ne`→呢 污染 `ni`→你）与多码表情跨读音串频
     user_code_words: std::cell::RefCell<UserCodeWords>,
-    /// 只读词条基础权重缓存：`(scheme, code) -> 按权重降序的 top-N 词`。
+    /// 只读词条基础权重缓存，按方案、编码和每个词包的查询深度隔离。
     /// 连续打字时相邻按键反复查同一批音节/词段，命中后完全跳过 SQLite（零延迟）
     exact_cache: std::cell::RefCell<ExactCache>,
     /// 只缓存查询过的简拼的基础权重，个人调频在每次查词时重新计算。
@@ -344,7 +341,7 @@ impl Dict {
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_code_words: std::cell::RefCell::new(std::collections::HashMap::new()),
-            exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            exact_cache: std::cell::RefCell::default(),
             abbr_cache: std::cell::RefCell::default(),
         };
         dict.migrate_legacy_user_tables()?;
@@ -395,7 +392,7 @@ impl Dict {
             bigrams: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_words: std::cell::RefCell::new(std::collections::HashMap::new()),
             user_code_words: std::cell::RefCell::new(std::collections::HashMap::new()),
-            exact_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            exact_cache: std::cell::RefCell::default(),
             abbr_cache: std::cell::RefCell::default(),
         };
         let _ = dict.prune_stale();

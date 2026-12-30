@@ -431,33 +431,27 @@ impl Engine {
             self.prev_word = None;
             return;
         }
-        let prev_owned = self.prev_word.clone();
-        if can_learn {
-            self.dict.with_user_tx(|| {
-                let res = match candidate.code.as_deref() {
-                    Some(code) => self.dict.note_used_for(code, word),
-                    None => self.dict.note_used(word),
-                };
-                if let Err(e) = res {
-                    eprintln!("pliers: 记用户词频失败：{e}");
+        if can_learn
+            && let Err(e) = self.dict.try_user_tx(|| {
+                match candidate.code.as_deref() {
+                    Some(code) => self.dict.note_used_for(code, word)?,
+                    None => self.dict.note_used(word)?,
                 }
+                let mut prev = self.prev_word.as_deref();
                 if candidate.segments.len() >= 2 {
-                    if let Some(prev) = prev_owned.as_deref()
-                        && let Err(e) = self.dict.note_bigram(prev, &candidate.segments[0])
-                    {
-                        eprintln!("pliers: 记相邻词失败：{e}");
-                    }
-                    for pair in candidate.segments.windows(2) {
-                        if let Err(e) = self.dict.note_bigram(&pair[0], &pair[1]) {
-                            eprintln!("pliers: 记相邻词失败：{e}");
+                    for part in &candidate.segments {
+                        if let Some(before) = prev {
+                            self.dict.note_bigram(before, part)?;
                         }
+                        prev = Some(part);
                     }
-                } else if let Some(prev) = prev_owned.as_deref()
-                    && let Err(e) = self.dict.note_bigram(prev, word)
-                {
-                    eprintln!("pliers: 记相邻词失败：{e}");
+                } else if let Some(before) = prev {
+                    self.dict.note_bigram(before, word)?;
                 }
-            });
+                Ok(())
+            })
+        {
+            eprintln!("pliers: 记用户词频和相邻词失败：{e}");
         }
         if candidate.segments.len() >= 2 {
             self.prev_word = if self.sensitive {

@@ -786,3 +786,111 @@ fn 多包相同权重按文字稳定排序() {
     let dict = Dict::open_with_packs(None, &[pack], &dir.join("user.db")).unwrap();
     assert_eq!(words(dict.exact("pinyin", "shi", 3)), ["事", "时", "是"]);
 }
+
+#[test]
+fn 反向编码索引随学习遗忘和重新加载同步() {
+    let d = sample_dict();
+    for code in ["ne", "ne", "ni"] {
+        d.note_used_for(code, "呢").unwrap();
+    }
+    d.load_user_words().unwrap();
+    assert_eq!(d.boost_count_for("ne", "呢"), 2);
+    assert!(!d.has_only_other_code_usage("ni", "呢"));
+    assert!(d.has_only_other_code_usage("na", "呢"));
+    d.forget_boost_for("ni", "呢").unwrap();
+    assert!(d.has_only_other_code_usage("ni", "呢"));
+    assert_eq!(d.boost_count_for("ne", "呢"), 2);
+    d.forget_boost_for("ne", "呢").unwrap();
+    assert!(!d.has_only_other_code_usage("ni", "呢"));
+    d.note_used_for("ne", "呢").unwrap();
+    d.forget_boost("呢").unwrap();
+    assert!(!d.has_only_other_code_usage("ni", "呢"));
+}
+
+#[test]
+fn 深浅缓存分开且复用时重新应用个人调频() {
+    let dir = tempfile::tempdir().unwrap();
+    let pack = dir.path().join("cn-wanxiang.db");
+    let conn = Connection::open(&pack).unwrap();
+    create_schema(&conn).unwrap();
+    conn.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<260)
+         INSERT INTO word SELECT 'pinyin','shi','字'||i,1000-i FROM n;",
+    )
+    .unwrap();
+    let d = Dict::open_with_packs(None, &[pack], &dir.path().join("user.db")).unwrap();
+    let shallow = d.collect_exact_weights("pinyin", "shi", 32);
+    assert_eq!(shallow.len(), 64);
+    assert_eq!(d.exact("pinyin", "shi", 90).len(), 90);
+    let deep = d.collect_exact_weights("pinyin", "shi", 192);
+    assert_eq!(deep.len(), 192);
+    d.note_used_for("shi", "字150").unwrap();
+    assert_eq!(d.exact("pinyin", "shi", 90)[0].0, "字150");
+    assert_eq!(d.exact("pinyin", "shi", 7)[0].0, "字1");
+    assert!(std::sync::Arc::ptr_eq(
+        &deep,
+        &d.collect_exact_weights("pinyin", "shi", 192)
+    ));
+    assert!(std::sync::Arc::ptr_eq(
+        &shallow,
+        &d.collect_exact_weights("pinyin", "shi", 16)
+    ));
+    assert_eq!(d.collect_exact_weights("pinyin", "shi", 252).len(), 252);
+    d.forget_boost_for("shi", "字150").unwrap();
+    assert_eq!(d.exact("pinyin", "shi", 90)[0].0, "字1");
+}
+
+#[test]
+fn 相邻词写入失败回滚本轮学习并保留旧记录() {
+    let d = sample_dict();
+    d.note_used_for("ne", "呢").unwrap();
+    d.note_bigram("我", "是").unwrap();
+    d.conn
+        .execute_batch(
+            "CREATE TRIGGER user.fail_pair BEFORE INSERT ON user_bigram
+         WHEN NEW.next = '失败' BEGIN SELECT RAISE(ABORT, '测试写入失败'); END;",
+        )
+        .unwrap();
+    let result = d.try_user_tx(|| {
+        d.note_used("test")?;
+        d.note_used_for("ni", "呢")?;
+        d.note_bigram("我", "是")?;
+        d.note_bigram("我", "失败")
+    });
+    assert!(result.is_err());
+    assert!(d.conn.is_autocommit());
+    assert_eq!(d.boost_count_for("", "test"), 0);
+    assert!(d.has_only_other_code_usage("ni", "呢"));
+    assert_eq!(d.boost_count_for("ne", "呢"), 1);
+    assert_eq!(d.bigram_count("我", "是"), 1);
+    assert_eq!(d.count("user.user_code_word").unwrap(), 1);
+    assert_eq!(d.count("user.user_word").unwrap(), 0);
+}
+
+#[test]
+fn 提交时才报错也能回滚缓存并继续学习() {
+    let d = sample_dict();
+    d.conn
+        .execute_batch(
+            "PRAGMA foreign_keys=ON;
+         CREATE TABLE user.parent(id INTEGER PRIMARY KEY);
+         CREATE TABLE user.child(pid INTEGER REFERENCES parent(id) DEFERRABLE INITIALLY DEFERRED);",
+        )
+        .unwrap();
+    let result = d.try_user_tx(|| {
+        d.note_used_for("ni", "你")?;
+        d.note_bigram("我", "你")?;
+        d.conn
+            .execute("INSERT INTO user.child VALUES (1)", ())
+            .unwrap();
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert!(d.conn.is_autocommit());
+    assert_eq!(d.boost_count_for("ni", "你"), 0);
+    assert_eq!(d.bigram_count("我", "你"), 0);
+    assert_eq!(d.count("user.user_code_word").unwrap(), 0);
+    assert_eq!(d.count("user.user_bigram").unwrap(), 0);
+    d.try_user_tx(|| d.note_used_for("ni", "你")).unwrap();
+    assert_eq!(d.boost_count_for("ni", "你"), 1);
+}

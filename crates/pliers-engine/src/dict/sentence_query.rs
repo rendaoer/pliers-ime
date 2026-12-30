@@ -37,8 +37,9 @@ impl Dict {
             return Vec::new();
         }
         let mut out: Vec<(String, i64)> = merged
-            .into_iter()
+            .iter()
             .filter(|(text, _)| !is_symbol_only_text(text))
+            .cloned()
             .map(|(text, weight)| {
                 let count = self.lookup_user_stat(code, &text).map_or(0, |(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);
@@ -116,8 +117,9 @@ impl Dict {
             return Vec::new();
         }
         let mut scored: Vec<(String, i64, i64, i64)> = merged
-            .into_iter()
+            .iter()
             .filter(|(text, _)| !is_symbol_only_text(text))
+            .cloned()
             .map(|(text, weight)| {
                 let count = self.lookup_user_stat(code, &text).map_or(0, |(c, _)| c);
                 let excess = (count.min(USER_BOOST_CAP) - SENTENCE_BOOST_AFTER).max(0);

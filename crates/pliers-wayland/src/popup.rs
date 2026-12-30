@@ -19,7 +19,7 @@ use std::os::fd::AsFd;
 
 use pliers_engine::Preedit;
 use pliers_popup::Painter;
-use wayland_client::protocol::{wl_buffer, wl_compositor, wl_shm, wl_shm_pool, wl_surface};
+use wayland_client::protocol::{wl_buffer, wl_compositor, wl_shm, wl_surface};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use wayland_protocols::wp::fractional_scale::v1::client::{
     wp_fractional_scale_manager_v1 as frac_manager, wp_fractional_scale_v1 as frac_scale,
@@ -38,13 +38,23 @@ const MAX_SLOTS: usize = 6;
 /// 一块 shm 缓冲区：自己的一块内存 + 尺寸 + "合成器还在用吗"
 struct Slot {
     buffer: wl_buffer::WlBuffer,
-    /// pool 得一起留着：缓冲区只是它里面的一段
-    _pool: wl_shm_pool::WlShmPool,
     file: File,
     width: i32,
     height: i32,
     /// true = 已经 attach 出去了，还没收到 release
     busy: bool,
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.buffer.destroy();
+    }
+}
+
+struct PendingFrame {
+    image: pliers_popup::Image,
+    scale: f32,
+    use_viewport: bool,
 }
 
 pub struct PopupSurface {
@@ -58,7 +68,10 @@ pub struct PopupSurface {
     /// 建新缓冲区的时候要用（存着就不用一路传参）
     shm: wl_shm::WlShm,
     qh: QueueHandle<State>,
+    /// 从最久未用到最近使用，淘汰时跳过合成器仍在使用的缓冲区。
     slots: Vec<Slot>,
+    /// 合成器未归还任何槽位时，合并尚未显示的帧。
+    pending: Option<PendingFrame>,
     /// 上一次告诉合成器的整数 buffer_scale
     scale: i32,
     /// 当前是否对 viewport 设置过非默认 destination
@@ -92,7 +105,8 @@ impl PopupSurface {
             _fractional: fractional,
             shm: shm.clone(),
             qh: qh.clone(),
-            slots: Vec::new(),
+            slots: Vec::with_capacity(MAX_SLOTS),
+            pending: None,
             scale: 1,
             viewport_active: false,
             preferred_scale: None,
@@ -177,6 +191,25 @@ impl PopupSurface {
             return; // 没东西可画（正常路径下这会儿该是 hide）
         }
 
+        if self.slots.len() == MAX_SLOTS && self.slots.iter().all(|s| s.busy) {
+            self.pending = Some(PendingFrame {
+                image,
+                scale,
+                use_viewport,
+            });
+            return;
+        }
+        if let Err(e) = self.prepare_slot(image.width, image.height) {
+            eprintln!("pliers: 建候选框缓冲区失败：{e}");
+            return;
+        }
+        let slot = self.slots.last_mut().expect("刚准备好的候选框缓冲区");
+        if let Err(e) = pliers_popup::write(&slot.file, 0, &image) {
+            eprintln!("pliers: 写候选框像素失败：{e}");
+            return;
+        }
+        slot.busy = true;
+
         if use_viewport && let Some(vp) = &self.viewport {
             // 分数缩放路径：buffer_scale 固定为 1，用 viewport 指定逻辑目标尺寸，
             // 合成器按物理 buffer 像素 1:1 映射输出，避免 2x→1.5x 二次降采样发糊
@@ -200,16 +233,6 @@ impl PopupSurface {
             }
         }
 
-        let Some(index) = self.pick(image.width, image.height) else {
-            return; // pick 里已经打过日志了
-        };
-        if let Err(e) = pliers_popup::write(&self.slots[index].file, 0, &image) {
-            eprintln!("pliers: 写候选框像素失败：{e}");
-            return;
-        }
-        self.slots[index].busy = true;
-
-        let slot = &self.slots[index];
         self.surface.attach(Some(&slot.buffer), 0, 0);
         // damage 使用 surface 逻辑坐标（整数与分数缩放均直接对应 logical_width / logical_height）
         self.surface
@@ -219,6 +242,7 @@ impl PopupSurface {
 
     /// attach 一个空 buffer 就是"隐藏"；同时复位 `wp_viewport` destination 符合协议规范
     pub fn hide(&mut self) {
+        self.pending = None;
         if self.viewport_active
             && let Some(vp) = &self.viewport
         {
@@ -231,35 +255,32 @@ impl PopupSurface {
 
     /// 合成器说这块缓冲区用完了，可以重画了
     pub fn release(&mut self, buffer: &wl_buffer::WlBuffer) {
-        for slot in &mut self.slots {
-            if slot.buffer.id() == buffer.id() {
-                slot.busy = false;
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.buffer.id() == buffer.id()) {
+            slot.busy = false;
+            if let Some(frame) = self.pending.take() {
+                self.show_image(frame.image, frame.scale, frame.use_viewport);
             }
         }
     }
 
-    /// 找一块尺寸正好、而且合成器已经还回来的缓冲区；没有就新建一块
-    fn pick(&mut self, width: i32, height: i32) -> Option<usize> {
+    /// 把要使用的槽移到末尾。宽度来回变化时也能复用之前的尺寸。
+    fn prepare_slot(&mut self, width: i32, height: i32) -> Result<(), Box<dyn Error>> {
         if let Some(index) = self
             .slots
             .iter()
-            .position(|slot| slot.width == width && slot.height == height && !slot.busy)
+            .position(|slot| !slot.busy && slot.width == width && slot.height == height)
         {
-            return Some(index);
+            self.slots[index..].rotate_left(1);
+            return Ok(());
         }
-        match self.create_slot(width, height) {
-            Ok(index) => Some(index),
-            Err(e) => {
-                eprintln!("pliers: 建候选框缓冲区失败：{e}");
-                None
-            }
+        if self.slots.len() == MAX_SLOTS {
+            let index = self
+                .slots
+                .iter()
+                .position(|s| !s.busy)
+                .ok_or("没有空闲缓冲区")?;
+            self.slots.remove(index);
         }
-    }
-
-    /// 新建一块缓冲区：一块自己的 shm + pool + buffer。
-    /// 每块内存单独一个文件，比所有缓冲区挤一个 pool 多花几页，但不用管对齐和扩容
-    fn create_slot(&mut self, width: i32, height: i32) -> Result<usize, Box<dyn Error>> {
-        self.evict(width, height);
         let size = (width * height * 4) as usize;
         let file = pliers_popup::shm_file(size)?;
         let pool = self
@@ -274,30 +295,16 @@ impl PopupSurface {
             &self.qh,
             (),
         );
+        // wl_buffer 持有底层存储的引用，创建后即可销毁协议中的 pool 对象。
+        pool.destroy();
         self.slots.push(Slot {
             buffer,
-            _pool: pool,
             file,
             width,
             height,
             busy: false,
         });
-        Ok(self.slots.len() - 1)
-    }
-
-    /// 缓冲区别攒太多：尺寸不是现在要用的、而且合成器已经还回来的，直接扔
-    fn evict(&mut self, keep_width: i32, keep_height: i32) {
-        self.slots
-            .retain(|slot| slot.busy || (slot.width == keep_width && slot.height == keep_height));
-        while self.slots.len() >= MAX_SLOTS {
-            match self.slots.iter().position(|slot| !slot.busy) {
-                Some(index) => {
-                    self.slots.remove(index);
-                }
-                // 全都在用：合成器一块都没还（正常不会），只能多建一块
-                None => break,
-            }
-        }
+        Ok(())
     }
 }
 

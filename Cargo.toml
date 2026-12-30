@@ -21,6 +21,10 @@ categories = ["internationalization", "text-processing", "command-line-utilities
 [profile.dev]
 opt-level = 2
 
+# 第三方依赖保留回溯所需的源码行号，工作区内各 crate 仍生成完整调试信息。
+[profile.dev.package."*"]
+debug = "line-tables-only"
+
 # 发布版的编译选项。默认的 release 会留着符号表、也不做跨 crate 优化：
 #   strip          去掉符号表，减小二进制体积
 #   lto + cu=1     跨 crate 内联、整个程序当一个编译单元
@@ -34,6 +38,8 @@ wayland-client = "0.31"
 wayland-protocols = { version = "0.32", features = ["client", "staging", "unstable"] }
 wayland-protocols-misc = { version = "0.3", features = ["client"] }
 xkbcommon = "0.9"
+# 预览示例单独用 png 导出，绘制候选框只用到栅格化与 SIMD。
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 
 # 内部依赖：path 是开发用的，version 是发布用的。**两个都得写** ——
 # 发布时 cargo 会把 path 去掉、只留 version，不然 `cargo publish` 直接报

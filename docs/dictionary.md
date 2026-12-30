@@ -27,7 +27,7 @@ pliers dict remove <包名>                        # 删除本地词包文件
 
 ### 下载镜像与离线校验
 
-词库下载、解压与 SHA-256 校验全部由内置纯 Rust 引擎完成（无需依赖 `curl`、`zstd` 或 `sha256sum`）。默认直连 GitHub Release，失败时自动切换内置镜像（`ghproxy` / `gh-proxy`）并支持断点续传；也可手动指定源：
+pliers 内置词库下载、解压与 SHA-256 校验，无需安装 `curl`、`zstd` 或 `sha256sum`。默认直连 GitHub Release，失败时自动切换内置镜像（`ghproxy` / `gh-proxy`）并支持断点续传；也可手动指定源：
 
 ```bash
 pliers dict install cn-wanxiang --mirror ghproxy

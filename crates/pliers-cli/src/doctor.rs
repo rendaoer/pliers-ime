@@ -413,7 +413,7 @@ fn collect() -> Report {
     push(
         Level::Ok,
         "下载与解压",
-        "内置纯 Rust 引擎（ureq + zstd + sha2）".to_string(),
+        "内置下载与校验（ureq + ruzstd + ring）".to_string(),
         None,
     );
 

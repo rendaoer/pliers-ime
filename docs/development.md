@@ -12,7 +12,7 @@
 
 | Crate | 职责 | 核心依赖 |
 | --- | --- | --- |
-| `crates/pliers-engine` | 按键状态机、输入方案（全拼/双拼/码表/自定义）、整句 Viterbi、SQLite 词库与用户数据、简繁转换、纯 Rust 词库下载校验 | `rusqlite`, `toml`, `toml_edit`, `serde`, `zhconv`, `ureq`, `rustls`, `zstd`, `sha2` |
+| `crates/pliers-engine` | 按键状态机、输入方案（全拼/双拼/码表/自定义）、整句 Viterbi、SQLite 词库与用户数据、简繁转换、词库下载与校验 | `rusqlite`, `toml`, `toml_edit`, `serde`, `zhconv`, `ureq`, `rustls`, `ruzstd`, `ring` |
 | `crates/pliers-popup` | 候选框排版与光栅化：字体发现、HarfBuzz 整形、可变字体 `wght` 插值、彩色 Emoji 与抗锯齿软件渲染 | `cosmic-text`, `swash`, `tiny-skia` |
 | `crates/pliers-wayland` | Wayland 输入法协议、XKB 键位、客户端长按重复、候选框 `wl_shm` 双缓冲、SNI 托盘、`inotify` 文件热监听与控制 socket | `wayland-client`, `wayland-protocols-*`, `xkbcommon`, `ksni`, `zbus`, `notify` |
 | `crates/pliers-cli` | 命令行解析、Shell 补全与全屏双栏终端交互管理界面（`dict` / `config` / `scheme` / `skin` / `user` / `init`） | `clap`, `clap_complete`, `ratatui`, `crossterm`, `serde_json` |
@@ -65,7 +65,7 @@ pliers-engine  ←──┬──  pliers-popup  ──┐
 nix develop
 ```
 
-根目录 `Cargo.toml` 为开发构建开启了 `opt-level = 2`，`cargo run` 的按键响应与 release 基本一致。
+根目录 `Cargo.toml` 为开发构建开启了 `opt-level = 2`，`cargo run` 的按键响应与 release 基本一致。工作区内的 crate 保留完整调试信息，第三方依赖只保留定位回溯所需的行号。要在调试器中查看依赖的局部变量，可运行 `cargo build --config 'profile.dev.package."*".debug=2'`。
 
 ### 不中断日常使用地调试本地版本
 

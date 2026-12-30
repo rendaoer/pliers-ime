@@ -13,9 +13,11 @@ categories.workspace = true
 hashlink = "0.12"
 rusqlite = "0.44"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# 与 rustls 共用 ring 来计算词库文件的 SHA-256。
+ring = { version = "0.17", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
-sha2 = "0.11"
-toml = "1.1.6"
+# 写配置由 toml_edit 负责，toml 只做反序列化。
+toml = { version = "1.1.6", default-features = false, features = ["std", "parse", "serde"] }
 toml_edit = { version = "0.25.15", default-features = false, features = ["parse", "display"] }
 ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 zhconv = { version = "0.4", default-features = false, features = ["mediawiki-hant"] }

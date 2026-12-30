@@ -1,4 +1,4 @@
-//! 纯 Rust 下载、断点续传、`.zst` 流式解压与 SHA-256 校验（基于 `ureq` + `ruzstd` + `sha2`）。
+//! 内置下载、断点续传、`.zst` 流式解压与 SHA-256 校验（基于 `ureq` + `ruzstd` + `ring`）。
 //!
 //! 彻底不依赖宿主机安装 `curl` / `wget` / `zstd` / `sha256sum` 等外部命令；
 //! 下载先写入 `<目标>.part`，校验与解压完成后再原子改名，断网不破坏现有词库。
@@ -8,7 +8,7 @@ use std::io::{self, BufReader, BufWriter, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use sha2::{Digest, Sha256};
+use ring::digest::{Context, SHA256};
 
 const USER_AGENT: &str = concat!("pliers-ime/", env!("CARGO_PKG_VERSION"));
 
@@ -228,14 +228,14 @@ pub fn install_checked(url: &str, dest: &Path, sha256: Option<&str>) -> Result<(
     Ok(())
 }
 
-/// 使用纯 Rust `sha2` 流式计算文件 SHA-256 十六进制指纹
+/// 流式计算文件 SHA-256，返回小写十六进制指纹
 pub fn sha256_of(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("打不开校验文件 {}：{e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    let mut hasher = Sha256::new();
+    let mut file =
+        File::open(path).map_err(|e| format!("打不开校验文件 {}：{e}", path.display()))?;
+    let mut hasher = Context::new(&SHA256);
     let mut buf = [0u8; 64 * 1024];
     loop {
-        let n = reader
+        let n = file
             .read(&mut buf)
             .map_err(|e| format!("读取校验文件失败：{e}"))?;
         if n == 0 {
@@ -243,9 +243,9 @@ pub fn sha256_of(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buf[..n]);
     }
-    let digest = hasher.finalize();
+    let digest = hasher.finish();
     let mut hex = String::with_capacity(64);
-    for byte in digest {
+    for byte in digest.as_ref() {
         use std::fmt::Write as _;
         let _ = write!(hex, "{byte:02x}");
     }
@@ -283,6 +283,23 @@ fn suffix(path: &Path, extra: &str) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 文件指纹符合空文件和跨缓冲区的标准测试向量() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        assert_eq!(
+            sha256_of(file.path()).unwrap(),
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        );
+        // 一百万个 a 覆盖多次读取和最后一个不满 64 KiB 的块。
+        for _ in 0..1000 {
+            file.write_all(&[b'a'; 1000]).unwrap();
+        }
+        assert_eq!(
+            sha256_of(file.path()).unwrap(),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
 
     #[test]
     fn 本地路径两种写法都认() {

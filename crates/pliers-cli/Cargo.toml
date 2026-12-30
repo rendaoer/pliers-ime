@@ -26,5 +26,5 @@ unicode-width = "0.2"
 [dev-dependencies]
 cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
 swash = "0.2"
-tiny-skia = "0.12"
+tiny-skia.workspace = true
 png = "0.18"

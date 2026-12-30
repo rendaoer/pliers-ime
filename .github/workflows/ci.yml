@@ -41,7 +41,8 @@ jobs:
             libxkbcommon-dev \
             libsqlite3-dev \
             pkg-config \
-            fonts-noto-cjk
+            fonts-noto-cjk \
+            fonts-noto-color-emoji
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -83,6 +84,7 @@ jobs:
             libsqlite3-dev \
             pkg-config \
             fonts-noto-cjk \
+            fonts-noto-color-emoji \
             netcat-openbsd \
             python3 \
             zstd

@@ -1321,6 +1321,7 @@ dependencies = [
  "png",
  "swash",
  "tiny-skia",
+ "unicode-script",
 ]
 
 [[package]]

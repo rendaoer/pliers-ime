@@ -66,7 +66,21 @@ pub(super) fn load_font_database() -> fontdb::Database {
     db
 }
 
-/// 在系统字体目录中浅层查找文件名包含 `emoji` 的彩色表情字体文件（优先加载）
+/// 判断字体文件名是否属于彩色 Emoji 字体（排除纯单色线框字体如 `NotoEmoji-Regular.ttf`）
+fn is_color_emoji_font(low: &str) -> bool {
+    let is_font = low.ends_with(".ttf") || low.ends_with(".otf") || low.ends_with(".ttc");
+    if !is_font {
+        return false;
+    }
+    (low.contains("color") && low.contains("emoji"))
+        || low.contains("twemoji")
+        || low.contains("joypixels")
+        || low.contains("emojione")
+        || low.contains("seguiemj")
+        || low.contains("fluentemoji")
+}
+
+/// 在系统字体目录中浅层查找彩色表情字体文件（优先加载，避免单色字体抢占 Emoji）
 pub(super) fn find_emoji_font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut stack: Vec<(PathBuf, u8)> = dirs.iter().cloned().map(|d| (d, 0)).collect();
@@ -84,9 +98,7 @@ pub(super) fn find_emoji_font_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
                 stack.push((path, depth + 1));
             } else if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
                 let low = name.to_ascii_lowercase();
-                if low.contains("emoji")
-                    && (low.ends_with(".ttf") || low.ends_with(".otf") || low.ends_with(".ttc"))
-                {
+                if is_color_emoji_font(&low) {
                     out.push(path);
                 }
             }

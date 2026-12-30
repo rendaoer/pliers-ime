@@ -833,15 +833,16 @@ def main():
         )
     elif mode == "segment":
         # 分段挑两次拼成一句话，第三遍再打同一串键 —— 这次是**记住的句子**一次上屏。
-        # 具体挑到哪两个字不写死（词库不同、候选就不同），断言的是机制：
-        # 第三次提交 == 前两次拼起来的那句，而这只有"记性"能做到
+        # 不同词库下 Tab×4 命中的前缀段不同（可能是「你好」+「马」，也可能是「尼」+「号码」），
+        # 因此不写死具体词，断言分段机制：前两段都非空、中间预编辑真的保留了剩余编码、
+        # 第三次一次上屏 == 前两段拼起来的那句（只有自造句记忆能做到）
         ok = (
             grab_id is not None
             and len(commits) == 3
-            and commits[0] == "你好"  # 第一段是词库里真有的词
-            and len(commits[1]) == 1  # 第二段就一个字（分段能细到单字）
+            and len(commits[0]) >= 1
+            and len(commits[1]) >= 1
             and commits[2] == commits[0] + commits[1]
-            and "ma" in nonempty  # 中间预编辑里真的剩了 ma
+            and any(p in ("ma", "haoma") for p in nonempty)
             and not forwards
         )
         print(
@@ -866,7 +867,8 @@ def main():
         ok = (
             grab_id is not None
             and len(commits) == 3
-            and commits[0] == "你好"
+            and len(commits[0]) >= 1
+            and len(commits[1]) >= 1
             and commits[2] == "你好吗"
             and commits[2] != commits[0] + commits[1]  # 记住的那句真的被删掉了
             and not forwards

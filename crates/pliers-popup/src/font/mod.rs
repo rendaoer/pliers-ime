@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use cosmic_text::{
-    Attrs, Buffer, CacheKey, CacheKeyFlags, Family, FontSystem, Metrics, Shaping, Weight, fontdb,
+    Attrs, Buffer, CacheKey, CacheKeyFlags, Fallback, Family, FontSystem, Metrics,
+    PlatformFallback, Shaping, Weight, fontdb,
 };
 use swash::scale::{
     Render, ScaleContext, Source, StrikeWith,
@@ -127,6 +128,38 @@ impl GlyphCache {
     }
 }
 
+/// 自定义字体回退顺序：将彩色 Emoji 字体置于 `DejaVu Sans` / `FreeSans` / `Noto Sans Symbols` 之前，
+/// 避免 Ubuntu / Arch 等同时装有 DejaVu Sans 与 Noto Color Emoji 的系统把 `😂` / `👍` 渲染成单色线框。
+struct EmojiFirstFallback;
+
+impl Fallback for EmojiFirstFallback {
+    fn common_fallback(&self) -> &[&'static str] {
+        &[
+            "Noto Sans",
+            "Noto Color Emoji",
+            "Apple Color Emoji",
+            "Twemoji",
+            "JoyPixels",
+            "Segoe UI Emoji",
+            "DejaVu Sans",
+            "FreeSans",
+            "Noto Sans Mono",
+            "DejaVu Sans Mono",
+            "FreeMono",
+            "Noto Sans Symbols",
+            "Noto Sans Symbols2",
+        ]
+    }
+
+    fn forbidden_fallback(&self) -> &[&'static str] {
+        PlatformFallback.forbidden_fallback()
+    }
+
+    fn script_fallback(&self, script: unicode_script::Script, locale: &str) -> &[&'static str] {
+        PlatformFallback.script_fallback(script, locale)
+    }
+}
+
 struct FontState {
     font_system: FontSystem,
     glyph_cache: GlyphCache,
@@ -207,7 +240,11 @@ impl Font {
         };
         db.set_sans_serif_family(sans_fallback);
 
-        let font_system = FontSystem::new_with_locale_and_db("zh-CN".to_string(), db);
+        let font_system = FontSystem::new_with_locale_and_db_and_fallback(
+            "zh-CN".to_string(),
+            db,
+            EmojiFirstFallback,
+        );
         let glyph_cache = GlyphCache::new();
         let font = Self {
             name,

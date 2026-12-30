@@ -1260,7 +1260,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
 name = "pliers-cli"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1282,7 +1282,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-dict"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "clap",
  "pliers-engine",
@@ -1291,7 +1291,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-engine"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "hashlink",
  "rusqlite",
@@ -1308,7 +1308,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-ime"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "libc",
  "pliers-cli",
@@ -1318,7 +1318,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-popup"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "cosmic-text",
  "pliers-engine",
@@ -1330,7 +1330,7 @@ dependencies = [
 
 [[package]]
 name = "pliers-wayland"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ksni",
  "libc",

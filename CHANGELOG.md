@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-30
+
 ### 新增
 
 - **增强 `/` 符号与斜杠命令面板**：
@@ -29,6 +31,11 @@
   - `pliers-cli`：`dict_cmd/{mod,manage,install,ops}`、`tui/{mod,session,render,tests}`。
   - `pliers-popup`：`font/{mod,discover,tests}`。
 - 统一运行 `cargo fmt --all`（保留静态语言模型表手工对齐格式）。
+
+### 修复
+
+- 修复重复按键状态下未跟踪的幽灵长按连击问题，并更新 Mock Wayland 端到端测试使其全量通过（30/30）。
+- 更新 CI 工作流（补充 `xkbcli` 依赖、升级 GitHub Actions 至 Node 24 兼容版本）并更新 `flake.lock`。
 
 ## [0.9.1] - 2026-12-29
 

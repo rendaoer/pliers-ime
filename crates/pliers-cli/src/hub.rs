@@ -43,6 +43,7 @@ pub fn run(
 ) -> Result<()> {
     let mut session = Session::enter()?;
     let mut current = initial;
+    let mut config_nav = config_cmd::navigation();
     let mut cursors = [0usize; 5];
 
     let temp = config_target == config_cmd::Target::Runtime;
@@ -50,7 +51,7 @@ pub fn run(
     loop {
         let next = match current {
             HubTab::Config => {
-                config_cmd::run_in_session(&mut session, &mut cursors[0], config_target)?
+                config_cmd::run_in_session(&mut session, &mut config_nav, config_target)?
             }
             HubTab::Dict => {
                 dict_cmd::run_in_session(&mut session, &mut cursors[1], dict_offline, dict_mirror)?

@@ -8,12 +8,14 @@ use crate::client::{self, Fields, Reply};
 use crate::settings::{self, ValueKind};
 use crate::ui;
 
+mod groups;
 mod line;
 mod manage;
 
-pub(crate) use manage::run_in_session;
+pub(crate) use groups::navigation;
 use manage::set_single_interactive;
 pub use manage::{build_entries, interactive};
+pub(crate) use manage::{page_spec, run_in_session};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
@@ -312,7 +314,7 @@ mod tests {
         let items = build_entries(&fields);
         assert_eq!(items.len(), settings::SETTINGS.len() + ACTIONS.len());
         assert_eq!(items[0].label, "输入方案");
-        assert_eq!(items[0].badge, "double-pinyin");
+        assert_eq!(items[0].badge, "双拼");
         assert!(items[0].search_text.contains("scheme.kind"));
         assert!(!items[0].detail_lines.is_empty());
         assert_eq!(items[settings::SETTINGS.len()].label, "重新读配置文件");

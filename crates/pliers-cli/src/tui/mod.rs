@@ -18,7 +18,7 @@ mod session;
 mod tests;
 
 pub(crate) use render::render_list_page_buffer;
-pub use session::Session;
+pub use session::{ListNav, Session};
 
 /// 颜色语义级别
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

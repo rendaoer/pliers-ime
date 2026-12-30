@@ -61,7 +61,7 @@ fn edit_setting_in_session(
     spec: &SettingSpec,
     current: &str,
 ) -> Result<Option<String>> {
-    let shown = spec.display_value(current);
+    let shown = menu_value(spec, current);
     let item_title = format!("{}（{}）  当前：{shown}", spec.label, spec.key);
     if spec.key == "popup.font" {
         return edit_font_in_session(session, target, spec, current, &item_title);
@@ -192,91 +192,74 @@ fn quick_font_cycle_values(installed: &[pliers_popup::FontInfo]) -> Vec<String> 
     out
 }
 
-/// 生成统一 TUI 列表项（左列展示当前值与简述，右栏实时展示键名、完整说明和全部选项作用）
-pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
-    let installed_fonts = pliers_popup::list_chinese_fonts();
-    let default_font = installed_fonts
-        .iter()
-        .find(|f| f.is_default)
-        .map(|f| f.family.as_str());
+/// 仅用于全屏菜单，命令行与配置文件继续使用原值。
+fn menu_value(spec: &SettingSpec, raw: &str) -> String {
+    match (spec.key, raw) {
+        ("scheme.kind", "full-pinyin") => "全拼",
+        ("scheme.kind", "double-pinyin") => "双拼",
+        ("scheme.kind", "wubi") => "五笔 / 码表",
+        ("scheme.kind", "custom") => "自定义",
+        ("scheme.layout", "none") => "未指定",
+        ("scheme.layout", v) if !v.is_empty() => ui::layout_name(v),
+        ("engine.toggle_keys", "ctrl+space") => "Ctrl+空格",
+        ("engine.toggle_keys", "shift") => "Shift",
+        ("engine.toggle_keys", "lshift") => "左 Shift",
+        ("engine.toggle_keys", "rshift") => "右 Shift",
+        ("engine.toggle_keys", "ctrl+space,shift") => "Ctrl+空格 或 Shift",
+        ("engine.start_mode", "chinese") => "中文",
+        ("engine.start_mode", "english") => "英文",
+        ("engine.page_keys", "arrows,page") => "↑↓ / PgUp·PgDn",
+        ("engine.page_keys", "arrows,page,tab") => "↑↓ / PgUp·PgDn / Tab",
+        ("engine.page_keys", "page,tab") => "PgUp·PgDn / Tab",
+        ("engine.page_keys", "arrows,page,bracket") => "↑↓ / PgUp·PgDn / [ ]",
+        ("engine.page_keys", "arrows,page,minus_equal") => "↑↓ / PgUp·PgDn / - =",
+        ("engine.page_keys", "arrows,page,comma_period") => "↑↓ / PgUp·PgDn / , .",
+        ("engine.left_right", "cursor") => "移动光标",
+        ("engine.left_right", "candidate") => "切换候选",
+        ("popup.theme", "auto") => "跟随系统",
+        ("popup.theme" | "popup.theme_light", "light") => "浅色",
+        ("popup.theme" | "popup.theme_dark", "dark") => "深色",
+        ("popup.layout", "horizontal") => "横排",
+        ("popup.layout", "vertical") => "竖排",
+        _ => return spec.display_value(raw),
+    }
+    .to_string()
+}
 
+pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
     let mut entries: Vec<ListEntry> = settings::SETTINGS
         .iter()
         .map(|spec| {
             let raw = fields.get(spec.status_field);
-            let shown = if spec.key == "popup.font" && raw.is_empty() {
-                let actual = fields.get("popup_font_actual");
-                let resolved = if !actual.is_empty() {
-                    Some(actual)
-                } else {
-                    default_font
-                };
-                match resolved {
-                    Some(name) => format!("自动（{name}）"),
-                    None => "自动".to_string(),
-                }
-            } else {
-                spec.display_value(raw)
-            };
+            let shown = menu_value(spec, raw);
             let tone = match raw {
                 "true" => Tone::Good,
-                "false" => Tone::Muted,
-                "" if spec.key == "popup.font" => Tone::Good,
-                "" => Tone::Muted,
+                "false" | "" => Tone::Muted,
                 _ => Tone::Accent,
             };
             let mut detail_lines = vec![
-                DetailLine::kv("配置键", spec.key, Tone::Accent),
-                DetailLine::kv("分组", spec.group, Tone::Normal),
-                DetailLine::kv("当前值", shown.clone(), tone),
-                DetailLine::Blank,
-                DetailLine::section("作用说明"),
                 DetailLine::text(spec.desc),
+                DetailLine::kv("当前值", shown.clone(), tone),
+                DetailLine::kv("配置键", spec.key, Tone::Muted),
             ];
+            // 选项较多时只解释当前值，完整列表与字体枚举留到编辑时。
             if spec.key == "popup.font" {
+                let actual = fields.get("popup_font_actual");
+                if !actual.is_empty() {
+                    detail_lines.push(DetailLine::kv("实际字体", actual, Tone::Normal));
+                }
+            } else if let ValueKind::Choice(allowed) = spec.kind {
                 detail_lines.push(DetailLine::Blank);
-                detail_lines.push(DetailLine::section("已检测到的中文字体"));
-                if installed_fonts.is_empty() {
-                    detail_lines.push(DetailLine::text(
-                        "未检测到中文字体，建议安装 noto-fonts-cjk",
-                    ));
-                } else {
-                    for font in installed_fonts.iter().take(6) {
-                        let active = if raw.is_empty() {
-                            font.is_default
-                        } else {
-                            font.family.eq_ignore_ascii_case(raw)
-                        };
+                if allowed.len() <= 4 && allowed.iter().any(|v| spec.choice_desc(v) != spec.desc) {
+                    for &val in allowed {
                         detail_lines.push(DetailLine::option(
-                            &font.family,
-                            &font.style_hint,
-                            active,
+                            menu_value(spec, val),
+                            spec.choice_desc(val),
+                            val == raw,
                         ));
                     }
-                    if installed_fonts.len() > 6 {
-                        detail_lines.push(DetailLine::text(format!(
-                            "… 共检测到 {} 款中文字体，按 Enter 查看全部并切换，按 Space 快速轮换",
-                            installed_fonts.len()
-                        )));
-                    }
-                }
-            } else {
-                match spec.kind {
-                    ValueKind::Choice(allowed) => {
-                        detail_lines.push(DetailLine::Blank);
-                        detail_lines.push(DetailLine::section("可选值"));
-                        for &val in allowed {
-                            detail_lines.push(DetailLine::option(
-                                spec.choice_label(val),
-                                spec.choice_desc(val),
-                                val == raw,
-                            ));
-                        }
-                    }
-                    ValueKind::Text => {
-                        detail_lines.push(DetailLine::Blank);
-                        detail_lines.push(DetailLine::text("自由文本项，按 Enter 编辑。"));
-                    }
+                } else if allowed.contains(&raw) && spec.choice_desc(raw) != spec.desc {
+                    detail_lines.push(DetailLine::text(spec.choice_desc(raw)));
                 }
             }
             ListEntry {
@@ -286,7 +269,7 @@ pub fn build_entries(fields: &Fields) -> Vec<ListEntry> {
                 summary: spec.desc.to_string(),
                 search_text: format!("{} {}", spec.key, spec.group),
                 active: raw == "true",
-                detail_title: format!("{} · {}", spec.label, spec.key),
+                detail_title: spec.label.to_string(),
                 detail_lines,
             }
         })
@@ -351,45 +334,51 @@ pub fn interactive(target: Target) -> Result<()> {
     line_interactive(target)
 }
 
+pub(crate) fn page_spec<'a>(
+    entries: &'a [ListEntry],
+    summary: &'a str,
+    subtitle: &'a str,
+    feedback: Option<&'a Feedback>,
+) -> ListPageSpec<'a> {
+    ListPageSpec {
+        title: "配置管理",
+        subtitle,
+        status_line: summary,
+        list_title: "配置项",
+        detail_panel_title: "设置说明",
+        feedback,
+        entries,
+        hotkeys: &[Hotkey {
+            key: ' ',
+            label: "快速切换",
+            allow_all: false,
+        }],
+        searchable: true,
+        checkbox_style: false,
+        enter_label: Some("编辑"),
+        tabs: Some((crate::hub::TAB_LABELS, crate::hub::HubTab::Config.index())),
+    }
+}
+
 pub(crate) fn run_in_session(
     session: &mut Session,
-    cursor: &mut usize,
+    nav: &mut crate::tui::ListNav,
     target: Target,
 ) -> Result<crate::hub::TabOutcome> {
     let mut fields = load_fields(target)?;
     let mut feedback: Option<Feedback> = None;
 
-    let hotkeys = [Hotkey {
-        key: ' ',
-        label: "快速切换",
-        allow_all: false,
-    }];
-
     loop {
         let entries = build_entries(&fields);
         let summary = client::status_summary(&fields);
-        let spec = ListPageSpec {
-            title: "配置管理",
-            subtitle: target_label(target),
-            status_line: &summary,
-            list_title: "配置项",
-            detail_panel_title: "详情与选项说明",
-            feedback: feedback.as_ref(),
-            entries: &entries,
-            hotkeys: &hotkeys,
-            searchable: true,
-            checkbox_style: false,
-            enter_label: Some("编辑"),
-            tabs: Some((crate::hub::TAB_LABELS, crate::hub::HubTab::Config.index())),
-        };
+        let spec = page_spec(&entries, &summary, target_label(target), feedback.as_ref());
 
-        let (choice, quick) = match session.run_list_page(&spec, cursor)? {
+        let (choice, quick) = match session.run_grouped_page(&spec, nav)? {
             PageEvent::Select(i) => (i, false),
             PageEvent::Hotkey { index, .. } => (index, true),
             PageEvent::SwitchTab(next) => return Ok(Some(next)),
             PageEvent::Quit => return Ok(None),
         };
-        *cursor = choice;
 
         if let Some(setting) = settings::SETTINGS.get(choice) {
             let current = fields.get(setting.status_field).to_string();

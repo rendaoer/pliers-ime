@@ -285,7 +285,7 @@ fn section_modes() -> String {
         ),
         (
             "一站式多标签管理面板",
-            "pliers config / dict / skin / scheme / user 任一入口打开后，按 Tab 或 1–5 无缝切页",
+            "pliers config 打开常用设置，←→ 切换分类，/ 搜索全部设置，Tab 或 1–5 切换管理页",
         ),
     ] {
         out.push_str(&kv(k, v));

@@ -13,10 +13,79 @@ use ratatui::backend::CrosstermBackend;
 use ratatui::widgets::ListState;
 
 use super::render::{filter_indices, is_ctrl_c, move_cursor, render_list_page, wait_key};
-use super::{ListPageSpec, PageEvent};
+use super::{ListEntry, ListPageSpec, PageEvent};
 use crate::ui;
 
 static PANIC_HOOK_ONCE: Once = Once::new();
+
+struct Group {
+    name: &'static str,
+    rows: Vec<usize>,
+    cursor: usize,
+}
+
+/// 光标始终使用原列表索引。搜索有独立光标，退出搜索时还原原分类和位置。
+#[derive(Default)]
+pub struct ListNav {
+    groups: Vec<Group>,
+    active: usize,
+    pub(super) query: String,
+    pub(super) searching: bool,
+    cursor: usize,
+}
+
+impl ListNav {
+    pub fn add_group(&mut self, name: &'static str, rows: Vec<usize>) {
+        self.groups.push(Group {
+            name,
+            cursor: rows[0],
+            rows,
+        });
+    }
+
+    pub(super) fn grouped(&self) -> bool {
+        !self.groups.is_empty()
+    }
+
+    pub(super) fn active_name(&self) -> &str {
+        self.groups[self.active].name
+    }
+
+    pub(super) fn labels(&self) -> impl Iterator<Item = (&'static str, bool)> + '_ {
+        self.groups
+            .iter()
+            .enumerate()
+            .map(|(i, g)| (g.name, i == self.active))
+    }
+
+    pub(super) fn filtering(&self) -> bool {
+        self.searching || !self.query.is_empty()
+    }
+
+    pub(super) fn visible(&self, entries: &[ListEntry]) -> Vec<usize> {
+        if !self.filtering()
+            && let Some(group) = self.groups.get(self.active)
+        {
+            return group.rows.clone();
+        }
+        filter_indices(entries, &self.query)
+    }
+
+    pub(super) fn cursor(&mut self) -> &mut usize {
+        if !self.filtering()
+            && let Some(group) = self.groups.get_mut(self.active)
+        {
+            return &mut group.cursor;
+        }
+        &mut self.cursor
+    }
+
+    pub(super) fn switch(&mut self, delta: isize) {
+        self.query.clear();
+        self.active =
+            (self.active as isize + delta).rem_euclid(self.groups.len() as isize) as usize;
+    }
+}
 
 /// 全屏 TUI 终端会话守卫：Drop 时自动还原原始模式与主屏幕
 pub struct Session {
@@ -92,18 +161,27 @@ impl Session {
         spec: &ListPageSpec<'_>,
         cursor: &mut usize,
     ) -> io::Result<PageEvent> {
-        let mut query = String::new();
-        let mut searching = false;
-        let mut state = ListState::default();
+        let mut nav = ListNav {
+            cursor: *cursor,
+            ..ListNav::default()
+        };
+        let event = self.run_grouped_page(spec, &mut nav)?;
+        *cursor = nav.cursor;
+        Ok(event)
+    }
 
-        if !spec.entries.is_empty() {
-            *cursor = (*cursor).min(spec.entries.len() - 1);
-        } else {
-            *cursor = 0;
-        }
+    pub fn run_grouped_page(
+        &mut self,
+        spec: &ListPageSpec<'_>,
+        nav: &mut ListNav,
+    ) -> io::Result<PageEvent> {
+        let mut state = ListState::default();
+        let cursor = nav.cursor();
+        *cursor = (*cursor).min(spec.entries.len().saturating_sub(1));
 
         loop {
-            let visible = filter_indices(spec.entries, &query);
+            let visible = nav.visible(spec.entries);
+            let cursor = nav.cursor();
             let selected_pos = if visible.is_empty() {
                 None
             } else {
@@ -114,7 +192,7 @@ impl Session {
             state.select(selected_pos);
 
             self.terminal.draw(|frame| {
-                render_list_page(frame, spec, &visible, &mut state, &query, searching);
+                render_list_page(frame, spec, &visible, &mut state, nav);
             })?;
 
             let key = wait_key()?;
@@ -122,22 +200,22 @@ impl Session {
                 return Ok(PageEvent::Quit);
             }
 
-            if searching {
+            if nav.searching {
                 match key.code {
                     KeyCode::Esc => {
-                        searching = false;
-                        query.clear();
+                        nav.searching = false;
+                        nav.query.clear();
                     }
                     KeyCode::Enter => {
-                        searching = false;
+                        nav.searching = false;
                     }
                     KeyCode::Backspace => {
-                        query.pop();
+                        nav.query.pop();
                     }
-                    KeyCode::Up => move_cursor(&visible, cursor, -1),
-                    KeyCode::Down => move_cursor(&visible, cursor, 1),
+                    KeyCode::Up => move_cursor(&visible, nav.cursor(), -1),
+                    KeyCode::Down => move_cursor(&visible, nav.cursor(), 1),
                     KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
-                        query.push(c);
+                        nav.query.push(c);
                     }
                     _ => {}
                 }
@@ -146,32 +224,35 @@ impl Session {
 
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => {
-                    if !query.is_empty() {
-                        query.clear();
+                    if !nav.query.is_empty() {
+                        nav.query.clear();
                     } else {
                         return Ok(PageEvent::Quit);
                     }
                 }
-                KeyCode::Up | KeyCode::Char('k') => move_cursor(&visible, cursor, -1),
-                KeyCode::Down | KeyCode::Char('j') => move_cursor(&visible, cursor, 1),
-                KeyCode::PageUp => move_cursor(&visible, cursor, -8),
-                KeyCode::PageDown => move_cursor(&visible, cursor, 8),
+                KeyCode::Up | KeyCode::Char('k') => move_cursor(&visible, nav.cursor(), -1),
+                KeyCode::Down | KeyCode::Char('j') => move_cursor(&visible, nav.cursor(), 1),
+                KeyCode::PageUp => move_cursor(&visible, nav.cursor(), -8),
+                KeyCode::PageDown => move_cursor(&visible, nav.cursor(), 8),
                 KeyCode::Home => {
                     if let Some(&first) = visible.first() {
-                        *cursor = first;
+                        *nav.cursor() = first;
                     }
                 }
                 KeyCode::End => {
                     if let Some(&last) = visible.last() {
-                        *cursor = last;
+                        *nav.cursor() = last;
                     }
                 }
+                KeyCode::Left | KeyCode::Right if nav.grouped() => {
+                    nav.switch(if key.code == KeyCode::Left { -1 } else { 1 });
+                }
                 KeyCode::Char('/') if spec.searchable => {
-                    searching = true;
+                    nav.searching = true;
                 }
                 KeyCode::Enter => {
                     if !visible.is_empty() {
-                        return Ok(PageEvent::Select(*cursor));
+                        return Ok(PageEvent::Select(*nav.cursor()));
                     }
                 }
                 KeyCode::Tab if spec.tabs.is_some() => {
@@ -194,7 +275,7 @@ impl Session {
                             return Ok(PageEvent::Hotkey {
                                 key: lower,
                                 all: is_upper,
-                                index: *cursor,
+                                index: *nav.cursor(),
                             });
                         }
                     } else if let Some((tabs, active)) = spec.tabs

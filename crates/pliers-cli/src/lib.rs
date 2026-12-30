@@ -57,30 +57,9 @@ pub fn preview_config_tui(width: u16, height: u16) -> ratatui::buffer::Buffer {
     }
     let entries = config_cmd::build_entries(&fields);
     let summary = client::status_summary(&fields);
-    let selected = settings::SETTINGS
-        .iter()
-        .position(|s| s.key == "popup.theme")
-        .unwrap_or(0);
-    let hotkeys = [tui::Hotkey {
-        key: ' ',
-        label: "快速切换",
-        allow_all: false,
-    }];
-    let spec = tui::ListPageSpec {
-        title: "配置管理",
-        subtitle: "配置文件（自动热重载）",
-        status_line: &summary,
-        list_title: "配置项",
-        detail_panel_title: "详情与选项说明",
-        feedback: None,
-        entries: &entries,
-        hotkeys: &hotkeys,
-        searchable: true,
-        checkbox_style: false,
-        enter_label: Some("编辑"),
-        tabs: Some((hub::TAB_LABELS, hub::HubTab::Config.index())),
-    };
-    tui::render_list_page_buffer(&spec, selected, width, height)
+    let spec = config_cmd::page_spec(&entries, &summary, "配置文件（自动热重载）", None);
+    let mut nav = config_cmd::navigation();
+    tui::render_list_page_buffer(&spec, &mut nav, width, height)
 }
 
 /// 解析命令行参数并分发到对应子命令；若需要启动输入法，则调用 `start_ime` 回调。

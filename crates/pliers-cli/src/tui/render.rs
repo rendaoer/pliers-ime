@@ -10,7 +10,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Borders, List, ListItem, ListState, Paragraph, Wrap};
 use ratatui::{Frame, Terminal};
 
-use super::{DetailLine, ListEntry, ListPageSpec};
+use super::{DetailLine, ListEntry, ListNav, ListPageSpec};
 use crate::ui;
 
 // ---- 内部渲染与事件辅助 ------------------------------------------------------
@@ -46,21 +46,60 @@ pub(super) fn render_footer(frame: &mut Frame, area: Rect, text: &str) {
 /// 供离线预览截图（`examples/dump_tui`）使用：将列表页渲染到内存 `ratatui::buffer::Buffer`
 pub(crate) fn render_list_page_buffer(
     spec: &ListPageSpec<'_>,
-    selected: usize,
+    nav: &mut ListNav,
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
     let backend = ratatui::backend::TestBackend::new(width, height);
     let mut terminal = Terminal::new(backend).expect("TestBackend init");
-    let visible: Vec<usize> = (0..spec.entries.len()).collect();
+    let visible = nav.visible(spec.entries);
     let mut state = ListState::default();
-    if !visible.is_empty() {
-        state.select(Some(selected.min(visible.len() - 1)));
-    }
+    let selected = *nav.cursor();
+    state.select(visible.iter().position(|&idx| idx == selected));
     terminal
-        .draw(|frame| render_list_page(frame, spec, &visible, &mut state, "", false))
+        .draw(|frame| render_list_page(frame, spec, &visible, &mut state, nav))
         .expect("TestBackend draw");
     terminal.backend().buffer().clone()
+}
+
+fn group_bar(nav: &ListNav, width: u16) -> Line<'static> {
+    let active_style = Style::default()
+        .fg(Color::Cyan)
+        .add_modifier(Modifier::BOLD);
+    if nav.filtering() {
+        return Line::styled(" 全局搜索", active_style);
+    }
+    let mut spans = vec![Span::raw(" ←→ ")];
+    for (name, active) in nav.labels() {
+        spans.push(if active {
+            Span::styled(format!("[{name}]"), active_style)
+        } else {
+            Span::styled(format!(" {name} "), Style::default().fg(Color::Gray))
+        });
+    }
+    let line = Line::from(spans);
+    if line.width() > usize::from(width) {
+        return Line::styled(format!(" ← {} → ", nav.active_name()), active_style);
+    }
+    line
+}
+
+fn fit_value(value: &str, width: usize) -> String {
+    if ui::width(value) <= width {
+        return value.to_string();
+    }
+    let mut short = String::new();
+    for c in value.chars() {
+        short.push(c);
+        if ui::width(&short) >= width {
+            short.pop();
+            break;
+        }
+    }
+    if width > 0 {
+        short.push('…');
+    }
+    short
 }
 
 pub(super) fn render_list_page(
@@ -68,13 +107,15 @@ pub(super) fn render_list_page(
     spec: &ListPageSpec<'_>,
     visible: &[usize],
     state: &mut ListState,
-    query: &str,
-    searching: bool,
+    nav: &ListNav,
 ) {
+    let searching = nav.searching;
+    let query = nav.query.as_str();
+    let grouped = nav.grouped();
     let area = frame.area();
     let has_tabs = spec.tabs.is_some();
     let header_height = 4 + u16::from(spec.feedback.is_some()) + u16::from(has_tabs);
-    let search_height = if searching || !query.is_empty() { 3 } else { 0 };
+    let search_height = if nav.filtering() { 3 } else { 0 };
 
     let outer = Layout::default()
         .direction(Direction::Vertical)
@@ -108,22 +149,36 @@ pub(super) fn render_list_page(
         }
         header_lines.push(Line::from(tab_spans));
     }
-    header_lines.push(Line::from(vec![
-        Span::styled(
-            format!(" {}", spec.title),
-            Style::default()
-                .fg(Color::Cyan)
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            format!("  {}", spec.subtitle),
-            Style::default().fg(Color::DarkGray),
-        ),
-    ]));
-    header_lines.push(Line::from(Span::styled(
-        format!(" {}", spec.status_line),
-        Style::default().fg(Color::Gray),
-    )));
+    if grouped {
+        header_lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {}", spec.subtitle),
+                Style::default().fg(Color::Yellow),
+            ),
+            Span::styled(
+                format!("   {}", spec.status_line),
+                Style::default().fg(Color::Gray),
+            ),
+        ]));
+        header_lines.push(group_bar(nav, area.width.saturating_sub(2)));
+    } else {
+        header_lines.push(Line::from(vec![
+            Span::styled(
+                format!(" {}", spec.title),
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!("  {}", spec.subtitle),
+                Style::default().fg(Color::DarkGray),
+            ),
+        ]));
+        header_lines.push(Line::from(Span::styled(
+            format!(" {}", spec.status_line),
+            Style::default().fg(Color::Gray),
+        )));
+    }
     if let Some(fb) = spec.feedback {
         header_lines.push(Line::from(Span::styled(
             format!(" {}", fb.message),
@@ -161,11 +216,15 @@ pub(super) fn render_list_page(
         frame.render_widget(Paragraph::new(text).block(search_block), outer[1]);
     }
 
-    let wide = outer[2].width >= 92;
+    let wide = outer[2].width >= if grouped { 76 } else { 92 };
+    let list_percent = if grouped { 44 } else { 56 };
     let body = if wide {
         Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Percentage(56), Constraint::Percentage(44)])
+            .constraints([
+                Constraint::Percentage(list_percent),
+                Constraint::Percentage(100 - list_percent),
+            ])
             .split(outer[2])
     } else {
         Layout::default()
@@ -193,6 +252,20 @@ pub(super) fn render_list_page(
         .iter()
         .map(|&idx| {
             let e = &spec.entries[idx];
+            if grouped {
+                // 两格边框、两格光标和一格右侧留白。过长的值在详情中完整显示。
+                let available = usize::from(body[0].width.saturating_sub(5));
+                let label_w = ui::width(&e.label);
+                let badge = fit_value(&e.badge, available.saturating_sub(label_w + 1));
+                let line = Line::from(vec![
+                    Span::raw(ui::pad(
+                        &e.label,
+                        available.saturating_sub(ui::width(&badge)),
+                    )),
+                    Span::styled(badge, Style::default().fg(e.badge_tone.color())),
+                ]);
+                return ListItem::new(line);
+            }
             let mut spans = Vec::new();
             if spec.checkbox_style {
                 if e.active {
@@ -233,7 +306,13 @@ pub(super) fn render_list_page(
         .border_type(BorderType::Rounded)
         .border_style(Style::default().fg(Color::Cyan))
         .title(Span::styled(
-            format!(" {} ", spec.list_title),
+            if grouped && !nav.filtering() {
+                format!(" {} · {} 项 ", nav.active_name(), visible.len())
+            } else if grouped {
+                " 全部分类 ".to_string()
+            } else {
+                format!(" {} ", spec.list_title)
+            },
             Style::default().fg(Color::Cyan),
         ));
 
@@ -331,6 +410,20 @@ pub(super) fn render_list_page(
         .block(detail_block)
         .wrap(Wrap { trim: false });
     frame.render_widget(detail_para, body[1]);
+
+    if grouped {
+        let hints = if searching {
+            "输入名称或配置键搜索全部分类   ↑↓ 选择   Enter 确认   Esc 取消"
+        } else if !query.is_empty() {
+            "↑↓ 选择   Enter 编辑   Space 切换   / 修改搜索   Esc 返回分类"
+        } else if area.width < 72 {
+            "←→ 分类  ↑↓ 选择  Enter 编辑  / 搜索  q 退出"
+        } else {
+            "←→ 分类  ↑↓ 选择  Enter 编辑  Space 切换  / 全局搜索  Tab 切页  q 退出"
+        };
+        render_footer(frame, outer[3], hints);
+        return;
+    }
 
     let mut hints = vec!["↑↓/jk 移动".to_string()];
     if spec.searchable {
